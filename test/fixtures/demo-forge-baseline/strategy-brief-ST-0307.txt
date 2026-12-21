@@ -5,5 +5,16 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/0 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Make every deployment predictable / اجعل كل عملية نشر متوقعة
-summary: 
+document: goals/ST-0307.goal.md — 2 sections
+# Stand up the North deployment crew / جهّز طاقم نشر الشمال
+## Outcome
+
+**English** — The North branch has a trained deployment crew that supports the corporate on-time goal. This goal carries no measure block — it is an unmeasured goal.
+
+**العربية** — يمتلك الفرع الشمالي طاقم نشر مدربًا يدعم هدف الوقت المؤسسي. هذا الهدف بلا كتلة قياس — هو هدف غير مقاس.
+## Measures
+
+**English** — None — the goal is judged on the crew existing and certified, not on a number.
+
+**العربية** — لا شيء — يُقاس الهدف بوجود الطاقم واعتماده، لا برقم.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

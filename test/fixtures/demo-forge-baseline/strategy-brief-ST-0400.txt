@@ -4,5 +4,16 @@ fields: id:string,type:enum,title:string,status:enum,project:string,domains:arra
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
 plan goal: Active city pilots / المشاريع التجريبية النشطة في المدن
-summary: 
+document: initiatives/ST-0400.initiative.md — 2 sections
+# Map three reference city pilots / ارسم خريطة لثلاثة مشاريع تجريبية مرجعية في المدن
+## Plan
+
+**English** — Collect the pilot facts, the customer contact pattern and the evidence that made each pilot repeatable.
+
+**العربية** — اجمع حقائق المشاريع التجريبية، ونمط التواصل مع العميل، والدليل الذي جعل كل مشروع قابلًا للتكرار.
+## Outcome
+
+**English** — A short reference map lets the growth team choose the next three city pilots.
+
+**العربية** — تسمح خريطة مرجعية قصيرة لفريق النمو باختيار المشاريع التجريبية الثلاثة التالية في المدن.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

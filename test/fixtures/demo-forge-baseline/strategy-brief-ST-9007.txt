@@ -3,6 +3,11 @@ pack: strategy;type: strategy:person;status: active → ready;actions: flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
-summary: 
+document: org/persons/ST-9007.person.md — 0 sections
+# Omar Farsi / عمر فارس
+
+**English** — Omar heads the Gulf branch and approves its goals. Omar Farsi is a fictional person.
+
+**العربية** — يترأس عمر فرع الخليج ويعتمد أهدافه. عمر فارس شخصية افتراضية.
 Direct reports:
   ST-9008 active "Maya Kaur — Gulf pilot coordinator / مايا كور — منسقة مشاريع الخليج التجريبية"

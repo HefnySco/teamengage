@@ -5,5 +5,16 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/4 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Fableline Robotics 2026 strategy cycle / دورة استراتيجية فابللاين روبوتيكس 2026
-summary: 
+document: pillars/ST-0100.pillar.md — 2 sections
+# Win repeatable city pilots / الفوز بمشاريع تجريبية قابلة للتكرار في المدن
+## Focus
+
+**English** — Make Fableline Robotics the easy first robot partner for mid-size city service teams.
+
+**العربية** — اجعل فابللاين روبوتيكس أول شريك روبوت سهل لفرق خدمات المدن المتوسطة الحجم.
+## Measures
+
+**English** — The pillar tracks active city pilots and the share of revenue that comes from pilot customers.
+
+**العربية** — تتبع الركيزة المشاريع التجريبية النشطة في المدن وحصة الإيرادات التي تأتي من عملاء المشاريع التجريبية.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

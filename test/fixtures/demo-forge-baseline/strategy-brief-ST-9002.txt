@@ -3,4 +3,9 @@ pack: strategy;type: strategy:person;status: active → ready;actions: flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
-summary: 
+document: org/persons/ST-9002.person.md — 0 sections
+# Owen Tal / أوين تال
+
+**English** — Owen owns pilot revenue quality and pricing evidence. Owen Tal is a fictional person.
+
+**العربية** — يملك أوين جودة إيرادات المشاريع التجريبية ودليل التسعير. أوين تال شخصية افتراضية.

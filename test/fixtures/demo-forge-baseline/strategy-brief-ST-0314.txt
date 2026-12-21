@@ -6,6 +6,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/0 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Gulf city pilots / المشاريع التجريبية في مدن الخليج
-summary: 
+document: kpis/ST-0314.kpi.md — 2 sections
+# Gulf city pilots count / عدد المشاريع التجريبية في مدن الخليج
+## Definition
+
+**English** — The measure for the Gulf city-pilots goal: count the live city pilots the Gulf branch runs, reviewed every thirty days.
+
+**العربية** — مقياس هدف مشاريع الخليج التجريبية: عُدّ المشاريع التجريبية النشطة التي يديرها فرع الخليج، وتُراجع كل ثلاثين يومًا.
+## Movement
+
+**English** — The observed value will live in the `kpi_value` series once the branch approves the goal. The check-in cadence spawns a check-in under this kpi; the Gulf unit approves it.
+
+**العربية** — ستعيش القيمة المرصودة في سلسلة `kpi_value` بعد أن يعتمد الفرع الهدف. يُنشئ إيقاع المتابعة متابعةً تحت هذا المؤشر؛ وتعتمده وحدة الخليج.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9008 name="Maya Kaur"

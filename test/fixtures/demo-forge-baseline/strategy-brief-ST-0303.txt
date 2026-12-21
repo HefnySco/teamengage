@@ -5,6 +5,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/1 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Grow product leadership inside the team / نمِّ قيادة المنتج داخل الفريق
-summary: 
+document: goals/ST-0303.goal.md — 2 sections
+# Certified product leads / قادة المنتج المعتمدون
+## Outcome
+
+**English** — Four team members finish the internal product-lead certification.
+
+**العربية** — يُكمل أربعة من أعضاء الفريق اعتماد قائد المنتج الداخلي.
+## Measures
+
+**English** — Measured by kpi `ST-0313`, the certified product leads — baseline 1, target 4, observed value in its `kpi_value` series.
+
+**العربية** — يقيسه المؤشر `ST-0313`، قادة المنتج المعتمدون — قيمة أساسية 1، وهدف 4، والقيمة المرصودة في سلسلة `kpi_value` لديه.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9004 name="Theo Marrek"

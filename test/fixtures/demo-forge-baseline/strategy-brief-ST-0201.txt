@@ -5,5 +5,16 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 2/4 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Make delivery boringly reliable / اجعل التسليم موثوقًا بلا مفاجآت
-summary: 
+document: strategic_goals/ST-0201.strategic_goal.md — 2 sections
+# Make every deployment predictable / اجعل كل عملية نشر متوقعة
+## Outcome
+
+**English** — Every deployment uses the same readiness path, the same evidence and the same support handoff.
+
+**العربية** — تستخدم كل عملية نشر مسار الجاهزية نفسه، والدليل نفسه، وتسليم الدعم نفسه.
+## Measures
+
+**English** — On-time deployments measure this strategic goal, corporate and branch.
+
+**العربية** — تقيس عمليات النشر في وقتها هذا الهدف الاستراتيجي، مؤسسيًا وفي الفروع.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

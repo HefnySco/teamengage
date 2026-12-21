@@ -5,6 +5,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 1/1 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: On-time deployments / عمليات النشر في وقتها
-summary: 
+document: kpis/ST-0312.kpi.md — 2 sections
+# On-time deployment measure / مقياس عمليات النشر في وقتها
+## Definition
+
+**English** — The measure for the deployment-reliability goal: the percent of deployments that finish on time, reviewed every thirty days.
+
+**العربية** — مقياس هدف موثوقية النشر: نسبة عمليات النشر التي تنتهي في وقتها، وتُراجع كل ثلاثين يومًا.
+## Movement
+
+**English** — The observed value lives in the `kpi_value` series. The check-in cadence spawns a check-in under this kpi; the accountable unit approves it.
+
+**العربية** — تعيش القيمة المرصودة في سلسلة `kpi_value`. يُنشئ إيقاع المتابعة متابعةً تحت هذا المؤشر؛ وتعتمده الوحدة المسؤولة.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9003 name="Priya Noll"

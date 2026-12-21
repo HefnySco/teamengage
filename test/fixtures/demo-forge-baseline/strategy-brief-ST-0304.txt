@@ -5,6 +5,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/0 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Become the default pilot partner for mid-size cities / كن الشريك التجريبي الافتراضي للمدن المتوسطة
-summary: 
+document: goals/ST-0304.goal.md — 2 sections
+# Gulf city pilots / المشاريع التجريبية في مدن الخليج
+## Outcome
+
+**English** — The Gulf branch runs three live city pilots that feed the corporate pilot count.
+
+**العربية** — يدير فرع الخليج ثلاثة مشاريع تجريبية نشطة في المدن تسهم في عدد المشاريع المؤسسي.
+## Measures
+
+**English** — Measured by kpi `ST-0314`, the Gulf city pilots count — baseline 0, target 3. The branch head approves this goal and its kpi through the Gulf unit.
+
+**العربية** — يقيسه المؤشر `ST-0314`، عدد المشاريع التجريبية في مدن الخليج — قيمة أساسية 0، وهدف 3. يعتمد رئيس الفرع هذا الهدف ومؤشره من خلال وحدة الخليج.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9008 name="Maya Kaur"

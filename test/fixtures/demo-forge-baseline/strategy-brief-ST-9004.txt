@@ -3,4 +3,9 @@ pack: strategy;type: strategy:person;status: active → ready;actions: flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
-summary: 
+document: org/persons/ST-9004.person.md — 0 sections
+# Theo Marrek / ثيو ماريك
+
+**English** — Theo owns product-lead coaching and certification and heads the corporate practices department. Theo Marrek is a fictional person.
+
+**العربية** — يملك ثيو تدريب قادة المنتج واعتمادهم ويرأس قسم ممارسات المؤسسة. ثيو ماريك شخصية افتراضية.

@@ -5,6 +5,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/1 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Become the default pilot partner for mid-size cities / كن الشريك التجريبي الافتراضي للمدن المتوسطة
-summary: 
+document: goals/ST-0301.goal.md — 2 sections
+# Pilot revenue share / حصة إيرادات المشاريع التجريبية
+## Outcome
+
+**English** — A quarter of company revenue comes from municipal pilot customers.
+
+**العربية** — يأتي ربع إيرادات الشركة من عملاء المشاريع التجريبية البلدية.
+## Measures
+
+**English** — Measured by kpi `ST-0311`, the pilot revenue share — baseline 8 percent, target 25 percent, observed value in its `kpi_value` series.
+
+**العربية** — يقيسه المؤشر `ST-0311`، حصة إيرادات المشاريع التجريبية — قيمة أساسية 8 بالمئة، وهدف 25 بالمئة، والقيمة المرصودة في سلسلة `kpi_value` لديه.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9002 name="Owen Tal"

@@ -5,6 +5,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 2/3 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Make every deployment predictable / اجعل كل عملية نشر متوقعة
-summary: 
+document: goals/ST-0302.goal.md — 2 sections
+# On-time deployments / عمليات النشر في وقتها
+## Outcome
+
+**English** — Nearly every deployment finishes inside its agreed delivery window.
+
+**العربية** — تنتهي كل عمليات النشر تقريبًا داخل نافذة التسليم المتفق عليها.
+## Measures
+
+**English** — Measured by kpi `ST-0312`, the on-time deployments — baseline 82 percent, target 95 percent, observed value in its `kpi_value` series.
+
+**العربية** — يقيسه المؤشر `ST-0312`، عمليات النشر في وقتها — قيمة أساسية 82 بالمئة، وهدف 95 بالمئة، والقيمة المرصودة في سلسلة `kpi_value` لديه.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9003 name="Priya Noll"

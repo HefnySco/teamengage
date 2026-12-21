@@ -4,4 +4,15 @@ fields: id:string,type:enum,title:string,status:enum,project:string,domains:arra
 policy: workspace — you may submit; approve and accept are human-only
 progress: 70/340 — weighted share of done leaves
 domains: #strategy-demo
-summary: 
+document: cycles/ST-0001.cycle.md — 2 sections
+# Fableline Robotics 2026 strategy cycle / دورة استراتيجية فابللاين روبوتيكس 2026
+## Situation
+
+**English** — Fableline Robotics sells a small delivery robot to city services. The company has finished its first paid pilots. The 2026 cycle turns those pilots into a repeatable municipal business.
+
+**العربية** — تبيع فابللاين روبوتيكس روبوت توصيل صغيرًا إلى خدمات المدن. أنهت الشركة أول مشاريعها التجريبية المدفوعة. تحول دورة 2026 هذه المشاريع إلى عمل بلدي قابل للتكرار.
+## Scorecard
+
+**English** — The cycle has three pillars: repeatable city pilots, reliable delivery and a learning product team. The kernel does not calculate a weighted score. This text is the human-readable scorecard for the demo.
+
+**العربية** — تحتوي الدورة على ثلاث ركائز: مشاريع تجريبية قابلة للتكرار في المدن، وتسليم موثوق، وفريق منتج يتعلم. لا تحسب النواة درجةً موزونة. هذا النص هو بطاقة الأداء المقروءة للإنسان في هذا العرض.

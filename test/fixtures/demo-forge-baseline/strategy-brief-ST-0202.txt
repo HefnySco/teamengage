@@ -5,5 +5,16 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/1 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Build a learning product team / ابنِ فريق منتج يتعلم
-summary: 
+document: strategic_goals/ST-0202.strategic_goal.md — 2 sections
+# Grow product leadership inside the team / نمِّ قيادة المنتج داخل الفريق
+## Outcome
+
+**English** — Product leads can run discovery, read pilot evidence and choose the next small bet without founder escalation.
+
+**العربية** — يستطيع قادة المنتج إدارة الاستكشاف، وقراءة دليل المشاريع التجريبية، واختيار الرهان الصغير التالي من دون تصعيد إلى المؤسس.
+## Measures
+
+**English** — Certified product leads measure this strategic goal.
+
+**العربية** — يقيس قادة المنتج المعتمدون هذا الهدف الاستراتيجي.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

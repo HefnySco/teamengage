@@ -4,5 +4,16 @@ fields: id:string,type:enum,title:string,status:enum,project:string,domains:arra
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
 plan goal: On-time deployment measure / مقياس عمليات النشر في وقتها
-summary: 
+document: checkins/ST-0501.checkin.md — 2 sections
+# October deployment reliability check-in / متابعة موثوقية النشر في أكتوبر
+## Results
+
+**English** — October closed at 85 percent on-time deployments. Two late deployments had missing site-access evidence.
+
+**العربية** — أغلق أكتوبر عند 85 بالمئة من عمليات النشر في وقتها. كان دليل الوصول إلى الموقع ناقصًا في عمليتي نشر متأخرتين.
+## Learnings
+
+**English** — The readiness checklist must ask for site-access evidence before the delivery crew is booked.
+
+**العربية** — يجب أن تطلب قائمة تحقق الجاهزية دليل الوصول إلى الموقع قبل حجز طاقم التسليم.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

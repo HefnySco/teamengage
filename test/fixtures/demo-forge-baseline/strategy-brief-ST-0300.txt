@@ -5,6 +5,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/2 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Become the default pilot partner for mid-size cities / كن الشريك التجريبي الافتراضي للمدن المتوسطة
-summary: 
+document: goals/ST-0300.goal.md — 2 sections
+# Active city pilots / المشاريع التجريبية النشطة في المدن
+## Outcome
+
+**English** — Six city pilots live and producing weekly usage evidence by the end of the cycle.
+
+**العربية** — ستة مشاريع تجريبية نشطة في المدن تنتج دليل استخدام أسبوعيًا بنهاية الدورة.
+## Measures
+
+**English** — Measured by kpi `ST-0310`, the active city pilots count — baseline 1, target 6, observed value in its `kpi_value` series.
+
+**العربية** — يقيسه المؤشر `ST-0310`، عدد المشاريع التجريبية النشطة في المدن — قيمة أساسية 1، وهدف 6، والقيمة المرصودة في سلسلة `kpi_value` لديه.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9001 name="Mira Venn"

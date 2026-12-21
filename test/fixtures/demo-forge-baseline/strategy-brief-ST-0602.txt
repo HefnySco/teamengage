@@ -3,7 +3,12 @@ pack: strategy;type: strategy:org_unit (org unit);status: active → ready;actio
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
-summary: 
+document: org/units/ST-0602.unit.md — 0 sections
+# North branch / الفرع الشمالي
+
+**English** — The northern branch of Fableline Robotics. It runs its own goals under the corporate strategy and approves them through its branch head, Rashid Haddad.
+
+**العربية** — الفرع الشمالي لشركة فابللاين روبوتيكس. يدير أهدافه الخاصة تحت الاستراتيجية المؤسسية ويعتمدها من خلال رئيسه رشيد حداد.
 Members:
   ST-9005 active "Rashid Haddad — North branch head / رشيد حداد — رئيس الفرع الشمالي"
 Supervisors:

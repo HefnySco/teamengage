@@ -3,4 +3,9 @@ pack: strategy;type: strategy:guideline;status: active → ready;actions: flag_d
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+32
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
-summary: 
+document: guidelines/ST-8001.guideline.md — 0 sections
+# Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها
+
+**English** — A strategy initiative or check-in must leave evidence that the owner can read without asking the executor for a private explanation.
+
+**العربية** — يجب أن تترك مبادرة الاستراتيجية أو المتابعة دليلًا يمكن للمالك قراءته من دون أن يطلب شرحًا خاصًا من المنفذ.

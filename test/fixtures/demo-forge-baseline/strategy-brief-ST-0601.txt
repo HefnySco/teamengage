@@ -3,7 +3,22 @@ pack: strategy;type: strategy:org_unit (org unit);status: active → ready;actio
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
-summary: 
+document: org/units/ST-0601.unit.md — 2 sections
+# Fableline corporate / المؤسسة الأم
+
+**English** — The corporate office of Fableline Robotics. It owns the strategy cycle and approves the corporate plan. Lina Saeed approves for it.
+
+**العربية** — المكتب الرئيسي لشركة فابللاين روبوتيكس. يملك دورة الاستراتيجية ويعتمد الخطة المؤسسية. تعتمد له لينا سيد.
+## Vision
+
+**English** — Fableline Robotics is the default pilot partner for mid-size cities: every deployment is predictable, every pilot teaches the product, and every team grows its own leaders.
+
+**العربية** — فابللاين روبوتيكس هي الشريك التجريبي الافتراضي للمدن المتوسطة: كل نشر متوقع، وكل مشروع تجريبي يعلّم المنتج، وكل فريق ينمّي قادته.
+## Mission
+
+**English** — Win repeatable city pilots, make delivery boringly reliable, and build a learning product team — measured by the 2026 strategy cycle.
+
+**العربية** — الفوز بمشاريع تجريبية قابلة للتكرار في المدن، وجعل التسليم موثوقًا بلا مفاجآت، وبناء فريق منتج يتعلم — يُقاس بدورة استراتيجية 2026.
 Members:
   ST-9006 active "Lina Saeed — chief executive / لينا سيد — الرئيسة التنفيذية"
 Supervisors:

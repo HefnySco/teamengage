@@ -3,7 +3,12 @@ pack: strategy;type: strategy:org_unit (org unit);status: active → ready;actio
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
-summary: 
+document: org/units/ST-0604.unit.md — 0 sections
+# Corporate practices / ممارسات المؤسسة
+
+**English** — The corporate practices department of Fableline Robotics. It holds the growth, revenue, delivery and product-practice leads who own the corporate goals.
+
+**العربية** — قسم ممارسات المؤسسة في فابللاين روبوتيكس. يضم قادة النمو والإيرادات وعمليات التسليم وممارسة المنتج الذين يملكون الأهداف المؤسسية.
 Members:
   ST-9001 active "Mira Venn — growth lead / ميرا فين — قائدة النمو"
   ST-9002 active "Owen Tal — revenue lead / أوين تال — قائد الإيرادات"

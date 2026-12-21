@@ -5,5 +5,16 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 2/4 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Fableline Robotics 2026 strategy cycle / دورة استراتيجية فابللاين روبوتيكس 2026
-summary: 
+document: pillars/ST-0101.pillar.md — 2 sections
+# Make delivery boringly reliable / اجعل التسليم موثوقًا بلا مفاجآت
+## Focus
+
+**English** — Make each deployment predictable for the customer and for the support team.
+
+**العربية** — اجعل كل عملية نشر متوقعة للعميل ولفريق الدعم.
+## Measures
+
+**English** — The pillar tracks deployments that finish on time.
+
+**العربية** — تتبع الركيزة عمليات النشر التي تنتهي في وقتها.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

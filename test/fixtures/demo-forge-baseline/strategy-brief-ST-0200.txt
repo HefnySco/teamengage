@@ -5,5 +5,16 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/4 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Win repeatable city pilots / الفوز بمشاريع تجريبية قابلة للتكرار في المدن
-summary: 
+document: strategic_goals/ST-0200.strategic_goal.md — 2 sections
+# Become the default pilot partner for mid-size cities / كن الشريك التجريبي الافتراضي للمدن المتوسطة
+## Outcome
+
+**English** — City service teams know Fableline Robotics as the low-risk way to run a first delivery-robot pilot — corporate and in the branches.
+
+**العربية** — تعرف فرق خدمات المدن فابللاين روبوتيكس بوصفها الطريق منخفض المخاطر لتشغيل أول مشروع تجريبي لروبوت توصيل — في المؤسسة وفي الفروع.
+## Measures
+
+**English** — Active city pilots and pilot revenue share measure this strategic goal, corporate and branch.
+
+**العربية** — تقيس المشاريع التجريبية النشطة في المدن وحصة إيرادات المشاريع التجريبية هذا الهدف الاستراتيجي، مؤسسيًا وفي الفروع.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

@@ -5,6 +5,17 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/1 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Make every deployment predictable / اجعل كل عملية نشر متوقعة
-summary: 
+document: goals/ST-0306.goal.md — 2 sections
+# Gulf deployment reliability / موثوقية نشر الخليج
+## Outcome
+
+**English** — Gulf branch deployments finish on time and feed the corporate deployment measure.
+
+**العربية** — تنتهي عمليات نشر فرع الخليج في وقتها وتسهم في مقياس النشر المؤسسي.
+## Measures
+
+**English** — Measured by kpi `ST-0316`, the Gulf deployment reliability — baseline 70 percent, target 90 percent, observed value in its `kpi_value` series.
+
+**العربية** — يقيسه المؤشر `ST-0316`، موثوقية نشر الخليج — قيمة أساسية 70 بالمئة، وهدف 90 بالمئة، والقيمة المرصودة في سلسلة `kpi_value` لديه.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
 owned_by ST-9007 name="Omar Farsi"

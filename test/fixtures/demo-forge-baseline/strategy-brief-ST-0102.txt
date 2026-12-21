@@ -5,5 +5,16 @@ policy: workspace — you may submit; approve and accept are human-only
 progress: 0/1 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Fableline Robotics 2026 strategy cycle / دورة استراتيجية فابللاين روبوتيكس 2026
-summary: 
+document: pillars/ST-0102.pillar.md — 2 sections
+# Build a learning product team / ابنِ فريق منتج يتعلم
+## Focus
+
+**English** — Grow product judgment inside Fableline Robotics instead of depending on one founder.
+
+**العربية** — نمِّ القدرة على إدارة المنتج داخل فابللاين روبوتيكس بدلًا من الاعتماد على مؤسس واحد.
+## Measures
+
+**English** — The pillar tracks certified product leads.
+
+**العربية** — تتبع الركيزة قادة المنتج المعتمدين.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

@@ -4,5 +4,16 @@ fields: id:string,type:enum,title:string,status:enum,project:string,domains:arra
 policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
 plan goal: Gulf deployment reliability / موثوقية نشر الخليج
-summary: 
+document: initiatives/ST-0406.initiative.md — 2 sections
+# Certify the Gulf deployment crew / اعتمد طاقم نشر الخليج
+## Plan
+
+**English** — Run the deployment certification with the Gulf crew and record the evidence per member.
+
+**العربية** — نفذ اعتماد النشر مع طاقم الخليج وسجل الدليل لكل عضو.
+## Outcome
+
+**English** — Every Gulf crew member holds a current deployment certification.
+
+**العربية** — يحمل كل عضو في طاقم الخليج اعتماد نشر ساريًا.
 review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
