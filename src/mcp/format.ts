@@ -312,3 +312,22 @@ export function foldRecordBlock(text: string, slug: string, id: string): string[
     ...lines.slice(-BRIEF_SECTION_TAIL),
   ];
 }
+
+/**
+ * TE-0842: rebuild a pack document node's markdown body view — the
+ * indexed preamble plus every `## ` section in source order — so the
+ * brief folds it with the same rules a task file's body gets. The index
+ * stores the parsed pieces; this is a read view, never a rewrite.
+ */
+export function documentBodyMarkdown(
+  preamble: string | undefined,
+  sections: { heading: string; body: string }[],
+): string {
+  const pre = preamble ?? "";
+  const head = pre !== "" && !pre.endsWith("\n") ? `${pre}\n` : pre;
+  const parts = sections.map(
+    (s) =>
+      `## ${s.heading}\n${s.body}${s.body !== "" && !s.body.endsWith("\n") ? "\n" : ""}`,
+  );
+  return head + parts.join("");
+}

@@ -491,6 +491,22 @@ describe("MCP tools (MC-0001/2/3)", () => {
     expect(it4.meta.status).toBe("draft");
   });
 
+  it("search names the document section a phrase hit came from (TE-0843)", async () => {
+    const root = join(plans, "..");
+    const file = join(root, "apps", "de_comm.app.md");
+    mkdirSync(join(root, "apps"), { recursive: true });
+    writeFileSync(
+      file,
+      `---\nid: de_comm\ntitle: DE Comm module\nkind: module\nstatus: active\ndomains: [teamengage]\n---\n\n## Purpose\nThe comm server relay.\n\n## Open decisions\n- Pick the zebraquorum handshake for the link layer.\n`,
+    );
+    await ctx.workspaces.get("ws")!.store.idx.upsertFile(file);
+    const r = await client.callTool({ name: "search", arguments: { text: "zebraquorum" } });
+    const t = text(r as never);
+    expect(t).toContain('item de_comm "DE Comm module"');
+    expect(t).toContain("§ Open decisions");
+    expect(t).toContain("zebraquorum");
+  });
+
   it("release returns the item to ready", async () => {
     await client.callTool({ name: "claim", arguments: { id: "WS-0002" } });
     const r = await client.callTool({ name: "release", arguments: { id: "WS-0002" } });

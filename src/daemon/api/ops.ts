@@ -80,7 +80,13 @@ import {
   type HistoryQuery,
   type HistoryRow,
 } from "../../core/index/history.js";
-import { searchDocs, type SearchDoc, type SearchHit } from "../../core/index/search.js";
+import {
+  searchDocs,
+  searchDocsMatched,
+  type SearchDoc,
+  type SearchHit,
+  type SearchMatch,
+} from "../../core/index/search.js";
 import type { Clock } from "../../core/clock/clock.js";
 import {
   freshness,
@@ -6349,6 +6355,88 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0843 / E1-04: the searchable docs of one unarchived pack document
+   * node — a node doc (the preamble, plus the stored fields when the
+   * document has no `## ` sections) and one doc per section carrying its
+   * heading. Every section is user data: no heading filter.
+   */
+  private documentSearchDocs(it: IndexedItem): SearchDoc[] {
+    const clean = (body: string) =>
+      body
+        .split("\n")
+        .filter((line) => !isArchivePointerLine(line))
+        .map(stripTrailer)
+        .join("\n");
+    const base = {
+      kind: "item" as const,
+      id: it.meta.id,
+      title: metaTitleText(it.meta),
+      domains: it.meta.domains,
+      date: historyRow(this.itemWithArchive(it)).date,
+    };
+    const docs: SearchDoc[] = [
+      {
+        ...base,
+        text: [
+          clean(it.preamble ?? ""),
+          it.sections.length === 0 ? this.documentFieldText(it) : "",
+        ]
+          .filter((t) => t.trim())
+          .join("\n"),
+      },
+    ];
+    for (const s of it.sections) {
+      docs.push({ ...base, text: clean(s.body), section: s.heading });
+    }
+    return docs;
+  }
+
+  /** The stored frontmatter/collection fields as `key: value` lines — the
+   *  searchable text of a document node that has no `## ` sections. */
+  private documentFieldText(it: IndexedItem): string {
+    const meta = it.meta as unknown as Record<string, unknown>;
+    return [...(it.stored_fields ?? [])]
+      .filter((k) => meta[k] !== undefined)
+      .sort()
+      .map((k) => `${k}: ${typeof meta[k] === "string" ? meta[k] : JSON.stringify(meta[k])}`)
+      .join("\n");
+  }
+
+  /**
+   * TE-0843: a document node's per-section docs would each match a
+   * title-only query — keep a section hit only when a query word occurs
+   * in its body, and keep the node doc only when no section did. Every
+   * other hit passes through untouched, order preserved.
+   */
+  private documentSearchHits(matches: SearchMatch[], text: string, limit: number): SearchHit[] {
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+    const groups = new Map<string, SearchMatch[]>();
+    for (const m of matches) {
+      const key = `${m.hit.kind}:${m.hit.id}`;
+      const g = groups.get(key);
+      if (g) g.push(m);
+      else groups.set(key, [m]);
+    }
+    const bodyHit = (m: SearchMatch) =>
+      m.doc.section !== undefined &&
+      words.some((w) => m.doc.text.toLowerCase().includes(w));
+    const out: SearchHit[] = [];
+    for (const m of matches) {
+      const g = groups.get(`${m.hit.kind}:${m.hit.id}`)!;
+      if (g.length === 1) {
+        out.push(m.hit);
+        continue;
+      }
+      if (m.doc.section !== undefined) {
+        if (bodyHit(m)) out.push(m.hit);
+      } else if (!g.some(bodyHit)) {
+        out.push(m.hit);
+      }
+    }
+    return out.slice(0, limit);
+  }
+
+  /**
    * GL-0354: deep search over finished items (summary/what/how/walkthrough/
    * notes), decisions and lessons — every query word must hit, ranked by
    * match count, one ≤30-word snippet per hit. In memory, no database.
@@ -6474,6 +6562,13 @@ export class WorkspaceOps {
         });
         continue;
       }
+      // TE-0843 / E1-04: an unarchived pack document node is a reference,
+      // not work — its sections are searchable at any lifecycle status.
+      // Ordinary unfinished tasks stay out.
+      if (it.stored_fields !== undefined) {
+        if (!it.meta.archived) docs.push(...this.documentSearchDocs(it));
+        continue;
+      }
       if (!isTerminal(it.meta.status)) continue;
       docs.push({
         kind: "item",
@@ -6521,7 +6616,10 @@ export class WorkspaceOps {
         /* no lessons dir yet */
       }
     }
-    return searchDocs(docs, q.text, { domain: q.domain, limit: q.limit ?? 10 });
+    // unbounded match pass — documentSearchHits drops title-only section
+    // duplicates, so the limit applies after the filter, not inside
+    const matches = searchDocsMatched(docs, q.text, { domain: q.domain, limit: docs.length });
+    return this.documentSearchHits(matches, q.text, q.limit ?? 10);
   }
 
   /**

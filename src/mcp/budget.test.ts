@@ -88,6 +88,8 @@ function budgetViolations(measured: Measured[]): string[] {
 }
 
 let home: string;
+let wsRoot: string;
+let store: PlansStore;
 let daemon: DaemonHandle;
 let client: Client;
 
@@ -97,6 +99,7 @@ const text = (r: { content: Array<{ type: string; text?: string }> }) =>
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "te-mcp-budget-"));
   const root = join(home, "ws");
+  wsRoot = root;
   const generated = generate({ seed: 1, size: "small" });
   // TE-0316: an item with a body over the budgets — a 65-line ## Summary,
   // a 250-line ## Notes (two 200-line pages), a 15-item ## Acceptance that
@@ -170,13 +173,30 @@ beforeAll(async () => {
     join(".teamengage", "items", "FA", "FA-0092.md"),
     `---\nid: FA-0092\ntype: task\ntitle: context fold fixture\nstatus: ready\nproject: alpha\ndomains: [flux]\nctx_links: [${ctxLinks}]\npriority: 2\nversion: 1\ncreated: 2026-01-05T08:00:00.000Z\nupdated: 2026-01-05T08:00:00.000Z\nlegacy_id: TASK-92-context-fold\nsource: alpha/TASK-92-context-fold.md\n---\n## Log\n- 2026-01-05T08:00:00.000Z daemon approved plan\n`,
   );
+  // TE-0842: pack document nodes — a title-only App with design sections
+  // (no Summary), one whose Design section runs two transcript pages and
+  // whose Knowledge heading collides with the knowledge block name, and a
+  // name-only SKILL.md for the title fallback
+  const designLines = Array.from({ length: 250 }, (_, i) => `design line ${i + 1}`);
+  generated.set(
+    "apps/web.app.md",
+    "---\nid: web\ntitle: Web app\nstatus: active\nkind: module\nversion: 1\n---\n\n## Purpose\nCustomer-facing ticket UI.\n\n## Technology\nPreact and Node.js.\n\n## Open decisions\n- Which schema owns ticket state?\n",
+  );
+  generated.set(
+    "apps/long.app.md",
+    `---\nid: long\ntitle: Long doc\nstatus: active\nkind: module\nversion: 1\n---\n\n## Design\n${designLines.join("\n")}\n\n## Knowledge\nThe knowledge section text an agent must still reach.\n`,
+  );
+  generated.set(
+    join("skills", "demo-skill", "SKILL.md"),
+    "---\nname: demo-skill\ndescription: The demo skill.\n---\n# demo-skill\n\nBody.\n",
+  );
   for (const [rel, content] of generated) {
     const abs = join(root, rel);
     mkdirSync(join(abs, ".."), { recursive: true });
     writeFileSync(abs, content);
   }
   const ws = resolveWorkspace(root, { home });
-  const store = new PlansStore(ws, "test");
+  store = new PlansStore(ws, "test");
   await store.init();
   const ctx: DaemonCtx = {
     home,
@@ -437,6 +457,113 @@ describe("brief body budget (TE-0316)", () => {
   });
 });
 
+describe("document node briefs (TE-0842)", () => {
+  it("a title-only document prints its sections and selectors — no empty summary", async () => {
+    const r = await client.callTool({ name: "brief", arguments: { id: "web" } });
+    const t = text(r as never);
+    expect(t).not.toContain("summary:");
+    expect(t).toContain("document: apps/web.app.md — 3 sections");
+    expect(t).toContain("## Purpose");
+    expect(t).toContain("Customer-facing ticket UI.");
+    expect(t).toContain("## Open decisions");
+    // the detail selectors the fold names answer the section bodies
+    const p = await client.callTool({
+      name: "brief",
+      arguments: { id: "web", more: "purpose" },
+    });
+    const pt = text(p as never);
+    expect(pt).toContain("section purpose — page 1/1");
+    expect(pt).toContain("Customer-facing ticket UI.");
+    const td = await client.callTool({
+      name: "brief",
+      arguments: { id: "web", more: "technology" },
+    });
+    expect(text(td as never)).toContain("Preact and Node.js.");
+  });
+
+  it("a long section folds to its tail and pages first and last correctly; a managed block name cannot hide user text", async () => {
+    const r = await client.callTool({ name: "brief", arguments: { id: "long" } });
+    const t = text(r as never);
+    expect(t).toContain("more=design");
+    expect(t).toContain("design line 250");
+    expect(t).not.toContain("design line 1\n");
+    const p1 = await client.callTool({
+      name: "brief",
+      arguments: { id: "long", more: "design", page: 1 },
+    });
+    const t1 = text(p1 as never);
+    expect(t1).toContain("section design — page 1/2");
+    expect(t1).toContain("design line 1\n");
+    expect(t1).toContain("design line 200");
+    expect(t1).not.toContain("design line 201");
+    const p2 = await client.callTool({
+      name: "brief",
+      arguments: { id: "long", more: "design", page: 2 },
+    });
+    const t2 = text(p2 as never);
+    expect(t2).toContain("page 2/2 (lines 201–250 of 250)");
+    expect(t2).toContain("design line 250");
+    // ## Knowledge is user text on a document — more=knowledge answers the
+    // section, never the budget's leftover-candidates block
+    const k = await client.callTool({
+      name: "brief",
+      arguments: { id: "long", more: "knowledge" },
+    });
+    const kt = text(k as never);
+    expect(kt).toContain("section knowledge");
+    expect(kt).toContain("The knowledge section text an agent must still reach.");
+  });
+
+  it("a repeat read omits unchanged text, a section edit reprints only that section, full restores the overview", async () => {
+    const c = new Client({ name: "budget-doc-repeat", version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    try {
+      await c.callTool({ name: "hello", arguments: { agent: "budget-doc-repeat" } });
+      const first = text(
+        (await c.callTool({ name: "brief", arguments: { id: "web" } })) as never,
+      );
+      expect(first).toContain("## Purpose");
+      const second = text(
+        (await c.callTool({ name: "brief", arguments: { id: "web" } })) as never,
+      );
+      expect(second).toContain("web unchanged since v1");
+      // a human edits the document file — the index picks it up on reindex
+      writeFileSync(
+        join(wsRoot, "apps", "web.app.md"),
+        "---\nid: web\ntitle: Web app\nstatus: active\nkind: module\nversion: 1\n---\n\n## Purpose\nCustomer-facing ticket UI.\n\n## Technology\nRust and Node.js.\n\n## Open decisions\n- Which schema owns ticket state?\n",
+      );
+      await store.reindex();
+      const third = text(
+        (await c.callTool({ name: "brief", arguments: { id: "web" } })) as never,
+      );
+      expect(third).toContain("changed since your last brief");
+      expect(third).toContain("## Technology");
+      expect(third).toContain("Rust and Node.js.");
+      expect(third).not.toContain("## Purpose");
+      const full = text(
+        (await c.callTool({ name: "brief", arguments: { id: "web", full: true } })) as never,
+      );
+      expect(full).toContain("## Purpose");
+      expect(full).toContain("## Technology");
+      expect(full).toContain("document: apps/web.app.md");
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("a name-only skill document briefs by its name with no undefined", async () => {
+    const r = await client.callTool({ name: "brief", arguments: { id: "demo-skill" } });
+    const t = text(r as never);
+    expect(t.split("\n")[0]).toContain('"demo-skill"');
+    expect(t).not.toContain("undefined");
+    expect(t).toContain("document: skills/demo-skill/SKILL.md");
+  });
+});
+
 describe("write-tool replies (TE-0317)", () => {
   // The same probe sequence scripts/mcp-meter.mjs measureWrites runs —
   // keep the two identical. It mutates the fixture, so it stays last:
@@ -494,9 +621,17 @@ describe("write-tool replies (TE-0317)", () => {
     });
     await probe("claim", { id: "FB-0008" }); // re-claim — the resume path
     await probe("ask", { id: "FB-0008", question: "budget probe — pick one?", options: ["a", "b"] });
-    // propose feeds edit its fresh draft
+    // propose feeds edit its fresh draft — TE-0842's App document fixtures
+    // activate the apps pack, so the draft marks itself cross-cutting to
+    // keep the measured reply free of the no-App warning line
     const p = await probe("propose", {
-      items: [{ title: "budget probe item", domains: ["flux"] }],
+      items: [
+        {
+          title: "budget probe item",
+          domains: ["flux"],
+          touches: ["cross-cutting — budget probe"],
+        },
+      ],
     });
     const pid = /^proposed (\S+)/m.exec(p)?.[1];
     expect(pid).toBeTruthy();

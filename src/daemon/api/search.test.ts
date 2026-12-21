@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -20,6 +20,7 @@ import { makeSnippet, searchDocs, type SearchDoc } from "../../core/index/search
  */
 
 let home: string;
+let root: string;
 let plans: string;
 let ops: WorkspaceOps;
 
@@ -34,12 +35,16 @@ const writeItem = (id: string, status: string, body: string) => {
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "te-search-"));
-  const root = join(home, "ws");
+  root = join(home, "ws");
   plans = join(root, ".teamengage");
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   mkdirSync(join(plans, "decisions"), { recursive: true });
   mkdirSync(join(plans, "lessons"), { recursive: true });
-  writeFileSync(join(plans, "workspace.yaml"), `name: ws\nprefix: WS\n`);
+  mkdirSync(join(root, "apps"), { recursive: true });
+  writeFileSync(
+    join(plans, "workspace.yaml"),
+    `name: ws\nprefix: WS\npacks: [teamengage, apps]\n`,
+  );
   for (const a of [["init", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]]) {
     execFileSync("git", a, { cwd: plans });
   }
@@ -51,6 +56,22 @@ beforeAll(async () => {
   );
   writeItem("WS-0002", "done", `## Summary\nsearch finished work and decisions\n`);
   writeItem("WS-0003", "ready", `## Summary\nrestart the daemon cleanly\n`);
+  // TE-0843: an open task holding the document's phrase must stay out
+  writeItem("WS-0004", "ready", `## Summary\nzebraquorum belongs to an open task\n`);
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0005.md"),
+    `---\nid: WS-0005\ntype: discussion\ntitle: "saved chat"\nstatus: ready\nversion: 1\ncreated: 2026-10-01\ndomains: [teamengage]\n---\n\n## What was said\nA normal distilled line.\n`,
+  );
+  // transcript-only text — reachable through in: transcript alone
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0005.transcript.md"),
+    `user: the quixotic transcript word\nassistant: noted\n`,
+  );
+  // TE-0843: an active App document — searchable by section text
+  writeFileSync(
+    join(root, "apps", "de_comm.app.md"),
+    `---\nid: de_comm\ntitle: DE Comm module\nkind: module\nstatus: active\ndomains: [teamengage]\n---\n\n## Purpose\nThe comm server relay.\n\n## Open decisions\n- Pick the zebraquorum handshake for the link layer.\n\n## ملاحظات\n- استخدم بروتوكول الكرمة في الاختبارات.\n`,
+  );
   writeFileSync(
     join(plans, "decisions", "D-0007.md"),
     `---\nid: D-0007\ntitle: "restart through the unit file when systemd exists"\nitem: WS-0001\ndecided_by: human\n---\n\n## Decision\nUse systemctl --user restart when the unit is installed.\n`,
@@ -123,6 +144,57 @@ describe("WorkspaceOps.search", () => {
     expect(hits.filter((h) => h.kind === "item")).toEqual([]);
     const hits2 = await ops.search({ text: "restart daemon", domain: "teamengage" });
     expect(hits2.some((h) => h.kind === "item")).toBe(true);
+  });
+
+  it("TE-0843: an active document section matches by text and names its heading", async () => {
+    const hits = await ops.search({ text: "zebraquorum" });
+    const hit = hits.find((h) => h.id === "de_comm");
+    expect(hit?.kind).toBe("item");
+    expect(hit?.section).toBe("Open decisions");
+    expect(hit?.snippet).toContain("zebraquorum");
+    expect(hit!.snippet.split(/\s+/).filter((t) => t !== "…").length).toBeLessThanOrEqual(30);
+    // the open task holding the same word stays out
+    expect(hits.some((h) => h.id === "WS-0004")).toBe(false);
+  });
+
+  it("TE-0843: domain, folder-set and limit filters still apply to document hits", async () => {
+    expect(
+      (await ops.search({ text: "zebraquorum", domain: "other" })).some((h) => h.id === "de_comm"),
+    ).toBe(false);
+    expect(
+      (await ops.search({ text: "zebraquorum", domain: "teamengage" })).some(
+        (h) => h.id === "de_comm",
+      ),
+    ).toBe(true);
+    // document nodes are not folder-filed — a set selector narrows them out
+    expect(
+      (await ops.search({ text: "zebraquorum", set: "discussion_folders" })).some(
+        (h) => h.id === "de_comm",
+      ),
+    ).toBe(false);
+    expect(await ops.search({ text: "zebraquorum", limit: 1 })).toHaveLength(1);
+  });
+
+  it("TE-0843: a changed phrase replaces the old match after reload", async () => {
+    const file = join(root, "apps", "de_comm.app.md");
+    writeFileSync(file, readFileSync(file, "utf8").replace("zebraquorum", "quokka"));
+    await ops.store.idx.upsertFile(file);
+    expect((await ops.search({ text: "zebraquorum" })).some((h) => h.id === "de_comm")).toBe(
+      false,
+    );
+    const hits = await ops.search({ text: "quokka" });
+    expect(hits.find((h) => h.id === "de_comm")?.section).toBe("Open decisions");
+  });
+
+  it("TE-0843: an Arabic phrase returns its correct source", async () => {
+    const hits = await ops.search({ text: "بروتوكول الكرمة" });
+    expect(hits.find((h) => h.id === "de_comm")?.section).toBe("ملاحظات");
+  });
+
+  it("TE-0843: transcript-only text still requires in: transcript", async () => {
+    expect((await ops.search({ text: "quixotic" })).some((h) => h.id === "WS-0005")).toBe(false);
+    const hits = await ops.search({ text: "quixotic", in: "transcript" });
+    expect(hits.some((h) => h.id === "WS-0005")).toBe(true);
   });
 });
 

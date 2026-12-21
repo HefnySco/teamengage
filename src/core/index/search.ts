@@ -19,6 +19,11 @@ export interface SearchDoc {
   date: string;
   /** the whole searchable text */
   text: string;
+  /**
+   * TE-0843: the heading of the document section `text` came from — set
+   * only on the per-section docs a pack document node contributes.
+   */
+  section?: string;
 }
 
 export interface SearchHit {
@@ -27,6 +32,15 @@ export interface SearchHit {
   title: string;
   snippet: string;
   score: number;
+  /** TE-0843: the document section heading the match came from, when it did */
+  section?: string;
+}
+
+/** A hit plus the doc it came from — callers that expand one node into
+ *  several docs (document sections) need the doc text back (TE-0843). */
+export interface SearchMatch {
+  doc: SearchDoc;
+  hit: SearchHit;
 }
 
 const wordsOf = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean);
@@ -56,9 +70,18 @@ export function searchDocs(
   text: string,
   opts: { domain?: string; limit?: number } = {},
 ): SearchHit[] {
+  return searchDocsMatched(docs, text, opts).map((m) => m.hit);
+}
+
+/** searchDocs with the source doc kept on each hit (TE-0843). */
+export function searchDocsMatched(
+  docs: SearchDoc[],
+  text: string,
+  opts: { domain?: string; limit?: number } = {},
+): SearchMatch[] {
   const words = wordsOf(text);
   if (!words.length) return [];
-  const hits: SearchHit[] = [];
+  const hits: SearchMatch[] = [];
   for (const d of docs) {
     if (opts.domain && !d.domains.includes(opts.domain)) continue;
     const body = d.text.toLowerCase();
@@ -79,14 +102,26 @@ export function searchDocs(
       }
       score += n + (inTitle ? 5 : 0);
     }
-    if (ok) hits.push({ kind: d.kind, id: d.id, title: d.title, snippet: makeSnippet(d.text, words), score });
+    if (ok) {
+      const hit: SearchHit = {
+        kind: d.kind,
+        id: d.id,
+        title: d.title,
+        snippet: makeSnippet(d.text, words),
+        score,
+      };
+      if (d.section !== undefined) hit.section = d.section;
+      hits.push({ doc: d, hit });
+    }
   }
   const byId = new Map(docs.map((d) => [d.kind + ":" + d.id, d]));
   hits.sort(
     (a, b) =>
-      b.score - a.score ||
-      (byId.get(b.kind + ":" + b.id)?.date ?? "").localeCompare(byId.get(a.kind + ":" + a.id)?.date ?? "") ||
-      a.id.localeCompare(b.id),
+      b.hit.score - a.hit.score ||
+      (byId.get(b.hit.kind + ":" + b.hit.id)?.date ?? "").localeCompare(
+        byId.get(a.hit.kind + ":" + a.hit.id)?.date ?? "",
+      ) ||
+      a.hit.id.localeCompare(b.hit.id),
   );
   return hits.slice(0, opts.limit ?? 10);
 }

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
@@ -18,6 +18,7 @@ import {
   shareLines,
   foldBodySectionsSplit,
   foldRecordBlock,
+  documentBodyMarkdown,
   sectionSlug,
   splitBodySections,
   sectionDigest,
@@ -461,6 +462,10 @@ export async function briefReply(
   lessons: { ref: string; line: string; reason: string }[];
 }> {
   const it = b.item;
+  // TE-0842: stored_fields marks a pack document node — it has no overlay
+  // source file, so its indexed preamble and `## ` sections are the body,
+  // and every section is document text rather than a work record.
+  const isDocNode = it.stored_fields !== undefined;
   const sec = (n: string) =>
     it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
   const headSecs: BriefSection[] = [];
@@ -504,7 +509,7 @@ export async function briefReply(
       { heading: "" },
     );
   }
-  const digestRaw = sec(DIGEST_SECTION);
+  const digestRaw = isDocNode ? "" : sec(DIGEST_SECTION);
   if (digestRaw) {
     const digestText = recordView(DIGEST_STREAM, digestRaw, it.meta.id, ops.index.packOf(it)).trim();
     if (digestText) {
@@ -650,7 +655,7 @@ export async function briefReply(
   const handoff = handoffStream
     ? recordView(handoffStream.id, handoffRaw, it.meta.id, ops.index.packOf(it))
     : handoffRaw;
-  if (handoff)
+  if (handoff && !isDocNode)
     push(HANDOFF_SECTION, [
       `handoff notes:\n${foldRecordBlock(handoff, HANDOFF_SECTION, it.meta.id).join("\n")}`,
     ]);
@@ -728,7 +733,35 @@ export async function briefReply(
       planLines.push(`plan decision ${d.id}: ${d.title}`);
   }
   push("plan-context", planLines);
-  if (!b.source) push("summary", [`summary: ${sec("Summary")}`]);
+  // TE-0842: a pack document node has no overlay source — the indexed
+  // preamble and `## ` sections are its body. The same fold and more=
+  // pages apply; each section keeps its own digest for the repeat brief,
+  // and a repeated heading gets a unique digest name (more=<slug> still
+  // answers the first occurrence, the documented compatibility rule).
+  if (isDocNode) {
+    const body = foldBodySectionsSplit(
+      documentBodyMarkdown(it.preamble, it.sections),
+      it.meta.id,
+    );
+    const docPath = relative(
+      taskFolderOf(ops.wsr.ws.plansDir),
+      join(ops.wsr.ws.plansDir, it.path),
+    );
+    const preText = body.head.join("\n").trim();
+    push("document", [
+      `document: ${docPath} — ${body.sections.length} section${body.sections.length === 1 ? "" : "s"}`,
+      ...(preText ? foldRecordBlock(preText, "preamble", it.meta.id) : []),
+    ]);
+    const seen = new Map<string, number>();
+    for (const s of body.sections) {
+      const n = (seen.get(s.slug) ?? 0) + 1;
+      seen.set(s.slug, n);
+      push(`body:${s.slug}${n > 1 ? `~${n}` : ""}`, s.rendered, {
+        heading: "",
+        canonical: s.canonical,
+      });
+    }
+  } else if (!b.source) push("summary", [`summary: ${sec("Summary")}`]);
   else if ("missing" in b.source)
     push("source", [`source: ${b.source.path} (MISSING — ask the human)`]);
   else {
@@ -743,7 +776,7 @@ export async function briefReply(
       push(`body:${s.slug}`, s.rendered, { heading: "", canonical: s.canonical });
     }
   }
-  const acc = sec("Acceptance");
+  const acc = isDocNode ? "" : sec("Acceptance");
   if (acc) push("acceptance", [`acceptance:\n${acc}`]);
   if (b.checks.length || b.checks_waived?.length) {
     const clines = ["checks (te verify runs them):"];
@@ -1083,12 +1116,13 @@ export async function briefReply(
   // TE-0403: the rejected options a think recorded — newest first, so the
   // next agent and the reviewers see why each was dropped
   const thoughtStream = streamOfSection(THOUGHT_HEADING, ops.index.packOf(it));
-  const thoughtsRaw =
-    it.sections.find((s) => s.heading.toLowerCase() === THOUGHT_SECTION)?.body ??
-    (b.source && !("missing" in b.source)
-      ? (splitBodySections(b.source.text).sections.find((s) => s.slug === THOUGHT_SECTION)
-          ?.lines.join("\n") ?? "")
-      : "");
+  const thoughtsRaw = isDocNode
+    ? ""
+    : (it.sections.find((s) => s.heading.toLowerCase() === THOUGHT_SECTION)?.body ??
+      (b.source && !("missing" in b.source)
+        ? (splitBodySections(b.source.text).sections.find((s) => s.slug === THOUGHT_SECTION)
+            ?.lines.join("\n") ?? "")
+        : ""));
   const rejected =
     thoughtStream && thoughtsRaw.trim()
       ? liveRecords(thoughtStream.id, thoughtsRaw, it.meta.id, ops.index.packOf(it))
@@ -1377,8 +1411,12 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         // file's `## ` sections first (notes, summary, …), then the managed
         // record's (log, evidence, review, handoff, walkthrough, …).
         // TE-0788: 'knowledge' is a block name, not a section — it pages
-        // the budget's leftover candidates instead
-        if (more && sectionSlug(more) !== "knowledge") {
+        // the budget's leftover candidates instead. TE-0842: on a document
+        // node every `## ` section is user text, so its slug wins even over
+        // 'knowledge', and the preamble pages as 'preamble'.
+        const isDocNode = it.stored_fields !== undefined;
+        const moreSlug = more ? sectionSlug(more) : "";
+        if (moreSlug && (moreSlug !== "knowledge" || isDocNode)) {
           const pages: Record<string, string[]> = {};
           if (b.source && !("missing" in b.source)) {
             for (const s of splitBodySections(b.source.text).sections) {
@@ -1389,7 +1427,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             const slug = sectionSlug(s.heading);
             if (!(slug in pages)) pages[slug] = s.body.trim().split("\n");
           }
-          const hit = pages[sectionSlug(more)];
+          const preamble = isDocNode ? it.preamble?.trim() : undefined;
+          if (preamble && !("preamble" in pages)) pages.preamble = preamble.split("\n");
+          const hit = pages[moreSlug];
           if (hit) {
             const total = hit.length;
             const count = Math.max(1, Math.ceil(total / TRANSCRIPT_PAGE_LINES));
@@ -1397,7 +1437,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             const from = total ? (p - 1) * TRANSCRIPT_PAGE_LINES + 1 : 0;
             const to = Math.min(p * TRANSCRIPT_PAGE_LINES, total);
             return okText(
-              `section ${sectionSlug(more)} — page ${p}/${count} (lines ${from}–${to} of ${total})\n\n${hit.slice(from - 1, to).join("\n")}`,
+              `section ${moreSlug} — page ${p}/${count} (lines ${from}–${to} of ${total})\n\n${hit.slice(from - 1, to).join("\n")}`,
             );
           }
         }
@@ -1597,7 +1637,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "search",
     {
       description:
-        "Deep search finished items, decisions, lessons, discussions — every word must hit. " +
+        "Deep search finished items, decisions, lessons, discussions and document sections — every word must hit. " +
         "domain = #domain; in='transcript' = raw chat; folder=<id> (sub=true for the subtree), set=<id> and unfiled narrow by filing.",
       inputSchema: {
         text: z.string(),
@@ -1633,7 +1673,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         if (!hits.length) {
           return okText([`no hits for "${text}"`, note].filter(Boolean).join("\n"));
         }
-        const lines = hits.map((h) => `${h.kind} ${h.id} "${h.title}" — ${h.snippet}`);
+        const lines = hits.map(
+          (h) => `${h.kind} ${h.id} "${h.title}"${h.section ? ` § ${h.section}` : ""} — ${h.snippet}`,
+        );
         if (note) lines.push(note);
         return okText(lines.join("\n"));
       } catch (e) {
