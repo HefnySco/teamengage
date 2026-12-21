@@ -745,6 +745,41 @@ export function validatePack(raw: unknown, path: string): Pack {
     profileIds.add(key);
   }
 
+  // TE-0851: artifact viewer declarations — ids an artifact link's
+  // `viewers` metadata names. Ids dedupe case-insensitively like
+  // profiles; `types` entries must name declared types; `extensions`
+  // normalize to lowercase bare ext ('.PNG' → 'png') and refuse what a
+  // case/dot fix cannot repair. Kind rules: external names its `tool`,
+  // mcp names its `server` (tool optional), native names neither.
+  const viewerIds = new Set<string>();
+  for (const v of pack.viewers ?? []) {
+    const key = v.id.toLowerCase();
+    if (viewerIds.has(key)) fail(path, `duplicate viewer id '${v.id}'`);
+    viewerIds.add(key);
+    for (const t of v.types ?? []) {
+      if (!typeSet.has(t)) fail(path, `viewer '${v.id}' types names undeclared type '${t}'`);
+    }
+    if (v.extensions !== undefined) {
+      v.extensions = v.extensions.map((e) => {
+        const norm = e.trim().replace(/^\.+/, "").toLowerCase();
+        if (!/^[a-z0-9]+$/.test(norm)) {
+          fail(path, `viewer '${v.id}' extension '${e}' is not a plain file extension`);
+        }
+        return norm;
+      });
+    }
+    if (v.kind === "external") {
+      if (v.tool === undefined) fail(path, `viewer '${v.id}' is external — it needs a tool name`);
+      if (v.server !== undefined) fail(path, `viewer '${v.id}' is external — a server belongs to an mcp viewer`);
+    } else if (v.kind === "mcp") {
+      if (v.server === undefined) fail(path, `viewer '${v.id}' is mcp — it needs a server name`);
+    } else {
+      if (v.tool !== undefined || v.server !== undefined) {
+        fail(path, `viewer '${v.id}' is native — tool/server belong to external/mcp viewers`);
+      }
+    }
+  }
+
   // TE-0526: folder sets — descriptive fields only, every accepted type
   // resolves in this pack or in `pack:type` form for the registry pass,
   // and one type never appears in two sets of this pack.

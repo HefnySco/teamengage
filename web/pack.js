@@ -162,3 +162,79 @@ export const viewsOf = () =>
     (p.views ?? []).map((v) => ({ ...v, pack: name })),
   );
 export const viewSpec = (id) => viewsOf().find((v) => v.id === id);
+
+// TE-0851 — pack-declared artifact viewers. A pack's `viewers:` list names
+// the integrations an artifact link may prefer (`viewers` link metadata)
+// and the formats/types each covers; resolution is data, never a launch.
+// findSpec merges primary-first like every other pack lookup.
+export const viewerOf = (id) => findSpec("viewers", id);
+
+// the built-in artifact preview's renderer sets — the viewer in app.js
+// draws from these, so the resolution below knows what "native" covers
+export const ART_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg"]);
+export const ART_TEXT_EXTS = new Set([
+  "md", "markdown", "txt", "log", "json", "yaml", "yml", "csv",
+  "ts", "tsx", "js", "jsx", "sh", "py", "ini", "toml", "xml", "css", "po", "diff",
+]);
+const NATIVE_PREVIEW_EXTS = new Set([...ART_IMAGE_EXTS, "html", "pdf", ...ART_TEXT_EXTS]);
+
+const artifactExt = (path) => {
+  const base = String(path ?? "").split("/").pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+};
+
+// every declared viewer across the loaded packs — primary pack wins an id
+// clash, declaration order survives inside each pack
+const allViewers = () => {
+  const out = new Map();
+  const collect = (p) => {
+    for (const v of p?.viewers ?? []) if (!out.has(v.id)) out.set(v.id, v);
+  };
+  collect(primaryPack());
+  for (const name in PACKS) {
+    if (name !== PRIMARY) collect(PACKS[name]);
+  }
+  return [...out.values()];
+};
+
+// kind fallback order — the kernel contract's native → external → mcp →
+// file chain; a link's `viewers` preference outranks it only when the
+// named viewer is declared and covers the artifact
+const VIEWER_KIND_ORDER = ["native", "external", "mcp"];
+
+/**
+ * The viewer an artifact resolves to. `artifact` is the served row
+ * ({path, viewers?}); `type` is the owning node's type id when known —
+ * a `types:`-scoped declaration matches only then. Returns
+ * `{kind: "native"|"external"|"mcp"|"file", viewer?}`:
+ * - a declared match wins — the link's `viewers` preference first (in
+ *   named order), then the kind chain native → external → mcp
+ * - no declared match: the built-in preview still answers a supported
+ *   format ("native"); anything else is "file" — the usable file
+ *   reference. A pack with no `viewers:` at all resolves "native" for
+ *   every artifact, exactly the legacy behavior.
+ * Nothing here uploads content, launches a process or invokes a tool.
+ */
+export const artifactViewer = (artifact, type) => {
+  const ext = artifactExt(artifact?.path);
+  const decls = allViewers();
+  if (decls.length) {
+    const t = type === undefined || type === null ? undefined : String(type);
+    const covers = (v) =>
+      (v.extensions === undefined || v.extensions.includes(ext)) &&
+      (v.types === undefined || (t !== undefined && v.types.includes(t)));
+    const candidates = decls.filter(covers);
+    for (const id of artifact?.viewers ?? []) {
+      const want = String(id).toLowerCase();
+      const v = candidates.find((x) => x.id.toLowerCase() === want);
+      if (v) return { kind: v.kind, viewer: v };
+    }
+    for (const kind of VIEWER_KIND_ORDER) {
+      const v = candidates.find((x) => x.kind === kind);
+      if (v) return { kind: v.kind, viewer: v };
+    }
+    if (!NATIVE_PREVIEW_EXTS.has(ext)) return { kind: "file" };
+  }
+  return { kind: "native" };
+};

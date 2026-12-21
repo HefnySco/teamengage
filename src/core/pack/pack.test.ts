@@ -1510,6 +1510,85 @@ describe("profile section rules (TE-0847)", () => {
 });
 
 /**
+ * TE-0851: artifact viewer declarations — a pack lists the viewers an
+ * artifact link may prefer (`viewers` link metadata) with the kind
+ * (native/external/mcp), the formats (`extensions`) and node types
+ * (`types`) each covers. validatePack refuses a declaration that does
+ * not resolve to pack data or that names the wrong integration fields.
+ */
+describe("artifact viewer declarations (TE-0851)", () => {
+  const raw = (): Record<string, unknown> =>
+    YAML.parse(readFileSync(resolvePackPath(), "utf8")) as Record<string, unknown>;
+
+  it("accepts declarations, keeps them on the pack and normalizes extensions", () => {
+    const r = raw();
+    r.viewers = [
+      { id: "drawdb", kind: "external", tool: "drawdb", extensions: [".DrawIO", "DIO"] },
+      { id: "board-img", kind: "native", extensions: ["png", "jpg"] },
+      { id: "spec-render", kind: "mcp", server: "swagger", tool: "render", types: ["task"] },
+      { id: "anywhere", kind: "mcp", server: "filesystem", note: "browse attached files" },
+    ];
+    const p = validatePack(r, resolvePackPath());
+    expect(p.viewers?.map((v) => v.id)).toEqual(["drawdb", "board-img", "spec-render", "anywhere"]);
+    expect(p.viewers?.[0].extensions).toEqual(["drawio", "dio"]);
+    expect(p.viewers?.[2].types).toEqual(["task"]);
+  });
+
+  it("leaves viewers absent on a pack that declares none — legacy behavior", () => {
+    const p = validatePack(raw(), resolvePackPath());
+    expect(p.viewers).toBeUndefined();
+  });
+
+  it("rejects a duplicate viewer id, case-insensitively", () => {
+    const r = raw();
+    r.viewers = [
+      { id: "drawdb", kind: "external", tool: "drawdb" },
+      { id: "DrawDB", kind: "native" },
+    ];
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/duplicate viewer id 'DrawDB'/);
+  });
+
+  it("rejects kind-inconsistent fields: external needs tool only, mcp needs server, native neither", () => {
+    const noTool = raw();
+    noTool.viewers = [{ id: "drawdb", kind: "external", extensions: ["drawio"] }];
+    expect(() => validatePack(noTool, resolvePackPath())).toThrow(
+      /viewer 'drawdb' is external — it needs a tool name/,
+    );
+    const extServer = raw();
+    extServer.viewers = [{ id: "drawdb", kind: "external", tool: "drawdb", server: "s" }];
+    expect(() => validatePack(extServer, resolvePackPath())).toThrow(
+      /viewer 'drawdb' is external — a server belongs to an mcp viewer/,
+    );
+    const noServer = raw();
+    noServer.viewers = [{ id: "spec", kind: "mcp", tool: "render" }];
+    expect(() => validatePack(noServer, resolvePackPath())).toThrow(
+      /viewer 'spec' is mcp — it needs a server name/,
+    );
+    const natTool = raw();
+    natTool.viewers = [{ id: "img", kind: "native", tool: "gimp" }];
+    expect(() => validatePack(natTool, resolvePackPath())).toThrow(
+      /viewer 'img' is native — tool\/server belong to external\/mcp viewers/,
+    );
+    const natServer = raw();
+    natServer.viewers = [{ id: "img", kind: "native", server: "s" }];
+    expect(() => validatePack(natServer, resolvePackPath())).toThrow(/is native/);
+  });
+
+  it("rejects a types entry that names no declared type, and an extension case cannot fix", () => {
+    const badType = raw();
+    badType.viewers = [{ id: "v", kind: "native", types: ["goblin"] }];
+    expect(() => validatePack(badType, resolvePackPath())).toThrow(
+      /viewer 'v' types names undeclared type 'goblin'/,
+    );
+    const badExt = raw();
+    badExt.viewers = [{ id: "v", kind: "native", extensions: ["tar.gz"] }];
+    expect(() => validatePack(badExt, resolvePackPath())).toThrow(
+      /viewer 'v' extension 'tar\.gz' is not a plain file extension/,
+    );
+  });
+});
+
+/**
  * Cross-pack relations (TE-0298 / C11): a `to` entry may carry
  * `pack:type` — bare types still resolve in the pack's own list,
  * `pack:type` resolves against the workspace's pack registry. The stored

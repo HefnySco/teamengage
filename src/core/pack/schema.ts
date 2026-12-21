@@ -1581,6 +1581,29 @@ const ProfileSpec = z
   .strict();
 export type ProfileSpec = z.infer<typeof ProfileSpec>;
 
+/**
+ * TE-0851: one artifact viewer a pack declares — how an attached file may
+ * be presented. `kind` is the integration level: `native` is the board's
+ * own preview, `external` names an outside program (`tool`) and `mcp` an
+ * MCP integration (`server`, optional `tool`). `extensions` scopes the
+ * declaration to file extensions (no dot, case-insensitive — validatePack
+ * normalizes); `types` scopes it to the node types whose artifacts it
+ * covers. Neither means every format/type. A declaration never launches
+ * or uploads anything — it is selection data only.
+ */
+const ViewerSpec = z
+  .object({
+    id: z.string().min(1),
+    kind: z.enum(["native", "external", "mcp"]),
+    extensions: z.array(z.string().min(1)).min(1).optional(),
+    types: z.array(z.string().min(1)).min(1).optional(),
+    tool: z.string().min(1).optional(),
+    server: z.string().min(1).optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+export type ViewerSpec = z.infer<typeof ViewerSpec>;
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -1609,6 +1632,10 @@ export const PackSpec = z.object({
   /** TE-0846/TE-0847: the optional design profiles documents may select —
    *  ids a type's `profile_field` stores and `profile_sections` keys name */
   profiles: z.array(ProfileSpec).min(1).optional(),
+  /** TE-0851: the artifact viewers the pack offers — ids an artifact
+   *  link's `viewers` metadata may prefer; resolution and fallback are
+   *  pack data (native → external → mcp → file), never a launch */
+  viewers: z.array(ViewerSpec).min(1).optional(),
   /** the declared relations between nodes (SE-0073 Relation primitive) */
   relations: z.array(RelationSpec).optional(),
   /** `when` names the pack owns (TE-0309 / K2) — field-only rules on the
@@ -1662,4 +1689,5 @@ export type FieldSpec = PackSpec["fields"][string];
 export type PackTransition = PackSpec["transitions"][number];
 export type PackFrom = PackTransition["from"];
 export type PackRelation = NonNullable<PackSpec["relations"]>[number];
+export type PackViewer = NonNullable<PackSpec["viewers"]>[number];
 export type PackTransitionUi = NonNullable<PackTransition["ui"]>;

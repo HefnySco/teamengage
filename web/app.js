@@ -6395,7 +6395,9 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
 };
 
 // ---- artifacts: thumbnail strip + popup viewer (GL-0119/0120) ---------------
-const ART_IMG = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg"]);
+// TE-0851: the renderer sets live in pack.js — artifactViewer reads the same
+// coverage to tell a native preview from a file reference
+const ART_IMG = pack.ART_IMAGE_EXTS;
 const artExt = (p) => (p.split(".").pop() ?? "").toLowerCase();
 const artUrl = (p) => withWorkspace(`/api/artifacts/file?path=${encodeURIComponent(p)}`);
 
@@ -6419,9 +6421,32 @@ const ArtThumb = ({ a, onOpen }) => {
 
 /** Popup viewer: large view, caption, item id, domain chips, prev/next, Esc. */
 // text-ish extensions preview inside the viewer — fetched as text
-const ART_TEXT = new Set(["md", "markdown", "txt", "log", "json", "yaml", "yml", "csv", "ts", "tsx", "js", "jsx", "sh", "py", "ini", "toml", "xml", "css", "po", "diff"]);
+const ART_TEXT = pack.ART_TEXT_EXTS;
 
-const ArtViewer = ({ arts, i, onClose, onNav }) => {
+// TE-0851: an external tool or MCP integration is pack data — the pane
+// names it and keeps the file reference usable; nothing launches, uploads
+// or invokes it from here
+const ArtRefPane = ({ a, target }) => {
+  const ext = artExt(a.path);
+  const who =
+    target.kind === "external"
+      ? tfk("artViewerExternal", { tool: target.viewer?.tool ?? target.viewer?.id })
+      : target.kind === "mcp"
+        ? tfk("artViewerMcp", {
+            target: target.viewer?.tool
+              ? `${target.viewer.server}/${target.viewer.tool}`
+              : (target.viewer?.server ?? target.viewer?.id),
+          })
+        : tk("artViewerFile");
+  return html`<div class="art-ref d-flex flex-column align-items-center gap-2 py-3">
+    <div class="art-ico-lg">${(ext || "?").toUpperCase()}</div>
+    <div class="art-ref-note small text-center">${who}</div>
+    ${target.viewer?.note ? html`<div class="art-ref-note small text-secondary text-center">${target.viewer.note}</div>` : ""}
+    <a class="btn btn-sm btn-outline-secondary" target="_blank" rel="noopener" href=${artUrl(a.path)}>${tk("artOpenFile")}</a>
+  </div>`;
+};
+
+const ArtViewer = ({ arts, i, onClose, onNav, type }) => {
   const [unblur, setUnblur] = useState(false);
   const [text, setText] = useState(null);
   useEffect(() => setUnblur(false), [i]);
@@ -6438,7 +6463,7 @@ const ArtViewer = ({ arts, i, onClose, onNav }) => {
   const ext = a ? artExt(a.path) : "";
   useEffect(() => {
     setText(null);
-    if (!a || !ART_TEXT.has(ext)) return;
+    if (!a || !ART_TEXT.has(ext) || pack.artifactViewer(a, type).kind !== "native") return;
     let live = true;
     fetch(artUrl(a.path))
       .then((r) => (r.ok ? r.text() : null))
@@ -6447,9 +6472,13 @@ const ArtViewer = ({ arts, i, onClose, onNav }) => {
     return () => {
       live = false;
     };
-  }, [a?.path, i]);
+  }, [a?.path, i, type]);
   if (!a) return null;
   const blurred = a.sensitive && !unblur;
+  // TE-0851: the pack's viewer declarations pick the target — native keeps
+  // the built-in preview; external/mcp/file show the declared tool or the
+  // plain file reference, never a launch
+  const target = pack.artifactViewer(a, type);
   return html`
     <div class="modal-backdrop show"></div>
     <div class="modal d-block" tabindex="-1" onClick=${(e) => e.target === e.currentTarget && onClose()}>
@@ -6465,7 +6494,9 @@ const ArtViewer = ({ arts, i, onClose, onNav }) => {
             </span>
           </div>
           <div class="modal-body art-view${blurred ? " art-blur" : ""}" onClick=${() => setUnblur(true)}>
-            ${ART_IMG.has(ext)
+            ${target.kind !== "native"
+              ? html`<${ArtRefPane} a=${a} target=${target} />`
+              : ART_IMG.has(ext)
               ? html`<img src=${artUrl(a.path)} alt=${a.caption} />`
               : ext === "html"
                 ? html`<iframe sandbox="" src=${artUrl(a.path)} title=${a.caption}></iframe>`
@@ -7050,7 +7081,7 @@ const ItemView = ({ id }) => {
       </div>
     </div>
     <${ArtStrip} arts=${arts} onOpen=${(i) => setViewing(i)} />
-    ${viewing !== null && arts?.length ? html`<${ArtViewer} arts=${arts} i=${viewing}
+    ${viewing !== null && arts?.length ? html`<${ArtViewer} arts=${arts} i=${viewing} type=${it.meta.type}
       onClose=${() => setViewing(null)} onNav=${(d) => setViewing(Math.max(0, Math.min(arts.length - 1, viewing + d)))} />` : ""}`;
   // the kernel section blocks — the <details class="sec"> folds the tail drew
   const lessonsNode = APPT.app && pack.kindIs(it.meta.type, APPT.app) ? html`<details class="sec" open><summary><span class="caret"></span><b>Lessons</b><span class="text-secondary small">bound to this app — brief of work that touches it shows them first</span></summary>

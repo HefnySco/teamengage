@@ -1,0 +1,166 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  cpSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import YAML from "yaml";
+import { loadPack } from "../src/core/pack/load.js";
+import { artifactViewer, setPackData } from "../web/pack.js";
+
+/**
+ * TE-0851 — artifact viewer resolution. A fixture pack declares
+ * `viewers:` (external drawdb for diagrams, an external spec renderer
+ * for yaml, an mcp spec renderer scoped to task nodes, a native image
+ * viewer); the served spec feeds the web pack store and
+ * artifactViewer picks native → external → mcp → file with the link's
+ * `viewers` preference first. No kernel or web code names a product —
+ * the declarations are the whole mechanism.
+ */
+
+const REPO = process.cwd();
+
+// the fixture pack: the shipped teamengage pack plus a viewers list —
+// loaded through the real pack pipeline, served like /api/pack serves it
+let fixtureSpec: Record<string, unknown>;
+let plainSpec: Record<string, unknown>;
+let home: string;
+
+const servedSpec = (pack: Record<string, unknown>) => {
+  const { statusIds: _s, terminal: _t, dir: _d, ...spec } = pack;
+  return spec;
+};
+
+beforeAll(() => {
+  home = mkdtempSync(join(tmpdir(), "te-artview-"));
+  const dir = join(home, "packs", "fixture");
+  mkdirSync(dir, { recursive: true });
+  const shipped = YAML.parse(
+    readFileSync(join(REPO, "src", "packs", "teamengage", "pack.yaml"), "utf8"),
+  ) as Record<string, unknown>;
+  const withViewers = structuredClone(shipped);
+  withViewers.viewers = [
+    // '.DrawIO' exercises the extension normalization (dot + case)
+    { id: "drawdb", kind: "external", tool: "drawdb", extensions: [".DrawIO", "dio"] },
+    { id: "spec-tool", kind: "external", tool: "openapi-renderer", extensions: ["yaml", "yml"] },
+    {
+      id: "spec-render",
+      kind: "mcp",
+      server: "swagger",
+      tool: "render",
+      types: ["task"],
+      extensions: ["yaml", "yml"],
+    },
+    { id: "board-img", kind: "native", extensions: ["png", "jpg"] },
+  ];
+  writeFileSync(join(dir, "pack.yaml"), YAML.stringify(withViewers));
+  // pack views name screen modules — the fixture folder must carry them
+  cpSync(join(REPO, "src", "packs", "teamengage", "screens"), join(dir, "screens"), {
+    recursive: true,
+  });
+  const packPath = join(dir, "pack.yaml");
+  fixtureSpec = servedSpec(loadPack(packPath, "fixture") as unknown as Record<string, unknown>);
+  plainSpec = servedSpec(loadPack(join(REPO, "src", "packs", "teamengage", "pack.yaml")) as unknown as Record<string, unknown>);
+});
+
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+const useFixture = () =>
+  setPackData({ primary: "fixture", packs: { fixture: fixtureSpec }, kernel: { finding_states: [] } });
+const usePlain = () =>
+  setPackData({ primary: "teamengage", packs: { teamengage: plainSpec }, kernel: { finding_states: [] } });
+
+describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
+  it("a fixture pack changes the preferred viewer — no product name in kernel or web", () => {
+    useFixture();
+    const target = artifactViewer({ path: "docs/arch.drawio", viewers: ["drawdb"] });
+    expect(target.kind).toBe("external");
+    expect(target.viewer?.id).toBe("drawdb");
+    expect(target.viewer?.tool).toBe("drawdb");
+    // the mechanism is generic: neither the resolver nor the pane names
+    // a product — the pack's declarations carry every name
+    for (const f of ["web/pack.js", "web/app.js", "src/core/pack/schema.ts", "src/core/pack/load.ts"]) {
+      const src = readFileSync(join(REPO, f), "utf8");
+      expect(src, f).not.toMatch(/drawdb|swagger|openapi-renderer/);
+    }
+  });
+
+  it("the link's viewers preference wins over the kind chain, case-insensitively", () => {
+    useFixture();
+    // yaml on a task is covered by external spec-tool AND mcp spec-render —
+    // the chain alone would pick external; the link's preference picks mcp
+    const art = { path: "specs/api.yaml" };
+    expect(artifactViewer(art, "task").kind).toBe("external");
+    const preferred = artifactViewer({ ...art, viewers: ["SPEC-RENDER"] }, "task");
+    expect(preferred.kind).toBe("mcp");
+    expect(preferred.viewer?.server).toBe("swagger");
+    expect(preferred.viewer?.tool).toBe("render");
+  });
+
+  it("an undeclared or non-covering preference falls back to the kind chain", () => {
+    useFixture();
+    // 'nope' is not declared; 'board-img' does not cover yaml — the chain
+    // answers external spec-tool either way
+    for (const viewers of [["nope"], ["board-img"], ["nope", "board-img"]]) {
+      const target = artifactViewer({ path: "specs/api.yaml", viewers }, "task");
+      expect(target.kind).toBe("external");
+      expect(target.viewer?.id).toBe("spec-tool");
+    }
+  });
+
+  it("a types-scoped viewer matches only its declared node types", () => {
+    useFixture();
+    const art = { path: "specs/api.yaml", viewers: ["spec-render"] };
+    expect(artifactViewer(art, "task").kind).toBe("mcp");
+    // 'bug' is a declared type the viewer does not cover — the preference
+    // misses and the chain picks the unscoped external viewer
+    expect(artifactViewer(art, "bug").kind).toBe("external");
+    // no type context at all — same miss
+    expect(artifactViewer(art).kind).toBe("external");
+  });
+
+  it("a supported image still opens with the native preview", () => {
+    useFixture();
+    const target = artifactViewer({ path: "shots/screen.PNG" });
+    expect(target.kind).toBe("native");
+    expect(target.viewer?.id).toBe("board-img");
+    // an extension no declaration covers and the built-in preview knows
+    expect(artifactViewer({ path: "notes/todo.md" }).kind).toBe("native");
+    expect(artifactViewer({ path: "notes/todo.md" }).viewer).toBeUndefined();
+  });
+
+  it("an unknown format leaves a usable file reference — nothing launches", () => {
+    useFixture();
+    for (const path of ["data/blob.xyz", "README", "archive.tar.gz"]) {
+      const target = artifactViewer({ path });
+      expect(target.kind).toBe("file");
+      expect(target.viewer).toBeUndefined();
+    }
+  });
+
+  it("a pack with no viewers keeps the legacy behavior — native for everything", () => {
+    usePlain();
+    expect(artifactViewer({ path: "data/blob.xyz" })).toEqual({ kind: "native" });
+    expect(artifactViewer({ path: "docs/arch.drawio", viewers: ["drawdb"] })).toEqual({
+      kind: "native",
+    });
+  });
+
+  it("the external/mcp pane is display-only — no fetch, no launch, no upload", () => {
+    // ArtRefPane renders the declaration and an open-file link; the only
+    // URL it builds is the artifact file route the header already offers
+    const src = readFileSync(join(REPO, "web", "app.js"), "utf8");
+    const pane = src.slice(src.indexOf("const ArtRefPane"), src.indexOf("const ArtViewer"));
+    expect(pane).toContain("artViewerExternal");
+    expect(pane).toContain("artViewerMcp");
+    expect(pane).toContain("artViewerFile");
+    expect(pane).toContain("artOpenFile");
+    expect(pane).not.toContain("fetch(");
+    expect(pane).not.toMatch(/XMLHttpRequest|WebSocket|window\.open|spawn|exec\(/);
+  });
+});
