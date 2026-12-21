@@ -19,7 +19,7 @@ Start with the top-level [README](../README.md), then
 |---|---|
 | `KERNEL.md` | The kernel / pack split: what the kernel owns, what a pack declares. |
 | `KERNEL-SURFACES.md` | Every place outside the kernel that still names pack words. |
-| `MULTI-PACK.md` | Several packs on one machine: routing, people and rules across packs. |
+| `MULTI-PACK.md` | Design studies for work across packs: people and rules (TE-0523), requirements, contracts and traceability (TE-0854). |
 | `STORAGE-CONTRACT.md` | How each machine stores and merges plan state (`SC-NN` rules with conformance tests). |
 | `PACK-SCREEN-TRUST.md` | Who may run a pack screen that someone else wrote. |
 | `FOCUS-PACK.md` | The shipped personal pack: item/note/person/conversation types, capture → digest, the local-vs-Claude digest setting, reply queue and ask box. |
