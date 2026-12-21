@@ -1,0 +1,385 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { PlansStore } from "../src/daemon/store/store.js";
+import { resolveWorkspace, type LoadedWorkspace } from "../src/core/config/config.js";
+import { SessionRegistry } from "../src/daemon/sessions/sessions.js";
+import { WorkspaceOps } from "../src/daemon/api/ops.js";
+import { EventBus } from "../src/daemon/api/events.js";
+import type { DaemonCtx, WorkspaceRuntime } from "../src/daemon/server/context.js";
+import type { AgentBinding } from "../src/mcp/server/mcp.js";
+import { snapshotWriteContext } from "../src/mcp/server/mcp.js";
+import { appReadAccess, isToolResult, opsFor } from "../src/mcp/tools/read.js";
+import { AppAccess, type AppReadRequestContext } from "../src/daemon/links/app-access.js";
+
+/**
+ * TE-0862 / E6-06: qualified App reads are policy-checked projections.
+ * They use a read-only request context; the session binding, focus, role,
+ * claim and next write stay with the active write workspace.
+ */
+
+let home: string;
+
+interface Fixture {
+  name: string;
+  root: string;
+  ws: LoadedWorkspace;
+  store: PlansStore;
+  runtime: WorkspaceRuntime;
+}
+
+const fixtures = new Map<string, Fixture>();
+
+function item(id: string): string {
+  return `---\nid: ${id}\ntype: task\ntitle: ${id}\nstatus: ready\nversion: 1\n---\n\n## Summary\n${id}\n`;
+}
+
+function publishedContractDoc(grants = true): string {
+  const publication = grants
+    ? `publishes:\n  - to: [other]\n    fields: [run]\n    sections: [Notes]\n  - to: [CONSUMER]\n    fields: [title, VERSION, design_files]\n    sections: [purpose, endpoints]\n`
+    : "";
+  return (
+    `---\nid: contract\ntitle: Contract owner\nstatus: active\nkind: module\n` +
+    `repo: contract-repo\nversion: 7\ndesign_files: [openapi.yaml]\n` +
+    `run: secret-run-command\ncwd: /secret/contract\n${publication}` +
+    `---\n\n## Purpose\n\nPublic purpose text.\n\n## Endpoints\n\nPublic endpoint list.\n\n## Notes\n\nprivate producer note\n`
+  );
+}
+
+function unpublishedAppDoc(): string {
+  return (
+    `---\nid: private-app\ntitle: Private app\nstatus: active\nkind: module\n` +
+    `repo: private-repo\nrun: secret-private-run\ncwd: /secret/private\n` +
+    `---\n\n## Notes\n\nprivate hidden detail\n`
+  );
+}
+
+async function makeWorkspace(
+  name: string,
+  prefix: string,
+  packs: string,
+  files: Record<string, string>,
+  extraYaml = "",
+): Promise<Fixture> {
+  const root = join(home, name);
+  const plans = join(root, ".teamengage");
+  mkdirSync(join(plans, "claims"), { recursive: true });
+  mkdirSync(join(plans, "decisions"), { recursive: true });
+  writeFileSync(
+    join(plans, "workspace.yaml"),
+    `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [${packs}]\n${extraYaml}`,
+  );
+  for (const [file, text] of Object.entries(files)) {
+    const abs = join(root, file);
+    mkdirSync(join(abs, ".."), { recursive: true });
+    writeFileSync(abs, text);
+  }
+  execFileSync("git", ["init", "-b", "main"], { cwd: root });
+  execFileSync("git", ["config", "user.email", "t@t"], { cwd: root });
+  execFileSync("git", ["config", "user.name", "t"], { cwd: root });
+  execFileSync("git", ["add", "-A"], { cwd: root });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: root });
+  const ws = resolveWorkspace(root, { home });
+  const store = new PlansStore(ws, "test");
+  await store.init();
+  const fixture: Fixture = { name, root, ws, store, runtime: { ws, store } };
+  fixtures.set(name, fixture);
+  return fixture;
+}
+
+function access(): AppAccess {
+  return new AppAccess(
+    [...fixtures.values()].map((f) => ({ workspace: f.name, index: () => f.store.idx })),
+  );
+}
+
+const request: AppReadRequestContext = {
+  consumerWorkspace: "consumer",
+  writeWorkspace: "consumer",
+  sessionId: "coder@test#0001",
+  role: "coder",
+  focus: { workspace: "owner", apps: ["contract"], locked: true },
+};
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), "te-app-access-"));
+  await makeWorkspace(
+    "consumer",
+    "C",
+    "teamengage, apps",
+    {
+      ".teamengage/items/C/C-0001.md": item("C-0001"),
+      "apps/local.app.md":
+        `---\nid: local\ntitle: Local app\nstatus: active\nkind: module\nrepo: local-repo\n` +
+        `---\n\n## Notes\nlocal\n`,
+    },
+    `links:\n  owner: ${join(home, "owner")}\nmemory_from: [owner]\n`,
+  );
+  await makeWorkspace("owner", "O", "teamengage, apps", {
+    ".teamengage/items/O/O-0001.md": item("O-0001"),
+    "apps/contract.app.md": publishedContractDoc(),
+    "apps/private.app.md": unpublishedAppDoc(),
+  });
+  await makeWorkspace("other", "T", "teamengage, apps", {});
+  await makeWorkspace("silent", "S", "teamengage", {
+    "apps/ignored.app.md": unpublishedAppDoc(),
+  });
+});
+
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+describe("the App read policy separates discovery, projection and denial (TE-0862)", () => {
+  it("a visible name carries discovery data only", () => {
+    const a = access();
+    const found = a.discover("owner:private-app", request);
+    expect(found.ok).toBe(true);
+    if (!found.ok) return;
+    expect(found.entry.qualified).toBe("owner:private-app");
+    expect(found.entry.workspace).toBe("owner");
+    expect(found.entry.id).toBe("private-app");
+    const wire = JSON.stringify(found.entry);
+    expect(wire).not.toContain("private-repo");
+    expect(wire).not.toContain("secret-private-run");
+    expect(wire).not.toContain("private hidden detail");
+  });
+
+  it("a permitted contract read returns only the granted fields and sections", () => {
+    const read = access().read("OWNER:Contract", request);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.projection.qualified).toBe("owner:contract");
+    expect(read.projection.fields).toEqual({
+      title: "Contract owner",
+      version: 7,
+      design_files: ["openapi.yaml"],
+    });
+    expect(read.projection.sections).toEqual([
+      { heading: "Purpose", body: "Public purpose text.\n" },
+      { heading: "Endpoints", body: "Public endpoint list.\n" },
+    ]);
+    const wire = JSON.stringify(read.projection);
+    expect(wire).toContain("Public purpose text");
+    expect(wire).not.toContain("secret-run-command");
+    expect(wire).not.toContain("/secret/contract");
+    expect(wire).not.toContain("private producer note");
+    expect(wire).not.toContain("publishes");
+  });
+
+  it("an exact section spelling does not project a different-cased shadow section", async () => {
+    const owner = fixtures.get("owner")!;
+    const file = join(owner.root, "apps", "contract.app.md");
+    writeFileSync(
+      file,
+      publishedContractDoc().replace("## Endpoints", "## PURPOSE\n\nprivate shadow text\n\n## Endpoints"),
+    );
+    await owner.store.reindex();
+    try {
+      const read = access().read("owner:contract", request);
+      expect(read.ok).toBe(true);
+      if (!read.ok) return;
+      expect(read.projection.sections.map((s) => s.heading)).toEqual(["Purpose", "Endpoints"]);
+      expect(JSON.stringify(read.projection)).not.toContain("private shadow text");
+    } finally {
+      writeFileSync(file, publishedContractDoc());
+      await owner.store.reindex();
+    }
+  });
+
+  it("an absent or non-matching grant denies the read without private detail", () => {
+    const a = access();
+    for (const ref of ["owner:private-app", "other:missing", "silent:ignored", "owner:missing"]) {
+      const read = a.read(ref, request);
+      expect(read.ok).toBe(false);
+      if (read.ok) continue;
+      expect(["FORBIDDEN", "NOT_FOUND"]).toContain(read.code);
+      const wire = JSON.stringify(read);
+      expect(wire).not.toContain("secret-private-run");
+      expect(wire).not.toContain("private hidden detail");
+      expect(wire).not.toContain("private-repo");
+    }
+    expect(a.discover("owner:private-app", request).ok).toBe(true);
+    expect(a.discover("silent:ignored", request).ok).toBe(false);
+    expect(a.discover("owner:missing", request).ok).toBe(false);
+  });
+
+  it("counts and cached discovery replies stay at discovery granularity", () => {
+    const a = access();
+    const entries = a.entries(request);
+    expect(entries.map((e) => e.qualified)).toEqual([
+      "consumer:local",
+      "owner:contract",
+      "owner:private-app",
+    ]);
+    expect(a.count(request)).toBe(3);
+    const wire = JSON.stringify({ entries, count: a.count(request) });
+    expect(wire).not.toContain("contract-repo");
+    expect(wire).not.toContain("secret-run-command");
+    expect(wire).not.toContain("private hidden detail");
+  });
+
+  it("revocation takes effect on the next read", async () => {
+    const owner = fixtures.get("owner")!;
+    const file = join(owner.root, "apps", "contract.app.md");
+    const a = access();
+    expect(a.read("owner:contract", request).ok).toBe(true);
+    writeFileSync(file, publishedContractDoc(false));
+    await owner.store.reindex();
+    try {
+      const revoked = a.read("owner:contract", request);
+      expect(revoked.ok).toBe(false);
+      if (!revoked.ok) expect(revoked.code).toBe("FORBIDDEN");
+      expect(JSON.stringify(revoked)).not.toContain("Public purpose text");
+    } finally {
+      writeFileSync(file, publishedContractDoc());
+      await owner.store.reindex();
+    }
+  });
+
+  it("memory_from and links do not act as a publication grant", () => {
+    const denied = access().read("owner:private-app", request);
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.code).toBe("FORBIDDEN");
+  });
+
+  it("a consumer workspace different from the active write workspace is refused", () => {
+    const borrowed = access().read("owner:contract", { ...request, consumerWorkspace: "owner" });
+    expect(borrowed.ok).toBe(false);
+    if (!borrowed.ok) expect(borrowed.code).toBe("FORBIDDEN");
+    expect(JSON.stringify(borrowed)).not.toContain("Public purpose text");
+  });
+
+  it("a malformed publication grant fails closed", async () => {
+    const owner = fixtures.get("owner")!;
+    const file = join(owner.root, "apps", "contract.app.md");
+    writeFileSync(
+      file,
+      publishedContractDoc().replace("fields: [title, VERSION, design_files]", "fields: 7"),
+    );
+    await owner.store.reindex();
+    try {
+      const denied = access().read("owner:contract", request);
+      expect(denied.ok).toBe(false);
+      if (!denied.ok) expect(denied.code).toBe("FORBIDDEN");
+    } finally {
+      writeFileSync(file, publishedContractDoc());
+      await owner.store.reindex();
+    }
+  });
+
+  it("a wildcard grant reaches every project workspace", async () => {
+    const owner = fixtures.get("owner")!;
+    const file = join(owner.root, "apps", "contract.app.md");
+    writeFileSync(file, publishedContractDoc().replace("to: [CONSUMER]", 'to: "*"'));
+    await owner.store.reindex();
+    try {
+      const read = access().read("owner:contract", request);
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(read.projection.fields.title).toBe("Contract owner");
+    } finally {
+      writeFileSync(file, publishedContractDoc());
+      await owner.store.reindex();
+    }
+  });
+});
+
+describe("the read request context never moves write authority (TE-0862)", () => {
+  it("exposes no owner write path and leaves every write route unchanged", async () => {
+    const consumer = fixtures.get("consumer")!;
+    const owner = fixtures.get("owner")!;
+    writeFileSync(join(owner.root, "apps", "contract.app.md"), publishedContractDoc());
+    await owner.store.reindex();
+    const sessions = new SessionRegistry("test");
+    const session = sessions.hello("writer", {
+      role: "coder",
+      workspace: "consumer",
+      focus: { workspace: "consumer", apps: ["local"], locked: true },
+    });
+    const ctx: DaemonCtx = {
+      home,
+      machine: "test",
+      workspaces: new Map([...fixtures.values()].map((f) => [f.name, f.runtime])),
+      sessions,
+      bus: new EventBus(),
+    };
+    const binding: AgentBinding = { session, wsr: consumer.runtime };
+    const routeText = (r: ReturnType<typeof opsFor>) =>
+      isToolResult(r) ? r.content.map((c) => c.text).join("\n") : `workspace:${r.wsr.ws.name}`;
+    const writeRoutes = () => ({
+      // claim, edit and submit route an owner item through the same picker;
+      // propose is the focus-defaulted write; Ops names its workspace explicitly
+      claim: routeText(opsFor(binding, ctx, undefined, "O-0001")),
+      edit: routeText(opsFor(binding, ctx, undefined, "O-0001")),
+      submit: routeText(opsFor(binding, ctx, undefined, "O-0001")),
+      propose: routeText(opsFor(binding, ctx, undefined, undefined, true)),
+      ops: routeText(opsFor(binding, ctx, "owner")),
+      localWrite: routeText(opsFor(binding, ctx, undefined, "C-0001")),
+    });
+    const before = writeRoutes();
+    expect(before.claim).toContain("ERROR CONFLICT");
+    expect(before.edit).toContain("ERROR CONFLICT");
+    expect(before.submit).toContain("ERROR CONFLICT");
+    expect(before.ops).toContain("ERROR CONFLICT");
+    expect(before.propose).toBe("workspace:consumer");
+    expect(before.localWrite).toBe("workspace:consumer");
+
+    const resolved = appReadAccess(binding, ctx);
+    expect("content" in resolved).toBe(false);
+    if ("content" in resolved) return;
+    expect(Object.keys(resolved).sort()).toEqual(["access", "request"]);
+    expect(resolved.access.read("owner:contract", resolved.request).ok).toBe(true);
+    expect(writeRoutes()).toEqual(before);
+  });
+
+  it("success, refusal and simultaneous reads keep binding, role, locked focus, claim and local write state", async () => {
+    const consumer = fixtures.get("consumer")!;
+    const owner = fixtures.get("owner")!;
+    writeFileSync(join(owner.root, "apps", "contract.app.md"), publishedContractDoc());
+    await owner.store.reindex();
+
+    const sessions = new SessionRegistry("test");
+    const session = sessions.hello("coder", {
+      role: "coder",
+      workspace: "consumer",
+      focus: { workspace: "owner", apps: ["contract"], locked: true },
+    });
+    const ctx: DaemonCtx = {
+      home,
+      machine: "test",
+      workspaces: new Map([...fixtures.values()].map((f) => [f.name, f.runtime])),
+      sessions,
+      bus: new EventBus(),
+    };
+    const binding: AgentBinding = { session, wsr: consumer.runtime };
+    const ops = new WorkspaceOps(consumer.runtime, sessions, undefined, home);
+    await ops.claim("C-0001", session);
+    const beforeClaim = { ...consumer.store.idx.get("C-0001")!.claim! };
+    const before = snapshotWriteContext(binding, ctx);
+    expect(before).toMatchObject({
+      boundWorkspace: "consumer",
+      operationWorkspace: "consumer",
+      focusDefaultWorkspace: "owner",
+      sessionWorkspace: "consumer",
+      role: "coder",
+    });
+
+    const resolved = appReadAccess(binding, ctx);
+    expect("content" in resolved).toBe(false);
+    if ("content" in resolved) return;
+    const simultaneous = [
+      resolved.access.read("owner:contract", resolved.request),
+      resolved.access.read("owner:private-app", resolved.request),
+      resolved.access.read("owner:missing", resolved.request),
+    ];
+    expect(simultaneous[0].ok).toBe(true);
+    expect(simultaneous[1].ok).toBe(false);
+    expect(simultaneous[2].ok).toBe(false);
+
+    expect(snapshotWriteContext(binding, ctx)).toEqual(before);
+    expect(binding.wsr).toBe(consumer.runtime);
+    expect({ ...consumer.store.idx.get("C-0001")!.claim! }).toEqual(beforeClaim);
+    expect(session.role).toBe("coder");
+    expect(session.focus).toMatchObject({ workspace: "owner", apps: ["contract"], locked: true });
+  });
+});

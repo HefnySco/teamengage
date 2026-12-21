@@ -122,6 +122,26 @@ export const NotifyRule = z
   .refine((r) => r.command || r.url, { message: "notify needs command or url" });
 export type NotifyRule = z.infer<typeof NotifyRule>;
 
+/**
+ * TE-0862 / E6-06: the publication declaration an App document may carry
+ * in its open frontmatter. The declaration is producer-owned data, not a
+ * workspace setting: `to` names the consumer workspaces (`*` means every
+ * project workspace), and `fields`/`sections` name the exact projection
+ * parts. It lives here because the read policy is part of the workspace
+ * security model even though the apps pack stores it as document metadata.
+ */
+const PublicationNames = z.union([z.string(), z.array(z.string())]);
+export const AppPublicationGrant = z
+  .object({
+    to: PublicationNames,
+    fields: PublicationNames.default([]),
+    sections: PublicationNames.default([]),
+  })
+  .passthrough();
+export type AppPublicationGrant = z.infer<typeof AppPublicationGrant>;
+export const AppPublication = z.union([AppPublicationGrant, z.array(AppPublicationGrant)]);
+export type AppPublication = z.infer<typeof AppPublication>;
+
 /** `<plans>/workspace.yaml` (DESIGN §4). */
 /**
  * Daemon-side agent launcher (GL-0328). Unlike `run:` (a `te run` on the

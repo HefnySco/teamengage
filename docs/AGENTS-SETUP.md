@@ -84,6 +84,31 @@ workspace. A later conflicting `workspace` value returns `ERROR CONFLICT`;
 it never reads another workspace in silence. Start a second MCP connection
 to observe a second workspace.
 
+### Federated App reads and write authority
+
+A foreign App lookup is read-only. It uses the workspace already bound to the
+session as the consumer identity. It never re-binds the connection, never
+follows the session focus and never returns write authority for the owner
+workspace. `claim`, `propose`, `edit`, `submit` and the Ops tools keep the
+ordinary workspace-selection rules.
+
+Discovery and content access are separate rights. A visible App name carries
+only its workspace, id, qualified name, kind and aliases. A foreign document
+returns only the fields and sections its producer publishes to the consumer
+workspace:
+
+```yaml
+publishes:
+  - to: [consumer]
+    fields: [title, version]
+    sections: [Purpose]
+```
+
+The case of `to` does not matter. `*` means every project workspace. No
+`publishes` grant means no foreign content access; a malformed grant fails
+closed. `links` and `memory_from` never act as a publication grant. A revoked
+or narrowed grant takes effect on the next read.
+
 Call `tools` once only when you must choose another profile. A repeat call
 answers with one unchanged line; use `tools {"full":true}` to print the
 capability list again. Do not use `tools` as a repeating observer read.

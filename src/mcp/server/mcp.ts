@@ -9,6 +9,7 @@ import YAML from "yaml";
 import { z } from "zod";
 import type { DaemonCtx, WorkspaceRuntime } from "../../daemon/server/context.js";
 import type { Session } from "../../core/model/session.js";
+import { sameWorkspaceName } from "../../core/config/config.js";
 import { WorkspaceOps } from "../../daemon/api/ops.js";
 import type { Message } from "../../daemon/store/mail.js";
 import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
@@ -782,11 +783,43 @@ function pickWorkspace(
 function workspaceByName(ctx: DaemonCtx, name: string): WorkspaceRuntime | undefined {
   const exact = ctx.workspaces.get(name);
   if (exact) return exact;
-  const lower = name.toLowerCase();
   for (const [key, wsr] of ctx.workspaces) {
-    if (key.toLowerCase() === lower) return wsr;
+    if (sameWorkspaceName(key, name)) return wsr;
   }
   return undefined;
+}
+
+/**
+ * TE-0862 / E6-06: an observational snapshot of the session's write authority.
+ * The federated read path compares it around a read. Building it never calls
+ * pickWorkspace and never mutates the binding: `operationWorkspace` is the
+ * bound workspace ordinary writes use, while `focusDefaultWorkspace` is the
+ * workspace a focus-defaulted write (for example propose) would pick for this
+ * session state. Claims live in the stores and are compared separately.
+ */
+export interface WriteContextSnapshot {
+  boundWorkspace?: string;
+  operationWorkspace?: string;
+  focusDefaultWorkspace?: string;
+  sessionWorkspace?: string;
+  role?: Session["role"];
+  focus?: Session["focus"];
+  profile?: McpRole;
+}
+
+export function snapshotWriteContext(binding: AgentBinding, ctx: DaemonCtx): WriteContextSnapshot {
+  const bound = binding.wsr ? workspaceKey(ctx, binding.wsr) : undefined;
+  const session = binding.session;
+  const focusWs = session?.focus ? workspaceByName(ctx, session.focus.workspace) : undefined;
+  const focusDefault = focusWs ? workspaceKey(ctx, focusWs) : bound;
+  return {
+    ...(bound !== undefined ? { boundWorkspace: bound, operationWorkspace: bound } : {}),
+    ...(focusDefault !== undefined ? { focusDefaultWorkspace: focusDefault } : {}),
+    ...(session?.workspace !== undefined ? { sessionWorkspace: session.workspace } : {}),
+    ...(session?.role !== undefined ? { role: session.role } : {}),
+    ...(session?.focus !== undefined ? { focus: structuredClone(session.focus) } : {}),
+    ...(binding.profile !== undefined ? { profile: binding.profile } : {}),
+  };
 }
 
 /** TE-0793: the {workspace, apps, locked} payload hello/start/focus share. */

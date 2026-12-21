@@ -1,0 +1,268 @@
+import { tryParseAppRef } from "../../core/address/app-ref.js";
+import type { Section } from "../../core/model/item.js";
+import { AppPublication, type AppPublicationGrant } from "../../core/model/workspace.js";
+import type { IndexedItem } from "../../core/index/index.js";
+import { sameWorkspaceName } from "../../core/config/config.js";
+import { AppDirectory, type AppDirectoryEntry, type AppDirectorySource } from "./app-directory.js";
+
+/**
+ * TE-0862 / E6-06: the federated App read policy. This class is the read-only
+ * boundary beside the write path: it gets live indexes, never WorkspaceRuntime
+ * or WorkspaceOps, and it returns discovery data or a published projection.
+ * The active write workspace stays outside the object.
+ *
+ * Discovery and published-read are separate rights. Every registered project
+ * App may be visible as a name; a foreign document's fields and sections move
+ * only when the producer App's `publishes:` grant names the consumer workspace
+ * (or `*`). No grant, a malformed grant, `links:` and `memory_from:` all mean
+ * the same thing for content: deny. A local read is the owner reading its own
+ * workspace and may see the local projection; it grants nothing across a
+ * workspace boundary.
+ */
+
+/** The read-only facts a request carries — never a workspace runtime or ops object. */
+export interface AppReadRequestContext {
+  /** the workspace whose consumer rights the read uses — stored spelling */
+  consumerWorkspace: string;
+  /** the workspace the session can write in — evidence that read and write authority differ */
+  writeWorkspace: string;
+  sessionId?: string;
+  role?: string;
+  focus?: {
+    workspace: string;
+    apps: string[];
+    locked?: boolean;
+  };
+}
+
+/** The published projection of one App document. Discovery facts sit outside `fields`. */
+export interface AppReadProjection {
+  workspace: string;
+  id: string;
+  qualified: string;
+  kind?: string;
+  aliases: string[];
+  /** granted frontmatter fields only, keyed by their stored spelling */
+  fields: Record<string, unknown>;
+  /** granted document sections only, in document order */
+  sections: Section[];
+}
+
+export type AppReadFailureCode = "USAGE" | "NOT_FOUND" | "FORBIDDEN" | "UNAVAILABLE";
+
+export interface AppReadFailure {
+  ok: false;
+  code: AppReadFailureCode;
+  message: string;
+}
+
+export type AppDiscoveryResult = { ok: true; entry: AppDirectoryEntry } | AppReadFailure;
+
+export type AppReadResult = { ok: true; projection: AppReadProjection } | AppReadFailure;
+
+const failure = (code: AppReadFailureCode, message: string): AppReadFailure => ({
+  ok: false,
+  code,
+  message,
+});
+
+const clone = <T>(value: T): T => structuredClone(value);
+
+const cloneEntry = (entry: AppDirectoryEntry): AppDirectoryEntry => ({
+  ...entry,
+  aliases: [...entry.aliases],
+});
+
+const nameList = (value: unknown): string[] => {
+  const one = typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
+  return one
+    .filter((x): x is string => typeof x === "string")
+    .map((x) => x.trim())
+    .filter(Boolean);
+};
+
+/** Parse the open `publishes` metadata. Anything malformed fails closed. */
+function publicationGrants(meta: Record<string, unknown>): AppPublicationGrant[] {
+  if (meta.publishes === undefined) return [];
+  const parsed = AppPublication.safeParse(meta.publishes);
+  if (!parsed.success) return [];
+  return Array.isArray(parsed.data) ? parsed.data : [parsed.data];
+}
+
+function grantMatches(grant: AppPublicationGrant, consumerWorkspace: string): boolean {
+  return nameList(grant.to).some((to) => to === "*" || sameWorkspaceName(to, consumerWorkspace));
+}
+
+function indexedValues(item: IndexedItem): Record<string, unknown> {
+  return item.meta as unknown as Record<string, unknown>;
+}
+
+/** Select granted frontmatter fields by exact name first, then case-insensitively. */
+function selectedFields(
+  meta: Record<string, unknown>,
+  wanted: readonly string[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(meta);
+  for (const raw of wanted) {
+    const wantedKey = raw.trim();
+    if (!wantedKey || wantedKey.toLowerCase() === "publishes") continue;
+    const key = Object.hasOwn(meta, wantedKey)
+      ? wantedKey
+      : keys.find((k) => k.toLowerCase() === wantedKey.toLowerCase());
+    if (key !== undefined && key.toLowerCase() !== "publishes" && meta[key] !== undefined) {
+      out[key] = clone(meta[key]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The projection body is content, not file layout: blank lines directly after
+ * the heading and before the next heading are dropped. Inner blank lines and
+ * the final newline stay, so a contract quote keeps its markdown shape.
+ */
+function projectionBody(body: string): string {
+  const lines = body.split("\n");
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.length ? `${lines.join("\n")}\n` : "";
+}
+
+/**
+ * Select granted sections, keeping document order. Exact spelling wins first;
+ * the case-insensitive fallback runs only when no section has the exact
+ * spelling. When the fallback has to choose between different spellings, it
+ * takes the first spelling in document order; it never merges the spellings.
+ */
+function selectedSections(item: IndexedItem, wanted: readonly string[]): Section[] {
+  const selected = new Set<number>();
+  for (const raw of wanted) {
+    const name = raw.trim();
+    if (!name) continue;
+    let indexes = item.sections.flatMap((s, i) => (s.heading.trim() === name ? [i] : []));
+    if (!indexes.length) {
+      const lower = name.toLowerCase();
+      const first = item.sections.find(
+        (s) => s.heading.trim().toLowerCase() === lower,
+      )?.heading.trim();
+      if (first !== undefined) {
+        indexes = item.sections.flatMap((s, i) => (s.heading.trim() === first ? [i] : []));
+      }
+    }
+    for (const i of indexes) selected.add(i);
+  }
+  return item.sections
+    .filter((_, i) => selected.has(i))
+    .map((s) => ({ heading: s.heading, body: projectionBody(s.body) }));
+}
+
+function projection(
+  entry: AppDirectoryEntry,
+  fields: Record<string, unknown>,
+  sections: Section[],
+): AppReadProjection {
+  return {
+    workspace: entry.workspace,
+    id: entry.id,
+    qualified: entry.qualified,
+    ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
+    aliases: [...entry.aliases],
+    fields,
+    sections,
+  };
+}
+
+export class AppAccess {
+  private readonly directory: AppDirectory;
+  private readonly sources: readonly AppDirectorySource[];
+
+  constructor(sources: readonly AppDirectorySource[], directory?: AppDirectory) {
+    this.sources = [...sources];
+    this.directory = directory ?? new AppDirectory(this.sources);
+  }
+
+  /** Every discoverable name. Publication rights do not narrow discovery. */
+  entries(_request: AppReadRequestContext): AppDirectoryEntry[] {
+    return this.directory.entries().map(cloneEntry);
+  }
+
+  /** The discoverable count — counts never include records or projections. */
+  count(_request: AppReadRequestContext): number {
+    return this.directory.count();
+  }
+
+  /** Resolve one qualified name to its discovery entry — never to its document. */
+  discover(ref: string, _request: AppReadRequestContext): AppDiscoveryResult {
+    const parsed = tryParseAppRef(ref);
+    if (!parsed) return failure("USAGE", `bad app reference '${ref}'`);
+    const entry = this.directory.get(`${parsed.workspace}:${parsed.app}`);
+    if (!entry) return failure("NOT_FOUND", "app reference not visible");
+    return { ok: true, entry: cloneEntry(entry) };
+  }
+
+  /**
+   * Read one qualified App. Foreign reads re-check the producer's current
+   * publication grant on every call; no projection is cached here, so a
+   * revoked or narrowed grant takes effect on the next read.
+   */
+  read(ref: string, request: AppReadRequestContext): AppReadResult {
+    const parsed = tryParseAppRef(ref);
+    if (!parsed) return failure("USAGE", `bad app reference '${ref}'`);
+    const entry = this.directory.get(`${parsed.workspace}:${parsed.app}`);
+    if (!entry) return failure("NOT_FOUND", "app reference not visible");
+
+    let item: IndexedItem | undefined;
+    try {
+      item = this.itemOf(entry);
+    } catch {
+      return failure("UNAVAILABLE", "app source unavailable");
+    }
+    if (!item) return failure("NOT_FOUND", "app reference not visible");
+
+    // A live read may consume only as the workspace whose write authority the
+    // session already holds. A mismatch is a confused-deputy attempt: fail
+    // closed rather than let a caller borrow another consumer's grant.
+    if (!sameWorkspaceName(request.consumerWorkspace, request.writeWorkspace)) {
+      return failure("FORBIDDEN", "app read context does not match the active write workspace");
+    }
+
+    const meta = indexedValues(item);
+    if (sameWorkspaceName(entry.workspace, request.consumerWorkspace)) {
+      const fields = selectedFields(
+        meta,
+        Object.keys(meta).filter((k) => k.toLowerCase() !== "publishes"),
+      );
+      return {
+        ok: true,
+        projection: projection(
+          entry,
+          fields,
+          item.sections.map((s) => ({ heading: s.heading, body: projectionBody(s.body) })),
+        ),
+      };
+    }
+
+    const grant = publicationGrants(meta).find((g) => grantMatches(g, request.consumerWorkspace));
+    if (!grant) {
+      return failure(
+        "FORBIDDEN",
+        `app '${entry.qualified}' is not published to workspace '${request.consumerWorkspace}'`,
+      );
+    }
+    const fields = selectedFields(meta, nameList(grant.fields));
+    const sections = selectedSections(item, nameList(grant.sections));
+    return { ok: true, projection: projection(entry, fields, sections) };
+  }
+
+  /** The live indexed node for a directory entry, resolved inside the boundary. */
+  private itemOf(entry: AppDirectoryEntry): IndexedItem | undefined {
+    const source = this.sources.find((s) => sameWorkspaceName(s.workspace, entry.workspace));
+    if (!source) return undefined;
+    const index = source.index();
+    const direct = index.get(entry.id);
+    if (direct) return direct;
+    const wanted = entry.id.trim().toLowerCase();
+    return [...index.items.values()].find((it) => it.meta.id.trim().toLowerCase() === wanted);
+  }
+}

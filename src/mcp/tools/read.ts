@@ -27,6 +27,8 @@ import {
   type ToolResult,
 } from "../format.js";
 import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
+import { AppAccess, type AppReadRequestContext } from "../../daemon/links/app-access.js";
+import { LinkedWorkspaces } from "../../daemon/links/links.js";
 import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections, generalRulesTopic, loadGeneralRules } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
@@ -187,6 +189,56 @@ export function opsFor(
 export function needSession(binding: AgentBinding): ToolResult | Session {
   if (!binding.session) return errText("NO_SESSION", "call hello first");
   return binding.session;
+}
+
+/**
+ * TE-0862 / E6-06: build the read-only federated App access for this session.
+ * This is deliberately not pickWorkspace: it never binds an unbound connection,
+ * never follows the session focus and never returns a WorkspaceRuntime or
+ * WorkspaceOps. The consumer and write workspace are both the connection's
+ * existing bound workspace; a qualified foreign read therefore cannot move the
+ * session's write authority, and a locked focus neither grants nor blocks it.
+ */
+export function appReadAccess(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+): { access: AppAccess; request: AppReadRequestContext } | ToolResult {
+  const session = needSession(binding);
+  if (isToolResult(session)) return session;
+  if (!binding.wsr) {
+    return errText("NO_WORKSPACE", "workspace required — hello or start binds one before a federated app read");
+  }
+  const writeWorkspace = [...ctx.workspaces.entries()].find(([, wsr]) => wsr === binding.wsr)?.[0];
+  if (!writeWorkspace) {
+    return errText("CONFLICT", "the bound workspace is not registered in this daemon");
+  }
+  const sources = [...ctx.workspaces.entries()].map(([name, wsr]) => ({
+    workspace: name,
+    index: () => wsr.store.idx,
+  }));
+  // TE-0859 already derives the shared directory when the daemon loads links;
+  // reuse its live-index cache where the runtime carries it.
+  const directory =
+    binding.wsr.links instanceof LinkedWorkspaces ? binding.wsr.links.appDirectory : undefined;
+  const access = new AppAccess(sources, directory);
+  return {
+    access,
+    request: {
+      consumerWorkspace: writeWorkspace,
+      writeWorkspace,
+      sessionId: session.id,
+      ...(session.role !== undefined ? { role: session.role } : {}),
+      ...(session.focus !== undefined
+        ? {
+            focus: {
+              workspace: session.focus.workspace,
+              apps: [...session.focus.apps],
+              ...(session.focus.locked !== undefined ? { locked: session.focus.locked } : {}),
+            },
+          }
+        : {}),
+    },
+  };
 }
 
 /** The role-only view `overview` uses before hello — never registered as a session. */

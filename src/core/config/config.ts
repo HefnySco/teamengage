@@ -42,6 +42,15 @@ export function expandTilde(p: string, home?: string): string {
   return p;
 }
 
+/**
+ * Registered workspace names compare case-insensitively (TE-0862): a caller's
+ * case is converted for the comparison while the stored spelling is kept for
+ * output. This is the same convert-don't-refuse rule item ids already follow.
+ */
+export function sameWorkspaceName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 function loadYamlFile<T>(path: string, schema: { parse(x: unknown): T }): T {
   if (!existsSync(path)) throw new NotFoundError(`config not found: ${path}`);
   let data: unknown;
