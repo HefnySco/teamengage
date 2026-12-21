@@ -11,6 +11,7 @@ plain HTTP.
 | `te-plan/` | Break a goal into new tasks with a single `propose` call. |
 | `te-tag/` | Tag untagged tasks with domains: propose a plan, get the human's OK, apply. |
 | `te-analysis/` | Read-only analysis of the task bank: stale drafts, blockers, dependency order. |
+| `te-engineering/` | Read-only engineering analysis of App design documents, decisions, artifacts and evidence gaps. |
 | `te-ops/` | Run an ops playbook as an agent: start a job, `te ops exec`, post evidence, stop at gates. |
 | `te-advise/` | Write the daily advice: read the inbox, store one recommendation per waiting item — never decides. |
 | `te-discuss/` | Save a chat as a discussion, plan from saved discussions with `relates`, promote guidelines with `promote`. |
