@@ -47,6 +47,8 @@ class TrackedWorkspaceSource implements AppDirectorySource {
 
   private standalone?: Index;
   private inputSignature = "";
+  private documentGlobs?: string[];
+  private monitorSharedDocuments = false;
   private down: boolean;
   private fallback = false;
   private sharedAtDown?: { index?: Index; revision: number };
@@ -81,27 +83,35 @@ class TrackedWorkspaceSource implements AppDirectorySource {
 
     const wasDown = this.down;
     const needsInitialLoad = this.standalone === undefined && this.shared === undefined;
-    const signature = this.standalone === undefined ? "" : this.documentSignature(plansDir);
+    const signature =
+      this.standalone !== undefined || this.monitorSharedDocuments
+        ? this.documentSignature(plansDir)
+        : "";
     const documentsMoved =
       this.standalone !== undefined &&
       (this.fallback || this.shared === undefined) &&
       signature !== this.inputSignature;
-    if (wasDown && this.sharedReload !== undefined) {
+    const sharedDocumentsMoved =
+      this.shared !== undefined && this.monitorSharedDocuments && signature !== this.inputSignature;
+    if ((wasDown || sharedDocumentsMoved) && this.sharedReload !== undefined) {
       try {
         await this.sharedReload();
-        this.shared?.();
+        const live = this.shared?.();
+        if (live !== undefined) this.captureDocumentGlobs(live);
         this.standalone = undefined;
-        this.inputSignature = "";
+        this.inputSignature = this.documentSignature(plansDir);
         this.fallback = false;
         this.down = false;
+        this.monitorSharedDocuments = true;
         return true;
       } catch {
         /* the read-only scan below is the bounded fallback */
       }
     }
-    if (wasDown || needsInitialLoad || documentsMoved) {
+    if (wasDown || needsInitialLoad || documentsMoved || sharedDocumentsMoved) {
       try {
         this.standalone = await Index.load(plansDir);
+        this.captureDocumentGlobs(this.standalone);
         this.inputSignature = this.documentSignature(plansDir);
       } catch {
         this.markDown();
@@ -136,9 +146,12 @@ class TrackedWorkspaceSource implements AppDirectorySource {
             live !== before.index ||
             live.revision !== before.revision
           ) {
+            this.captureDocumentGlobs(live);
+            if (this.plansDir !== undefined) {
+              this.inputSignature = this.documentSignature(this.plansDir);
+            }
             this.fallback = false;
             this.standalone = undefined;
-            this.inputSignature = "";
             return live;
           }
         } catch {
@@ -153,9 +166,11 @@ class TrackedWorkspaceSource implements AppDirectorySource {
   }
 
   private markDown(): void {
+    if (this.shared !== undefined) this.monitorSharedDocuments = true;
     if (!this.down && this.shared !== undefined) {
       try {
         const index = this.shared();
+        this.captureDocumentGlobs(index);
         this.sharedAtDown = { index, revision: index.revision };
       } catch {
         this.sharedAtDown = { index: undefined, revision: -1 };
@@ -165,13 +180,22 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     this.fallback = false;
   }
 
+  private captureDocumentGlobs(index: Index): void {
+    const globs = new Set<string>();
+    for (const pack of index.loadedPacks()) {
+      for (const type of pack.types) {
+        if (type.files !== undefined) globs.add(type.files);
+      }
+    }
+    this.documentGlobs = [...globs];
+  }
+
   /**
    * The document inputs an App read can depend on. A missing directory scans
    * as empty; when a file later appears the signature moves and sync reloads.
    * workspace.yaml is included because it selects the packs and task root.
    */
   private documentSignature(plansDir: string): string {
-    if (this.standalone === undefined) return "";
     const root = taskFolderOf(plansDir);
     const parts: string[] = [];
     try {
@@ -180,11 +204,8 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     } catch {
       parts.push("workspace.yaml:gone");
     }
-    for (const pack of this.standalone.loadedPacks()) {
-      for (const type of pack.types) {
-        if (type.files === undefined) continue;
-        parts.push(`${type.files}:${documentTreeSignature(root, type.files)}`);
-      }
+    for (const files of this.documentGlobs ?? []) {
+      parts.push(`${files}:${documentTreeSignature(root, files)}`);
     }
     return parts.sort().join(";");
   }

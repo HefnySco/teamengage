@@ -445,6 +445,16 @@ describe("real source outage and late recovery (TE-0868)", () => {
         claimed: 9,
         state: "differs",
       });
+
+      writeFileSync(
+        join(owner.root, "apps", "sim.app.md"),
+        appDoc("sim", `version: 8\n${publishesTo("consumer")}`),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await realOps.findings();
+      const editedRead = read("owner:sim");
+      expect(editedRead.ok).toBe(true);
+      if (editedRead.ok) expect(editedRead.projection.fields.version).toBe(8);
     } finally {
       await overlayTracker.close();
       await watcher.close();
