@@ -1,6 +1,7 @@
 import { APPS_PACK } from "../../core/pack/load.js";
 import { appDocumentTypeIds } from "../../core/ops/apps.js";
 import type { Index, IndexedItem } from "../../core/index/index.js";
+import { sameWorkspaceName } from "../../core/config/config.js";
 
 /**
  * TE-0859 / E6-02: the derived directory of visible Apps (docs/FEDERATED-APPS.md
@@ -44,10 +45,18 @@ export interface AppDirectorySource {
 }
 
 interface CachedSource {
-  index: Index;
+  index?: Index;
   revision: number;
   entries: AppDirectoryEntry[];
+  /** the source's live index threw — the workspace is unavailable, not empty */
+  failed: boolean;
 }
+
+/** What one workspace contributes right now — missing, down, or readable. */
+export type AppDirectorySourceState =
+  | { status: "missing" }
+  | { status: "unavailable" }
+  | { status: "available"; index: Index; hasAppsPack: boolean };
 
 const text = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? v : undefined;
@@ -55,13 +64,18 @@ const text = (v: unknown): string | undefined =>
 const list = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 
-/** The App nodes one index contributes — items first, then overwritten duplicates. */
-function entriesOf(workspace: string, index: Index): AppDirectoryEntry[] {
+/**
+ * The App document nodes one index contributes — items first, then
+ * overwritten duplicates, deduped by id like the directory itself. TE-0866
+ * shares this scan: consumer edges come from the same nodes the directory
+ * names, so an App the directory hides never feeds a consumer list.
+ */
+export function appItemsOf(index: Index): IndexedItem[] {
   const appsPack = index.loadedPacks().find((p) => p.name === APPS_PACK);
   if (!appsPack) return [];
   const typeIds = appDocumentTypeIds(appsPack);
   if (!typeIds.size) return [];
-  const out: AppDirectoryEntry[] = [];
+  const out: IndexedItem[] = [];
   const seen = new Set<string>();
   const consider = (it: IndexedItem) => {
     if (index.packOf(it) !== appsPack || !typeIds.has(it.meta.type)) return;
@@ -70,18 +84,25 @@ function entriesOf(workspace: string, index: Index): AppDirectoryEntry[] {
     const key = id.trim().toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    const meta = it.meta as unknown as Record<string, unknown>;
-    out.push({
-      workspace,
-      id,
-      qualified: `${workspace}:${id}`,
-      kind: text(meta.kind),
-      aliases: list(meta.aliases),
-    });
+    out.push(it);
   };
   for (const it of index.items.values()) consider(it);
   for (const it of index.duplicateNodes) consider(it);
   return out;
+}
+
+/** The App nodes one index contributes — items first, then overwritten duplicates. */
+function entriesOf(workspace: string, index: Index): AppDirectoryEntry[] {
+  return appItemsOf(index).map((it) => {
+    const meta = it.meta as unknown as Record<string, unknown>;
+    return {
+      workspace,
+      id: it.meta.id,
+      qualified: `${workspace}:${it.meta.id}`,
+      kind: text(meta.kind),
+      aliases: list(meta.aliases),
+    };
+  });
 }
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -98,7 +119,7 @@ export class AppDirectory {
   entries(visible: AppDirectoryVisibility = allAppsVisible): AppDirectoryEntry[] {
     const out: AppDirectoryEntry[] = [];
     for (const source of this.sources) {
-      for (const entry of this.cached(source)) {
+      for (const entry of this.cached(source).entries) {
         if (visible(entry)) out.push(entry);
       }
     }
@@ -133,13 +154,54 @@ export class AppDirectory {
     );
   }
 
+  /** The source a workspace name maps to — case-insensitive, stored spelling kept. */
+  sourceFor(workspace: string): AppDirectorySource | undefined {
+    return this.sources.find((s) => sameWorkspaceName(s.workspace, workspace));
+  }
+
+  /**
+   * The source's current availability for health checks. A missing source is
+   * not the same as a source whose index cannot be read, and neither is the
+   * same as a ready workspace that simply has no Apps pack.
+   */
+  sourceState(workspace: string): AppDirectorySourceState {
+    const source = this.sourceFor(workspace);
+    if (!source) return { status: "missing" };
+    let index: Index;
+    try {
+      index = source.index();
+    } catch {
+      return { status: "unavailable" };
+    }
+    try {
+      const appsPack = index.loadedPacks().find((p) => p.name === APPS_PACK);
+      const hasAppsPack = appsPack !== undefined && appDocumentTypeIds(appsPack).size > 0;
+      return { status: "available", index, hasAppsPack };
+    } catch {
+      return { status: "unavailable" };
+    }
+  }
+
   /** The source's entries, rebuilt only when its live index or revision moved. */
-  private cached(source: AppDirectorySource): AppDirectoryEntry[] {
-    const index = source.index();
+  private cached(source: AppDirectorySource): CachedSource {
+    let index: Index | undefined;
+    let failed = false;
+    try {
+      index = source.index();
+    } catch {
+      failed = true;
+    }
     const hit = this.cache.get(source);
-    if (hit && hit.index === index && hit.revision === index.revision) return hit.entries;
-    const entries = entriesOf(source.workspace, index);
-    this.cache.set(source, { index, revision: index.revision, entries });
-    return entries;
+    if (!failed && hit && !hit.failed && hit.index === index && hit.revision === index!.revision) {
+      return hit;
+    }
+    const next: CachedSource = {
+      index,
+      revision: index?.revision ?? -1,
+      entries: failed || index === undefined ? [] : entriesOf(source.workspace, index),
+      failed,
+    };
+    this.cache.set(source, next);
+    return next;
   }
 }

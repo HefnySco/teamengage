@@ -361,6 +361,7 @@ import {
   decisionAppsFindings,
   appDomainFindings,
   appSkillFindings,
+  appLinkFindings,
   twinItemFindings,
   fileReferenceFindings,
   simpleFindings,
@@ -449,6 +450,12 @@ export interface Links {
   statusOf(ref: string): Status | undefined;
   index(name: string): Index | undefined;
   missing(): string[];
+  /** TE-0868: retry `links:` roots that were absent at load — findings await it. */
+  refresh?(): Promise<void>;
+  /** TE-0868: health findings for the consumer's declared App links. */
+  appHealth?(index: Index, workspace: string): Finding[];
+  /** TE-0868: foreign-index inputs those findings read — busts the findings cache. */
+  appHealthSignature?(index: Index): string;
 }
 
 /** Title/summary words that mark an item as a fix — it always carries `bug`. */
@@ -7200,6 +7207,9 @@ export class WorkspaceOps {
    * whole-key cache.
    */
   async findings(): Promise<Finding[]> {
+    // TE-0868: a `links:` root that was absent at boot gets one bounded retry
+    // here, so a returned source clears its finding without a consumer edit.
+    await this.links?.refresh?.();
     const idx = this.index;
     const st = this.findingsState();
     const bucket = Math.floor(this.clock.now() / 60_000);
@@ -7216,6 +7226,10 @@ export class WorkspaceOps {
       JSON.stringify(this.wsr.overlay?.findings() ?? null),
       JSON.stringify(this.watchPathErrors()),
       `${idx.reviewUnblocks}:${idx.maxAttempts}:${idx.staleAfterMs}`,
+      // TE-0868: missing `links:` roots and every foreign App source the
+      // health pass reads — a restored workspace clears without an edit
+      (this.links?.missing() ?? []).slice().sort().join(","),
+      this.links?.appHealthSignature?.(idx) ?? "",
     ].join("|");
     const changes = idx.changes;
 
@@ -7299,6 +7313,8 @@ export class WorkspaceOps {
       JSON.stringify(this.wsr.overlay?.findings() ?? null),
       JSON.stringify(this.watchPathErrors()),
       this.findingsFileSignature(),
+      (this.links?.missing() ?? []).slice().sort().join(","),
+      this.links?.appHealthSignature?.(this.index) ?? "",
       Math.floor(this.clock.now() / 60_000),
     ].join("|");
   }
@@ -7338,6 +7354,26 @@ export class WorkspaceOps {
           : "remove or fix the path so the watcher can read it",
       message: `watcher cannot read ${e.path}${e.code ? ` (${e.code})` : ""}: ${e.message}`,
     }));
+  }
+
+  /**
+   * TE-0868 / E6-11: link health is derived, never stored — one warning per
+   * broken App link target plus one per `links:` root that does not resolve.
+   * Permission stays a separate axis: AppAccess answers FORBIDDEN for an
+   * unpublished App and the health pass does not call that broken.
+   */
+  private linkHealthFindings(idx: Index): Finding[] {
+    const out = this.links?.appHealth?.(idx, this.wsr.ws.name) ?? [];
+    for (const name of this.links?.missing() ?? []) {
+      out.push({
+        severity: "warning",
+        kind: "workspace_link",
+        path: join(this.wsr.ws.plansDir, "workspace.yaml"),
+        fix: "restore the linked workspace root or update the links: entry",
+        message: `workspace link '${name}' does not resolve — restore its root or update links:`,
+      });
+    }
+    return out;
   }
 
   /**
@@ -7418,6 +7454,8 @@ export class WorkspaceOps {
       ...decisionAppsFindings(idx),
       ...appDomainFindings(idx),
       ...appSkillFindings(idx),
+      ...appLinkFindings(idx),
+      ...this.linkHealthFindings(idx),
       ...validationRuleFindings(idx.loadedPacks(), validationNodesOf(idx)),
       ...twinItemFindings(idx),
       ...fileReferenceFindings(idx, ctx),

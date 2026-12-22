@@ -176,6 +176,9 @@ export type FindingKind =
   // misses or blanks a member, names its target with a malformed
   // <workspace>:<app> reference, or repeats a name case-insensitively
   | "app_link"
+  // TE-0868: a workspace.yaml `links:` entry whose root does not resolve —
+  // the same unavailable-source finding the App-link health pass reports
+  | "workspace_link"
   // TE-0656 / D-0044: a container's stored status sits on a different
   // phase than its derived display status
   | "status_mismatch"
