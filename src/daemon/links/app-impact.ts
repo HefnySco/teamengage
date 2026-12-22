@@ -762,7 +762,8 @@ function usageAssessment(args: {
   to?: AppRevisionIdentity;
   comparisonReady: boolean;
   integration: IntegrationFacts;
-  changes: readonly AppContractChange[];
+  upgradeChanges: readonly AppContractChange[];
+  upgradeGap?: string;
   surfaceRelevant: boolean;
   relevantSurfaces: readonly AppContractChange[];
 }): { current: ImpactState; upgrade: ImpactState; reasons: string[]; gaps: string[] } {
@@ -793,17 +794,23 @@ function usageAssessment(args: {
   } else if (position !== undefined) {
     current = "ruled_out";
     if (args.mode === "pinned") {
-      const impact = upgradeImpactState({
-        results: args.integration.resultFacts,
-        deployments: args.integration.deploymentFacts,
-        target: args.to,
-        changes: args.changes,
-        surfaceRelevant: args.surfaceRelevant,
-        relevantSurfaces: args.relevantSurfaces,
-        evidenceGaps: args.integration.gaps,
-      });
-      upgrade = impact.state;
-      reasons.push(`the pin selects an older revision — ${impact.reason}`);
+      if (args.upgradeGap) {
+        upgrade = "unverified";
+        reasons.push("the pin selects an older revision — the upgrade comparison is incomplete");
+        gaps.push(args.upgradeGap);
+      } else {
+        const impact = upgradeImpactState({
+          results: args.integration.resultFacts,
+          deployments: args.integration.deploymentFacts,
+          target: args.to,
+          changes: args.upgradeChanges,
+          surfaceRelevant: args.surfaceRelevant,
+          relevantSurfaces: args.relevantSurfaces,
+          evidenceGaps: args.integration.gaps,
+        });
+        upgrade = impact.state;
+        reasons.push(`the pin selects an older revision — ${impact.reason}`);
+      }
     } else {
       upgrade = "unverified";
       reasons.push("a live selection older than the compared target cannot be ordered");
@@ -836,6 +843,8 @@ async function assessConsumer(args: {
   scanPositions: Map<string, number>;
   toIndex?: number;
   to?: AppRevisionIdentity;
+  toProjection?: AppReadProjection;
+  producerPath: string;
   comparisonReady: boolean;
   changes: readonly AppContractChange[];
   usesRelation?: string;
@@ -852,6 +861,8 @@ async function assessConsumer(args: {
     scanPositions,
     toIndex,
     to,
+    toProjection,
+    producerPath,
     comparisonReady,
     changes,
     usesRelation,
@@ -935,6 +946,8 @@ async function assessConsumer(args: {
     upgrade: [],
     reasons: [],
   };
+  const proofChanges = new Map<string, AppContractChange>();
+  for (const change of interfaceChanges(changes)) proofChanges.set(changeKey(change), change);
   for (const usage of usages) {
     const path = displayPath(usage.edge.consumerPath);
     evidence.push({
@@ -949,6 +962,8 @@ async function assessConsumer(args: {
     let pinProblem: string | undefined;
     let surfaceRelevant = false;
     let relevantSurfaces: AppContractChange[] = [];
+    let upgradeChanges = changes;
+    let upgradeGap: string | undefined;
     if (usage.overlay) {
       const overlay = usage.overlay;
       const revisionInput = await resolveLinkRevisionInput({
@@ -962,6 +977,34 @@ async function assessConsumer(args: {
       mode = composed.revisions.mode;
       selected = composed.revisions.selected;
       latest = composed.revisions.latest;
+      const pinnedRead = revisionInput.pinned;
+      const selectedPosition = selected?.sha256
+        ? scanPositions.get(selected.sha256.toLowerCase())
+        : undefined;
+      if (
+        mode === "pinned" &&
+        pinnedRead?.ok === true &&
+        toProjection !== undefined &&
+        selected?.sha256 !== undefined &&
+        to !== undefined &&
+        selectedPosition !== undefined &&
+        toIndex !== undefined &&
+        selectedPosition > toIndex
+      ) {
+        upgradeChanges = diffProjections(pinnedRead.projection, toProjection, producerPath);
+        const upgradeSurface = interfaceChanges(upgradeChanges);
+        evidence.push({
+          kind: "revision",
+          text:
+            `upgrade span ${revisionText(selected)} to ${revisionText(to)} — proof must cover ` +
+            (upgradeSurface.length ? changeNames(upgradeSurface) : "no visible interface surface"),
+        });
+        if (!upgradeSurface.length) {
+          upgradeGap =
+            `the upgrade comparison from ${revisionText(selected)} to ${revisionText(to)} shows no visible interface surface — ` +
+            "inaccessible or metadata-only changes are unverified";
+        }
+      }
       if (composed.revisions.pin) {
         evidence.push({
           kind: "pin",
@@ -980,7 +1023,7 @@ async function assessConsumer(args: {
       } else if (composed.producer.state === "unavailable" && composed.producer.code === "REVISION_UNAVAILABLE") {
         pinProblem = composed.producer.message;
       }
-      const local = overlayLocalEvidence(overlay, usage.edge.consumerPath, changes, composed);
+      const local = overlayLocalEvidence(overlay, usage.edge.consumerPath, upgradeChanges, composed);
       surfaceRelevant = local.surfaceRelevant;
       relevantSurfaces = local.relevantSurfaces;
       evidence.push(...local.assumptions, ...local.tests);
@@ -998,6 +1041,7 @@ async function assessConsumer(args: {
         locator: `${path}#frontmatter:uses`,
       });
     }
+    for (const change of interfaceChanges(upgradeChanges)) proofChanges.set(changeKey(change), change);
     const assessed = usageAssessment({
       mode,
       ...(selected !== undefined ? { selected } : {}),
@@ -1008,7 +1052,8 @@ async function assessConsumer(args: {
       ...(to !== undefined ? { to } : {}),
       comparisonReady,
       integration,
-      changes,
+      upgradeChanges,
+      ...(upgradeGap !== undefined ? { upgradeGap } : {}),
       surfaceRelevant,
       relevantSurfaces,
     });
@@ -1022,8 +1067,9 @@ async function assessConsumer(args: {
     states.upgrade.push("unverified");
     states.reasons.push("the consumer edge cannot be traced to a live key or pin");
   }
+  const proofChangeList = [...proofChanges.values()];
   const relevantResults = integration.resultFacts.filter(
-    (record) => mentionsAnyChange(record.proof, interfaceChanges(changes)) || mentionsRevision(record.proof, to),
+    (record) => mentionsAnyChange(record.proof, proofChangeList) || mentionsRevision(record.proof, to),
   );
   evidence.push(...integrationTestEvidence(relevantResults), ...integration.deployments);
   const current = combineStates(states.current);
@@ -1262,6 +1308,8 @@ export async function buildAppImpactReport(args: {
         scanPositions,
         ...(toIndex !== undefined ? { toIndex } : {}),
         ...(report.to !== undefined ? { to: report.to } : {}),
+        ...(toRead?.ok === true ? { toProjection: toRead.projection } : {}),
+        producerPath,
         comparisonReady,
         changes: report.changes,
         ...(usesRelation !== undefined ? { usesRelation } : {}),
@@ -1322,6 +1370,9 @@ export function appImpactLines(report: AppImpactReport): string[] {
   } else {
     lines.push("visible contract changes: none in the accessible projection");
   }
+  lines.push(
+    "proof coverage limit: a surface counts when its name is a whole word in the proof text, even in a negative or unrelated sentence",
+  );
   if (report.consumers.length) {
     lines.push("consumer results:");
     for (const consumer of report.consumers) {

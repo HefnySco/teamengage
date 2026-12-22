@@ -51,6 +51,12 @@ const ownerDoc = (version: number, endpoints: string, run = "./owner-run.sh") =>
   `publishes:\n  - to: [consumer]\n    fields: [title, version, run, repo]\n    sections: [Endpoints]\n` +
   `---\n\n## Endpoints\n${endpoints}\n\n## Private\nowner private note\n`;
 
+const rangeDoc = (version: number, endpoints: string, run: string) =>
+  `---\nid: range\ntitle: Range producer\nstatus: active\nkind: module\nversion: ${version}\n` +
+  `repo: range-repo\nrun: ${run}\n` +
+  `publishes:\n  - to: [consumer]\n    fields: [title, version, run, repo]\n    sections: [Endpoints]\n` +
+  `---\n\n## Endpoints\n${endpoints}\n\n## Private\nrange private note\n`;
+
 const bridgeDoc = (version: number, sha256: string) =>
   `---\nid: bridge\ntitle: Bridge\nstatus: active\nkind: module\naliases: [de_bridge]\n` +
   `links:\n` +
@@ -330,6 +336,53 @@ describe("federated App impact report (TE-0867)", () => {
     const complete = await impact();
     expect(complete.error).toBe(false);
     expect(complete.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact ruled out");
+  });
+
+  it("a pin older than the compared range must prove every intermediate change", async () => {
+    const rangeFile = join(ownerRoot, "apps", "range.app.md");
+    const rangeV1 = rangeDoc(1, "range connect v1", "./range-run-v1.sh");
+    writeFileSync(rangeFile, rangeV1);
+    commitAll(ownerRoot, "range revision 1");
+    writeFileSync(rangeFile, rangeDoc(2, "range connect v1", "./range-run-v2.sh"));
+    commitAll(ownerRoot, "range revision 2 changes run");
+    writeFileSync(rangeFile, rangeDoc(3, "range connect v3", "./range-run-v2.sh"));
+    commitAll(ownerRoot, "range revision 3 changes endpoints");
+    await ctx.workspaces.get("owner")!.store.reindex();
+
+    writeFileSync(
+      join(consumerRoot, "apps", "rangeuser.app.md"),
+      `---\nid: rangeuser\ntitle: Range user\nstatus: active\nkind: module\n` +
+        `links:\n` +
+        `  - name: range\n` +
+        `    target: owner:range\n` +
+        `    pin: {version: 1, sha256: "${sha256Of(rangeV1)}"}\n` +
+        `uses: [range]\n` +
+        `---\n\nrange user\n`,
+    );
+    await ctx.workspaces.get("consumer")!.store.reindex();
+    const rangeResultsFile = join(consumerRoot, ".teamengage", "results", "rangeuser.jsonl");
+    writeFileSync(
+      rangeResultsFile,
+      JSON.stringify(resultRecord("verify endpoints on revision 3")) + "\n",
+    );
+
+    const partial = await call("brief", { id: "owner:range", more: "impact" });
+    expect(partial.error).toBe(false);
+    expect(partial.text).toContain("from revision 2");
+    expect(partial.text).toContain("to revision 3");
+    expect(partial.text).toContain("consumer:rangeuser — current exposure ruled out; upgrade impact unverified");
+    expect(partial.text).toContain("missing proof for run");
+    expect(partial.text).toContain("proof must cover run, Endpoints");
+    expect(partial.text).toContain("proof coverage limit: a surface counts when its name is a whole word");
+    expect(partial.text).not.toContain("consumer:rangeuser — current exposure ruled out; upgrade impact ruled out");
+
+    writeFileSync(
+      rangeResultsFile,
+      JSON.stringify(resultRecord("verify endpoints and run on revision 3")) + "\n",
+    );
+    const complete = await call("brief", { id: "owner:range", more: "impact" });
+    expect(complete.error).toBe(false);
+    expect(complete.text).toContain("consumer:rangeuser — current exposure ruled out; upgrade impact ruled out");
   });
 
   it("a machine with no sighting does not borrow another machine's build", async () => {
