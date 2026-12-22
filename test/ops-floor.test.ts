@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskScope, delegateDefaults, DELEGATE_TRUSTS, delegatePowers, deskRows, deskSort, stewardRun } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskScope, delegateDefaults, DELEGATE_TRUSTS, delegatePowers, deskRows, deskSort, stewardRun } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -141,6 +141,52 @@ describe("derive", () => {
     expect(seats.get(reviewer.id)).toEqual([]);
   });
 
+  it("seats a running entry only on the session its session_id names — two same-label reviewers share no card (TE-0003)", () => {
+    const a = session({ id: "rev-a@m#1", role: "reviewer", label: "TE-0850", holding: [] });
+    const b = session({ id: "rev-b@m#2", role: "reviewer", label: "TE-0850", holding: [] });
+    const dispatch = {
+      ...emptyDispatch,
+      running: [{ id: "TE-0850", mode: "review", role: "reviewer", session_id: "rev-b@m#2" }],
+    };
+    for (const order of [
+      [a, b],
+      [b, a],
+    ]) {
+      const { seats } = derive(order, dispatch, emptyInbox);
+      expect(seats.get("rev-a@m#1") ?? []).toEqual([]);
+      expect(seats.get("rev-b@m#2")).toEqual([{ id: "TE-0850", mode: "review" }]);
+    }
+  });
+
+  it("two matching sessions and no session_id seat the card on exactly one desk (TE-0003)", () => {
+    const a = session({ id: "rev-a@m#1", role: "reviewer", label: "TE-0850", holding: [] });
+    const b = session({ id: "rev-b@m#2", role: "reviewer", label: "TE-0850", holding: [] });
+    const dispatch = {
+      ...emptyDispatch,
+      running: [{ id: "TE-0850", mode: "review", role: "reviewer" }],
+    };
+    for (const order of [
+      [a, b],
+      [b, a],
+    ]) {
+      const { seats } = derive(order, dispatch, emptyInbox);
+      const desks = [...seats.values()].filter((docs) => docs.some((d) => d.id === "TE-0850"));
+      expect(desks).toHaveLength(1);
+    }
+  });
+
+  it("a session holding the claim keeps the only desk when another session matches the label (TE-0003)", () => {
+    const holder = session({ id: "dev@m#1", label: "OTHER", holding: ["TE-0850"] });
+    const other = session({ id: "dev@m#2", label: "TE-0850", holding: [] });
+    const dispatch = {
+      ...emptyDispatch,
+      running: [{ id: "TE-0850", mode: "work", role: "coder" }],
+    };
+    const { seats } = derive([holder, other], dispatch, emptyInbox);
+    expect(seats.get(holder.id)).toEqual([{ id: "TE-0850", mode: "work" }]);
+    expect(seats.get(other.id)).toEqual([]);
+  });
+
   it("keeps a waiting item off a desk even when holding lists it", () => {
     const s = session({ label: "WC-0118", holding: ["WC-0118"] });
     const inbox = { ...emptyInbox, questions: [{ id: "WC-0118", question: {} }] };
@@ -220,6 +266,41 @@ describe("derive", () => {
       ok: false,
       reasons: ["max_attempts", "dispatch_blocked"],
     });
+  });
+});
+
+describe("planDocSpots (TE-0003)", () => {
+  const MEM = 60_000;
+  const card = (id: string, x: number, y: number, loc = "dev") => ({ id, x, y, loc });
+  const kinds = (plan: ReturnType<typeof planDocSpots>) => plan.cards.map((a) => a.kind);
+
+  it("two renders with the same data and two cards of one task id start no flight", () => {
+    const first = planDocSpots(new Map(), [card("TE-1", 0, 0, "dev"), card("TE-1", 500, 0, "rev")], [], 1000, MEM);
+    // the first card owns the spot; the second owns nothing
+    expect(first.next.get("TE-1")).toMatchObject({ x: 0, y: 0, loc: "dev" });
+    const second = planDocSpots(first.next, [card("TE-1", 0, 0, "dev"), card("TE-1", 500, 0, "rev")], [], 2000, MEM);
+    expect(kinds(second)).toEqual(["none", "none"]);
+    expect(second.counterFlies).toEqual([]);
+    expect(second.vanishes).toEqual([]);
+  });
+
+  it("a card still flies one time when its task moves from the dispatch queue to a desk", () => {
+    const prev = new Map([["TE-1", { x: 10, y: 10, loc: "front", hidden: true, node: {}, at: 1 }]]);
+    const plan = planDocSpots(prev, [card("TE-1", 200, 50, "seatA")], [], 2, MEM);
+    expect(kinds(plan)).toEqual(["fly"]);
+    expect(plan.cards[0].from).toMatchObject({ x: 10, y: 10, loc: "front", hidden: true });
+  });
+
+  it("a card still flies one time when its task moves from one desk to a different desk", () => {
+    const prev = new Map([["TE-1", { x: 0, y: 0, loc: "dev", node: {}, at: 1 }]]);
+    const plan = planDocSpots(prev, [card("TE-1", 400, 0, "rev")], [], 2, MEM);
+    expect(kinds(plan)).toEqual(["fly"]);
+  });
+
+  it("a card that moves inside one tray slides instead of flying", () => {
+    const prev = new Map([["TE-1", { x: 0, y: 0, loc: "dev", node: {}, at: 1 }]]);
+    const plan = planDocSpots(prev, [card("TE-1", 30, 4, "dev")], [], 2, MEM);
+    expect(kinds(plan)).toEqual(["slide"]);
   });
 });
 

@@ -3432,6 +3432,50 @@ describe("a dispatch-minted session carries the spawned child's pid (TE-0218)", 
       rmSync(srvHome, { recursive: true, force: true });
     }
   });
+
+  it("a running entry carries session_id when the dispatcher knows the run's session (TE-0003)", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerApiRoutes } = await import("../api/api.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+
+    const srvHome = mkdtempSync(join(tmpdir(), "te-dispatch-sid-"));
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    const ctx = {
+      home: srvHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map([["ws", d]]),
+    };
+    const handle = await startDaemon({
+      home: srvHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerApiRoutes(app, ctx);
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    try {
+      d.setBaseUrl(`http://127.0.0.1:${handle.port}`);
+      d.tick();
+      await untilEvent("dispatch_start", 1);
+      const running = d.status().running;
+      expect(running).toHaveLength(1);
+      const minted = sessions.list().find((s) => s.label === "WS-0001");
+      expect(minted).toBeDefined();
+      expect(running[0].session_id).toBe(minted!.id);
+    } finally {
+      d.stopAll();
+      await handle.close();
+      rmSync(srvHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("a dispatch-opened session carries the command model", () => {
@@ -3598,6 +3642,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
           last_life_sign_at: expect.any(String),
           last_life_sign_age_ms: expect.any(Number),
           possibly_stuck: false,
+          session_id: sessionId,
         },
       ]);
       expect(events.some((e) => e.kind === "dispatch_discover")).toBe(true);

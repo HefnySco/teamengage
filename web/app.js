@@ -4,7 +4,7 @@ import { markdownToHtml, inlineMarkdown, notesSection, sectionBody } from "./mar
 import { Discussions } from "./discussions.js";
 import {
   derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks,
-  teamTab, deskRows, deskSort, deskScope, delegatePowers, DESK_SORTS, DELEGATE_TRUSTS, stewardRun,
+  teamTab, deskRows, deskSort, deskScope, delegatePowers, DESK_SORTS, DELEGATE_TRUSTS, stewardRun, planDocSpots,
 } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import { taskSheet, TaskSheet, ReviewActions, documentBodyText } from "./task-sheet.js";
@@ -2756,6 +2756,9 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDes
   //    it comes back (a reviewer or fixer seat appears a moment later) it
   //    flies from where it was instead of popping in;
   //  - a card that leaves the floor dissolves where it was.
+  // planDocSpots owns the spot table (ops-floor.js, TE-0003): one spot per
+  // task id — a second card of one id mid-transition owns nothing and
+  // starts no flight.
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
@@ -2763,51 +2766,43 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDes
     const first = !spots.mounted;
     spots.mounted = true;
     const now = Date.now();
-    const next = new Map();
-    for (const el of root.querySelectorAll(".of-doc[data-doc]")) {
-      const id = el.getAttribute("data-doc");
-      const to = pageSpot(el);
-      const loc = el.closest("[data-loc]")?.getAttribute("data-loc") ?? "";
-      next.set(id, { ...to, loc, node: el.cloneNode(true), at: now });
-      const from = prev.get(id);
-      if (!from) {
+    const cards = [...root.querySelectorAll(".of-doc[data-doc]")].map((el) => ({
+      el,
+      id: el.getAttribute("data-doc"),
+      ...pageSpot(el),
+      loc: el.closest("[data-loc]")?.getAttribute("data-loc") ?? "",
+    }));
+    const counters = [...root.querySelectorAll(".of-more[data-hidden]")].map((m) => ({
+      ids: (m.getAttribute("data-hidden") ?? "").split(" ").filter(Boolean),
+      ...pageSpot(m),
+      loc: m.closest("[data-loc]")?.getAttribute("data-loc") ?? "",
+    }));
+    const plan = planDocSpots(prev, cards, counters, now, CARD_MEMORY_MS);
+    spots.current = plan.next;
+    cards.forEach((c, i) => {
+      const a = plan.cards[i];
+      if (!a?.own) return;
+      const spot = plan.next.get(c.id);
+      if (spot) spot.node = c.el.cloneNode(true);
+      if (a.kind === "pop") {
         if (!first)
-          el.animate([{ opacity: 0, transform: "scale(.7)" }, { opacity: 1, transform: "none" }], {
+          c.el.animate([{ opacity: 0, transform: "scale(.7)" }, { opacity: 1, transform: "none" }], {
             duration: 400,
             easing: "ease-out",
           });
-        continue;
-      }
-      const dx = from.x - to.x;
-      const dy = from.y - to.y;
-      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) continue;
-      if (from.loc === loc && !from.hidden && !from.gone) {
-        el.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: "none" }], {
+      } else if (a.kind === "slide" && a.from) {
+        const dx = a.from.x - a.to.x;
+        const dy = a.from.y - a.to.y;
+        c.el.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: "none" }], {
           duration: 350,
           easing: "cubic-bezier(.2,.8,.2,1)",
         });
-        continue;
+      } else if (a.kind === "fly" && a.from) {
+        flyDoc(c.el, a.from, a.to, c.el);
       }
-      flyDoc(el, from, to, el);
-    }
-    // cards behind a "+N more" counter: their spot is the counter
-    for (const m of root.querySelectorAll(".of-more[data-hidden]")) {
-      const spot = pageSpot(m);
-      const loc = m.closest("[data-loc]")?.getAttribute("data-loc") ?? "";
-      for (const id of (m.getAttribute("data-hidden") ?? "").split(" ")) {
-        if (!id || next.has(id)) continue;
-        const from = prev.get(id);
-        if (from && !from.hidden && !from.gone && from.node) flyDoc(from.node, from, spot);
-        next.set(id, { ...spot, loc, hidden: true, node: from?.node, at: now });
-      }
-    }
-    // cards with no place this render: dissolve once, then remember the spot
-    for (const [id, from] of prev) {
-      if (next.has(id)) continue;
-      if (!from.gone && !from.hidden && from.node) vanishDoc(from.node, from);
-      if (now - from.at < CARD_MEMORY_MS) next.set(id, from.gone ? from : { ...from, gone: true });
-    }
-    spots.current = next;
+    });
+    for (const f of plan.counterFlies) flyDoc(f.from.node, f.from, f.to);
+    for (const v of plan.vanishes) vanishDoc(v.from.node, v.from);
   });
 
   const dsp = dispatch && {

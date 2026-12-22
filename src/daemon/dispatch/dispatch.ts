@@ -89,6 +89,8 @@ export interface RunningDispatch {
   possibly_stuck?: boolean;
   /** TE-0484: the run was started by `push --now` — one deliberate run over the cap */
   now?: boolean;
+  /** TE-0003: the session the dispatcher opened for this run — the floor seats the card on it */
+  session_id?: string;
 }
 
 /** TE-0590: one running agent's block in the dispatch report. */
@@ -1760,6 +1762,7 @@ export class Dispatcher {
         possibly_stuck: lastLifeAgeMs >= this.lifeStuckAfterMs,
         ...(entry.conversation ? { conversation: entry.conversation } : {}),
         ...(entry.now ? { now: true } : {}),
+        ...(entry.sessionId ? { session_id: entry.sessionId } : {}),
       };
     });
   }

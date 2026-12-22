@@ -57,7 +57,7 @@ export function isReviewerSession(s) {
  * a session desk, the dispatch queue (dispatch.matched), then the human's
  * desk (inbox.questions, then inbox.reviews).
  * @param {Array<{id:string,label?:string,holding?:string[]}>} sessions
- * @param {{running?:Array<{id:string,mode?:string,started_at?:string,has_log?:boolean,last_line?:string}>,matched?:Array<{id:string,admission?:{ok:boolean,reasons:string[]}}>}} dispatch
+ * @param {{running?:Array<{id:string,mode?:string,role?:string,session_id?:string,started_at?:string,has_log?:boolean,last_line?:string}>,matched?:Array<{id:string,admission?:{ok:boolean,reasons:string[]}}>}} dispatch
  * @param {{questions?:Array<{id:string,question?:{text?:string,context?:string,options?:string[]}}>,reviews?:string[],accept_waiting?:Array<{id:string,deps:string[]}>}} inbox
  * @returns {{seats:Map<string,Array<object>>,queue:Array<object>,you:Array<object>,placed:Set<string>}}
  */
@@ -73,24 +73,37 @@ export function derive(sessions, dispatch, inbox) {
   );
   const placed = new Set();
   const seats = new Map(); // session id → [{id, mode, started_at?, has_log?, last_line?}]
-  for (const s of sessions ?? []) {
+  const sess = sessions ?? [];
+  // one desk per running entry (TE-0003): the session holding the claim,
+  // then the run's own session_id, then the first session whose label
+  // names the item with a matching kind — the label is only a fallback,
+  // two sessions can share it
+  const runSeat = new Map(); // run id → the one session that wears its card
+  for (const r of running.values()) {
+    if (questionIds.has(r.id)) continue;
+    const reviewerRun = isReviewerRole(r.role) || r.mode === REVIEW_WORD;
+    const kindOk = (s) =>
+      reviewerRun ? sessionKind(s) === "reviewer" : sessionKind(s) === "coder";
+    const holder = sess.find((s) => (s.holding ?? []).includes(r.id));
+    const byId = r.session_id ? sess.find((s) => s.id === r.session_id) : undefined;
+    const byLabel = sess.find((s) => s.label === r.id && kindOk(s));
+    runSeat.set(r.id, holder ?? byId ?? byLabel);
+  }
+  for (const s of sess) {
     // a waiting item (open question) is on the human's desk, never on a seat
     const ids = (s.holding ?? []).filter((id) => !questionIds.has(id));
     // a reviewer (or any dispatched child) holds no in_progress claim —
-    // its item is the running entry named by its label. The entry seats
-    // only on a session whose kind matches the run's role: a stale coder
-    // session that still carries the item as its label must not wear the
-    // reviewer's card (TE-0321). role wins; mode "review" covers an entry
-    // that carries no role.
-    const run = s.label ? running.get(s.label) : undefined;
-    const runReviewer = run !== undefined && (isReviewerRole(run.role) || run.mode === REVIEW_WORD);
-    if (
-      run !== undefined &&
-      (runReviewer ? sessionKind(s) === "reviewer" : sessionKind(s) === "coder") &&
-      !ids.includes(s.label) &&
-      !questionIds.has(s.label)
-    )
-      ids.push(s.label);
+    // its item is the running entry runSeat picked this session for. The
+    // entry seats only on that one desk: a stale coder session that still
+    // carries the item as its label must not wear the reviewer's card
+    // (TE-0321), and two sessions sharing the label share no card
+    // (TE-0003). role wins; mode "review" covers an entry that carries
+    // no role.
+    for (const r of running.values()) {
+      if (runSeat.get(r.id) !== s || ids.includes(r.id) || questionIds.has(r.id))
+        continue;
+      ids.push(r.id);
+    }
     seats.set(
       s.id,
       ids.map((id) => {
@@ -140,6 +153,70 @@ export function derive(sessions, dispatch, inbox) {
       })),
   ];
   return { seats, queue, you, placed };
+}
+
+/**
+ * The FLIP spot table for the floor's task cards, kept pure so vitest can
+ * drive it without a DOM — app.js feeds it the rendered cards and "+N more"
+ * counters each commit and applies the returned acts. One spot per task
+ * id: when two cards carry the same id (a duplicate the floor should not
+ * seat but can meet mid-transition) the first in DOM order owns the spot
+ * and the second starts no flight (TE-0003).
+ * @param {Map<string,object>} prev id → last spot {x,y,loc,node?,at,hidden?,gone?}
+ * @param {Array<{id:string,x:number,y:number,loc:string}>} cards every .of-doc this render, in DOM order
+ * @param {Array<{ids:string[],x:number,y:number,loc:string}>} counters every "+N more" and the ids it covers
+ * @param {number} now ms epoch
+ * @param {number} memoryMs a card with no place is remembered this long
+ * @returns {{next:Map<string,object>,cards:Array<{id:string,kind:'pop'|'slide'|'fly'|'none',own:boolean,from?:object,to?:{x:number,y:number}}>,counterFlies:Array<{id:string,from:object,to:{x:number,y:number}}>,vanishes:Array<{id:string,from:object}>}}
+ */
+export function planDocSpots(prev, cards, counters, now, memoryMs) {
+  const next = new Map();
+  const acts = [];
+  const seen = new Set();
+  for (const c of cards ?? []) {
+    if (seen.has(c.id)) {
+      acts.push({ id: c.id, kind: "none", own: false });
+      continue;
+    }
+    seen.add(c.id);
+    const to = { x: c.x, y: c.y };
+    const from = prev.get(c.id);
+    next.set(c.id, { ...to, loc: c.loc, at: now });
+    if (!from) {
+      acts.push({ id: c.id, kind: "pop", own: true, to });
+      continue;
+    }
+    const dx = from.x - to.x;
+    const dy = from.y - to.y;
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) {
+      acts.push({ id: c.id, kind: "none", own: true, from, to });
+      continue;
+    }
+    if (from.loc === c.loc && !from.hidden && !from.gone) {
+      acts.push({ id: c.id, kind: "slide", own: true, from, to });
+      continue;
+    }
+    acts.push({ id: c.id, kind: "fly", own: true, from, to });
+  }
+  // cards behind a "+N more" counter: their spot is the counter
+  const counterFlies = [];
+  for (const m of counters ?? []) {
+    for (const id of m.ids ?? []) {
+      if (!id || next.has(id)) continue;
+      const from = prev.get(id);
+      if (from && !from.hidden && !from.gone && from.node)
+        counterFlies.push({ id, from, to: { x: m.x, y: m.y } });
+      next.set(id, { x: m.x, y: m.y, loc: m.loc, hidden: true, node: from?.node, at: now });
+    }
+  }
+  // cards with no place this render: dissolve once, then remember the spot
+  const vanishes = [];
+  for (const [id, from] of prev) {
+    if (next.has(id)) continue;
+    if (!from.gone && !from.hidden && from.node) vanishes.push({ id, from });
+    if (now - from.at < memoryMs) next.set(id, from.gone ? from : { ...from, gone: true });
+  }
+  return { next, cards: acts, counterFlies, vanishes };
 }
 
 // TE-0635 — an empty chair earns its stay. A session that leaves while it
