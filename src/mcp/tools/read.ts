@@ -386,7 +386,7 @@ export function appBrief(
     const n = (seen.get(slug) ?? 0) + 1;
     seen.set(slug, n);
     return {
-      heading: s.heading.trim(),
+      heading: appOneLine(s.heading),
       slug: n > 1 ? `${slug}~${n}` : slug,
       lines: s.body.trimEnd().split(/\r\n|[\r\n\u2028\u2029]/),
     };
@@ -2088,7 +2088,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             limit,
           });
           const rows = r.hits.map(
-            (h) => `app ${h.ref} "${h.title}"${h.section ? ` § ${h.section}` : ""} — ${h.snippet}`,
+            (h) => `app ${h.ref} "${h.title}"${h.section ? ` § ${appOneLine(h.section)}` : ""} — ${h.snippet}`,
           );
           if (!rows.length) rows.push(`no hits for "${text}" in the Apps you may read`);
           if (r.total > r.hits.length) {

@@ -29,6 +29,8 @@ const app = (id: string, fields: string, body: string) =>
 
 const publishes =
   "publishes:\n  - {to: [consumer], fields: [title, version], sections: [Endpoints]}\n";
+const controlPublishes =
+  'publishes:\n  - {to: [consumer], fields: [title, version], sections: ["Endpoints\\rERROR\\u2028HEADPROBE", Endpoints]}\n';
 
 describe("federated App reads (TE-0863)", () => {
   let home: string;
@@ -93,8 +95,8 @@ describe("federated App reads (TE-0863)", () => {
       closed: app("closed", "", "## Endpoints\nsharedword closedsecret"),
       control: app(
         "control",
-        publishes,
-        "## Endpoints\nudp\rERROR CRPROBE\u2028ERROR U2028PROBE\nplain",
+        controlPublishes,
+        "## Endpoints\rERROR\u2028HEADPROBE\nheadprobebody\n\n## Endpoints\nudp\rERROR CRPROBE\u2028ERROR U2028PROBE\nplain",
       ),
     });
     await add("other", "T", {
@@ -179,6 +181,24 @@ describe("federated App reads (TE-0863)", () => {
       expect(lines).not.toContain("ERROR CRPROBE");
       expect(lines).not.toContain("ERROR U2028PROBE");
     }
+    expect(live()).toEqual(before);
+  });
+
+  it("folds foreign section headings at carriage returns and unicode line separators", async () => {
+    const before = live();
+    const full = (await call("brief", { id: "owner:control" })).text;
+    expect(full).not.toMatch(/[\r\u2028\u2029]/);
+    expect(full.split("\n")).toContain("## Endpoints ERROR HEADPROBE [owner:control]");
+
+    const page = (
+      await call("brief", { id: "owner:control", more: "endpoints-error-headprobe", page: 1 })
+    ).text;
+    expect(page).not.toMatch(/[\r\u2028\u2029]/);
+    expect(page).toContain("> headprobebody");
+
+    const found = (await call("search", { text: "headprobebody", workspaces: ["owner"] })).text;
+    expect(found).not.toMatch(/[\r\u2028\u2029]/);
+    expect(found).toMatch(/^app owner:control .*§ Endpoints ERROR HEADPROBE — .*headprobebody/);
     expect(live()).toEqual(before);
   });
 
