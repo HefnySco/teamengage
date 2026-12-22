@@ -48,8 +48,9 @@ item. When one reviewer command fails repeatedly, only that command goes down.
 A permitted backup can start instead. The reviewer role is down only when
 every entry is down. Reviewer entries in `workspace.yaml` under
 `dispatch.agents` take priority over this `machine.yaml` list in the daemon
-dispatcher. They do not apply to `te run`; `te run` reads the `machine.yaml`
-list.
+dispatcher and in `te run`. When one or more reviewer entries are present,
+both paths use that ordered list. A legacy `te run` command there is ignored.
+When no reviewer entry is present, both paths read this `machine.yaml` list.
 
 Use a different model family for the reviewer than for the coder: the point
 is a second opinion. Three models are in play: the **coder** model (the

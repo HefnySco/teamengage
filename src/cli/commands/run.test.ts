@@ -513,6 +513,84 @@ describe("first-task readiness", () => {
     }
   }, 30_000);
 
+  it("uses workspace.yaml reviewer entries before machine.yaml, in the dispatcher's order", async () => {
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-workspace-reviewers-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(join(wsRoot, ".teamengage"), { recursive: true });
+    const script = (name: string) => {
+      const path = join(tempHome, name);
+      writeFileSync(path, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+      return path;
+    };
+    const coder = `${script("coder-agent")} --model gemini-3-pro`;
+    const workspaceSonnet = `${script("workspace-sonnet-review")} --model claude-sonnet-5-6`;
+    const workspaceSwe = `${script("workspace-swe-review")} --model swe-2-1-high`;
+    const machineReviewer = `${script("machine-review")} --model gemini-3-flash`;
+    writeFileSync(
+      join(wsRoot, ".teamengage", "workspace.yaml"),
+      `name: ws\nprefix: WS\nmode: overlay\ndispatch:\n  agents:\n    - role: reviewer\n      command: ${JSON.stringify(workspaceSonnet)}\n    - role: reviewer\n      command: ${JSON.stringify(workspaceSwe)}\n`,
+    );
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(tempHome, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder: ${JSON.stringify(coder)}\n  reviewer: ${JSON.stringify(machineReviewer)}\n`,
+    );
+
+    let submittedModel = "swe-2-flash-medium";
+    const reviewItem = () => ({
+      id: "RUN-0003",
+      status: "in_review",
+      title: "review me",
+      submitted_model: submittedModel,
+      claim: { holder: "author@test#aa11", machine: "test" },
+    });
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (body: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method === "GET" && url.pathname === "/api/workspace") {
+        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "strict" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/items") return json([reviewItem()]);
+      if (req.method === "GET" && url.pathname === "/api/next") return json([]);
+      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
+      return json({ error: "not_found", message: url.pathname }, 404);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => ({
+      pid: process.pid,
+      port,
+      token: "tok-api",
+      started: new Date().toISOString(),
+    });
+    try {
+      const first = await captureStdout(() => runCmd(["--dry-run", "--filter", "RUN-0003"], tempHome));
+      expect(first.code).toBe(0);
+      expect(first.text).toContain('would review RUN-0003 "review me" with workspace-sonnet-review');
+      expect(first.text).not.toContain("machine-review");
+
+      submittedModel = "claude-sonnet-5-6";
+      const backup = await captureStdout(() => runCmd(["--dry-run", "--filter", "RUN-0003"], tempHome));
+      expect(backup.code).toBe(0);
+      expect(backup.text).toContain('would review RUN-0003 "review me" with workspace-swe-review');
+      expect(backup.text).not.toContain("machine-review");
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      server.close();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("reads a registered workspace without starting the daemon", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");

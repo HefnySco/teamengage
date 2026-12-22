@@ -100,7 +100,9 @@ Configure the agents for this machine in ~/.teamengage/machine.yaml:
 
 Each command gets the prompt as its last argument (or wherever it says
 "$TE_PROMPT"; $TE_ITEM and $TE_MODE are set too), runs in the task folder,
-and logs to ~/.teamengage/runs/<workspace>/.
+and logs to ~/.teamengage/runs/<workspace>/. Reviewer entries in the
+workspace's dispatch.agents take priority over run.reviewer, here and in
+dispatch.
 
 options:
   --max <n>         start at most n new tasks
@@ -120,6 +122,51 @@ interface Workspace {
   max_attempts?: number;
   takeover_grace_after?: string;
   review_models?: { deep?: string; quick?: string; deep_from_tier: Tier };
+}
+
+/** One reviewer command in the effective ordered pool. */
+interface ReviewerCommand {
+  command: string;
+  tier?: Tier;
+  source: "dispatch" | "run";
+}
+
+/** TE-0208: a `te run` command inside dispatch.agents is the legacy loop, not an agent. */
+const LEGACY_TE_RUN_RE = /(?:^|\s|\/)(?:te|teamengage)\s+run(?:\s|$)/;
+
+function machineReviewerEntries(cfg: RunConfig): ReviewerCommand[] {
+  return runReviewerCommands(cfg).map((command) => ({ command, source: "run" as const }));
+}
+
+/**
+ * TE-0878: workspace reviewer entries replace the machine.yaml reviewer list,
+ * the same priority the daemon dispatcher applies. An unreadable workspace
+ * configuration answers no entries here; runSetupCheck reports that problem.
+ */
+function workspaceReviewerEntries(ws: Workspace, home?: string): ReviewerCommand[] {
+  try {
+    return (resolveWorkspace(ws.root, { home }).config.dispatch?.agents ?? [])
+      .filter((agent) => agent.role === "reviewer" && !LEGACY_TE_RUN_RE.test(agent.command.trim()))
+      .map((agent) => ({
+        command: agent.command,
+        source: "dispatch" as const,
+        ...(agent.tier ? { tier: agent.tier } : {}),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/** The ordered reviewer pool te run uses: workspace entries first, machine entries only as the fallback. */
+function effectiveReviewerEntries(cfg: RunConfig, ws: Workspace, home?: string): ReviewerCommand[] {
+  const workspaceEntries = workspaceReviewerEntries(ws, home);
+  return workspaceEntries.length ? workspaceEntries : machineReviewerEntries(cfg);
+}
+
+/** pickNext still reads cfg.reviewer as the review switch; keep it in step with the effective pool. */
+function runConfigWithReviewers(cfg: RunConfig, reviewers: ReviewerCommand[]): RunConfig {
+  const commands = reviewers.map((entry) => entry.command);
+  return { ...cfg, reviewer: commands[0], reviewer_backups: commands.slice(1) };
 }
 
 interface BoardSnapshot {
@@ -395,6 +442,7 @@ export function runCommandActors(
   cfg: RunConfig,
   machine: string,
   actorCommands = new WeakMap<object, string>(),
+  reviewerEntries = machineReviewerEntries(cfg),
 ): { actors: Actor[]; actorCommands: WeakMap<object, string> } {
   const coderActors = runCoderCommands(cfg).map((entry) => {
     const actor = actorOfCommand(entry.command, {
@@ -405,9 +453,13 @@ export function runCommandActors(
     actorCommands.set(actor, entry.command);
     return actor;
   });
-  const reviewerActors = runReviewerCommands(cfg).map((command) => {
-    const actor = actorOfCommand(command, { machine, role: "reviewer" });
-    actorCommands.set(actor, command);
+  const reviewerActors = reviewerEntries.map((entry) => {
+    const actor = actorOfCommand(entry.command, {
+      machine,
+      role: "reviewer",
+      ...(entry.tier ? { tier: entry.tier } : {}),
+    });
+    actorCommands.set(actor, entry.command);
     return actor;
   });
   const actors = [...coderActors, ...reviewerActors];
@@ -450,12 +502,23 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
       problems.push(...agentCommandPreflight(entry.command, "coder", home));
     }
   }
-  const reviewerCommands = runReviewerCommands(cfg);
+  const reviewerEntries = effectiveReviewerEntries(cfg, ws, home);
+  const reviewerCommands = reviewerEntries.map((entry) => entry.command);
   if (!reviewerCommands.length) {
     notes.push("reviewer is not configured — submissions wait for manual review");
   } else {
-    for (const command of reviewerCommands) {
-      problems.push(...agentCommandPreflight(command, "reviewer", home));
+    for (const entry of reviewerEntries) {
+      const gaps = agentCommandPreflight(entry.command, "reviewer", home);
+      problems.push(
+        ...(entry.source === "dispatch"
+          ? gaps.map((gap) =>
+              gap.replace(
+                "fix run.reviewer in ~/.teamengage/machine.yaml",
+                "fix the reviewer command in workspace.yaml dispatch.agents",
+              ),
+            )
+          : gaps),
+      );
     }
   }
   const coderModel = cfg.coder ? commandModel(cfg.coder) : undefined;
@@ -652,14 +715,8 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
   }
   const cfg = loadRunConfig(home);
   const coderCommands = runCoderCommands(cfg);
-  const reviewerCommands = runReviewerCommands(cfg);
   const actorCommands = new WeakMap<object, string>();
   const dry = flag(args, "--dry-run");
-  if (!cfg.coder && !cfg.reviewer && !dry) {
-    process.stderr.write("te run: no agents configured for this machine\n\n");
-    printUsage(RUN_HELP);
-    return 2;
-  }
   const watch = flag(args, "--watch");
   // TE-0571: agents yield CPU — run.nice (default 10, 0 = off); no `nice` = off
   const niceAvailable = niceCommandAvailable();
@@ -721,6 +778,14 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
         return 1;
       }
     }
+  }
+  const reviewerEntries = effectiveReviewerEntries(cfg, ws, home);
+  const reviewerCommands = reviewerEntries.map((entry) => entry.command);
+  const effectiveCfg = runConfigWithReviewers(cfg, reviewerEntries);
+  if (!coderCommands.length && !reviewerCommands.length && !dry) {
+    process.stderr.write("te run: no agents configured for this machine or workspace\n\n");
+    printUsage(RUN_HELP);
+    return 2;
   }
   const logDir = join(teHome(home), "runs", ws.name);
   // A dry run only names the directory it would use. Create it when work starts.
@@ -876,13 +941,13 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     // rebuilt per tick so attempts, blocks, liveness and minted sessions
     // stay fresh. Each configured command is an Actor — admission reads it,
     // never the command string
-    const { actors } = runCommandActors(cfg, ws.machine, actorCommands);
+    const { actors } = runCommandActors(effectiveCfg, ws.machine, actorCommands, reviewerEntries);
     const admission: AdmissionContext = {
       machine: ws.machine,
       actors,
       clock: SYSTEM_CLOCK,
       maxAttempts: ws.max_attempts ?? 5,
-      fixRounds: cfg.fix_rounds,
+      fixRounds: effectiveCfg.fix_rounds,
       fixes: st.fixes,
       mintedSessions: minted,
       isLive: (id) => live.has(id),
@@ -891,7 +956,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     };
     if (dry) {
       return printDryRunReadiness({
-        cfg,
+        cfg: effectiveCfg,
         ws,
         items,
         ready,
@@ -906,7 +971,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
       });
     }
     let p: Pick | undefined;
-    while (!stopping && (p = pickNext(cfg, st, items, ready, ws.machine, maxTasks, undefined, filter, admission))) {
+    while (!stopping && (p = pickNext(effectiveCfg, st, items, ready, ws.machine, maxTasks, undefined, filter, admission))) {
       await start(p, items);
       if (p.mode === "work") break; // let it claim before choosing the next (target locks)
     }
