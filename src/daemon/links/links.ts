@@ -48,7 +48,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
   private standalone?: Index;
   private inputSignature = "";
   private documentGlobs?: string[];
-  private monitorSharedDocuments = false;
+  private monitorDocumentInputs = false;
   private down: boolean;
   private fallback = false;
   private sharedAtDown?: { index?: Index; revision: number };
@@ -94,7 +94,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     const wasDown = this.down;
     const needsInitialLoad = this.standalone === undefined && this.shared === undefined;
     const signature =
-      this.standalone !== undefined || this.monitorSharedDocuments
+      this.standalone !== undefined || this.monitorDocumentInputs
         ? this.documentSignature(plansDir)
         : "";
     const documentsMoved =
@@ -102,7 +102,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
       (this.fallback || this.shared === undefined) &&
       signature !== this.inputSignature;
     const sharedDocumentsMoved =
-      this.shared !== undefined && this.monitorSharedDocuments && signature !== this.inputSignature;
+      this.shared !== undefined && this.monitorDocumentInputs && signature !== this.inputSignature;
     if ((wasDown || sharedDocumentsMoved) && this.sharedReload !== undefined) {
       try {
         await this.sharedReload();
@@ -112,7 +112,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
         this.inputSignature = signature;
         this.fallback = false;
         this.down = false;
-        this.monitorSharedDocuments = true;
+        this.monitorDocumentInputs = true;
         return true;
       } catch {
         /* the read-only scan below is the bounded fallback */
@@ -120,9 +120,28 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     }
     if (wasDown || needsInitialLoad || documentsMoved || sharedDocumentsMoved) {
       try {
-        this.standalone = await Index.load(plansDir);
-        this.captureDocumentGlobs(this.standalone);
-        this.inputSignature = this.documentSignature(plansDir);
+        let scanned: Index | undefined;
+        let scannedSignature = "";
+        if (signature === "" && !this.monitorDocumentInputs) {
+          scanned = await Index.load(plansDir);
+          this.captureDocumentGlobs(scanned);
+          scannedSignature = this.documentSignature(plansDir);
+        } else {
+          let before = signature;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const next = await Index.load(plansDir);
+            this.captureDocumentGlobs(next);
+            scannedSignature = this.documentSignature(plansDir);
+            if (scannedSignature === before) {
+              scanned = next;
+              break;
+            }
+            before = scannedSignature;
+          }
+        }
+        if (scanned === undefined) throw new Error("workspace source changed during scan");
+        this.standalone = scanned;
+        this.inputSignature = scannedSignature;
       } catch {
         this.markDown();
         return false;
@@ -146,8 +165,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     }
     if (this.down) throw new Error("workspace source unavailable");
     if (
-      this.shared !== undefined &&
-      this.monitorSharedDocuments &&
+      this.monitorDocumentInputs &&
       this.plansDir !== undefined &&
       this.documentSignature(this.plansDir) !== this.inputSignature
     ) {
@@ -166,9 +184,6 @@ class TrackedWorkspaceSource implements AppDirectorySource {
             live.revision !== before.revision
           ) {
             this.captureDocumentGlobs(live);
-            if (this.plansDir !== undefined) {
-              this.inputSignature = this.documentSignature(this.plansDir);
-            }
             this.fallback = false;
             this.standalone = undefined;
             return live;
@@ -185,7 +200,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
   }
 
   private markDown(): void {
-    if (this.shared !== undefined) this.monitorSharedDocuments = true;
+    this.monitorDocumentInputs = true;
     if (!this.down && this.shared !== undefined) {
       try {
         const index = this.shared();

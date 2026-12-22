@@ -358,6 +358,28 @@ describe("findings() surface and recovery (TE-0868)", () => {
     expect(findingsFor(up, "hub", "ghostapp")).toHaveLength(0);
     expect(consumerLinks.index("ghost")).toBeDefined();
     expect(consumerLinks.appDirectory.get("ghost:thing")).toBeDefined();
+
+    writeFileSync(
+      join(root, "apps", "thing.app.md"),
+      appDoc("thing", `version: 2\n${publishesTo("consumer")}`),
+    );
+    const access = new AppAccess(sources(), consumerLinks.appDirectory);
+    const read = () =>
+      access.read("ghost:thing", { consumerWorkspace: "consumer", writeWorkspace: "consumer" });
+    const directEditedRead = read();
+    if (directEditedRead.ok) {
+      expect(directEditedRead.projection.fields.version).toBe(2);
+    } else {
+      expect(directEditedRead.code).toBe("UNAVAILABLE");
+    }
+    await vi.waitFor(
+      () => {
+        const healedRead = read();
+        expect(healedRead.ok).toBe(true);
+        if (healedRead.ok) expect(healedRead.projection.fields.version).toBe(2);
+      },
+      { timeout: 2_000, interval: 50 },
+    );
   });
 
   it("a source outage and recovery bust the findings cache both ways", async () => {
