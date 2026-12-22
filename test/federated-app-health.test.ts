@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, realpathSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -12,7 +12,10 @@ import {
 } from "../src/daemon/links/app-directory.js";
 import { AppAccess } from "../src/daemon/links/app-access.js";
 import { appLinkHealthFindings } from "../src/daemon/links/app-health.js";
+import { appLinkOverlays, composeAppLink } from "../src/daemon/links/app-overlay.js";
 import { WorkspaceOps } from "../src/daemon/api/ops.js";
+import { PlansWatcher } from "../src/daemon/watch/watch.js";
+import { OverlayTracker } from "../src/daemon/overlay/tracker.js";
 import { SessionRegistry } from "../src/daemon/sessions/sessions.js";
 import { FakeClock } from "../src/core/clock/clock.js";
 import type { WorkspaceRuntime } from "../src/daemon/server/context.js";
@@ -50,10 +53,10 @@ function appDoc(
 }
 
 const publishesTo = (to: string) =>
-  `publishes:\n  - {to: "${to}", fields: [title], sections: []}\n`;
+  `publishes:\n  - {to: "${to}", fields: [title, version], sections: []}\n`;
 
-const linksField = (links: { name: string; target: string }[]) =>
-  `links:\n${links.map((l) => `  - {name: ${l.name}, target: "${l.target}"}\n`).join("")}`;
+const linksField = (links: { name: string; target: string; extra?: string }[]) =>
+  `links:\n${links.map((l) => `  - {name: ${l.name}, target: "${l.target}"${l.extra ? `, ${l.extra}` : ""}}\n`).join("")}`;
 
 async function makeWorkspace(
   name: string,
@@ -137,7 +140,12 @@ async function makeGhostWorkspace() {
   mkdirSync(plans, { recursive: true });
   writeFileSync(
     join(plans, "workspace.yaml"),
-    "name: ghostws\nprefix: GW\nmode: overlay\ncommit: false\npacks: [teamengage]\n",
+    "name: ghostws\nprefix: GW\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n",
+  );
+  mkdirSync(join(root, "apps"), { recursive: true });
+  writeFileSync(
+    join(root, "apps", "thing.app.md"),
+    appDoc("thing", publishesTo("consumer")),
   );
   execFileSync("git", ["init", "-b", "main"], { cwd: root });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: root });
@@ -154,10 +162,12 @@ beforeAll(async () => {
     "hub.app.md": appDoc(
       "hub",
       linksField([
-        { name: "sim", target: "owner:sim" },
+        { name: "sim", target: "owner:sim", extra: 'purpose: "outage test", version: 9' },
         { name: "gone", target: "owner:gone" },
         { name: "closed", target: "owner:closed" },
         { name: "bareapp", target: "bare:thing" },
+        { name: "ghostapp", target: "ghost:thing" },
+        { name: "lateapp", target: "late:thing" },
       ]),
     ),
     "selfish.app.md": appDoc(
@@ -171,7 +181,7 @@ beforeAll(async () => {
   }, `links:\n  ghost: ${ghostRoot()}\n`);
 
   await makeWorkspace("owner", "O", "teamengage, apps", {
-    "sim.app.md": appDoc("sim", publishesTo("consumer")),
+    "sim.app.md": appDoc("sim", `version: 7\n${publishesTo("consumer")}`),
     "closed.app.md": appDoc(
       "closed",
       "token: s3cr3t-field\n",
@@ -199,6 +209,16 @@ beforeAll(async () => {
       linksField([{ name: "asim", target: "peer-a:sim" }]),
     ),
   });
+
+  mkdirSync(join(home, ".teamengage"), { recursive: true });
+  writeFileSync(
+    join(home, ".teamengage", "workspaces.yaml"),
+    "workspaces:\n" +
+      ["consumer", "owner", "bare", "peer-a", "peer-b"]
+        .map((name) => `  ${name}:\n    root: ${fx(name).root}\n`)
+        .join("") +
+      `  late:\n    root: ${join(home, "late")}\n`,
+  );
 
   consumerLinks = await LinkedWorkspaces.load(fx("consumer").ws, home, known());
   const clock = new FakeClock();
@@ -288,6 +308,7 @@ describe("findings() surface and recovery (TE-0868)", () => {
     // the App-link health findings ride the same surface
     expect(findingsFor(findings, "hub", "gone")).toHaveLength(1);
     expect(findingsFor(findings, "hub", "bareapp")).toHaveLength(1);
+    expect(findingsFor(findings, "hub", "ghostapp")).toHaveLength(1);
     expect(findingsFor(findings, "hub", "closed")).toHaveLength(0);
     // nothing private crosses the boundary
     expect(JSON.stringify(findings)).not.toContain("s3cr3t");
@@ -299,8 +320,36 @@ describe("findings() surface and recovery (TE-0868)", () => {
     const findings = await consumerOps.findings();
     expect(consumerLinks.missing()).toEqual([]);
     expect(findings.filter((f) => f.kind === "workspace_link")).toEqual([]);
-    // the link now resolves read-only through the same index path
+    // the link now resolves read-only through the same index path, and its
+    // published App enters the directory without a consumer edit
     expect(consumerLinks.index("ghost")).toBeDefined();
+    expect(consumerLinks.appDirectory.get("ghost:thing")).toBeDefined();
+    expect(findingsFor(findings, "hub", "ghostapp")).toHaveLength(0);
+  });
+
+  it("a healthy links: root reports unavailable while away and re-enters the directory on return", async () => {
+    const root = ghostRoot();
+    const away = `${root}-away`;
+    expect(consumerLinks.missing()).toEqual([]);
+    renameSync(root, away);
+    try {
+      const down = await consumerOps.findings();
+      expect(consumerLinks.missing()).toEqual(["ghost"]);
+      expect(down.filter((f) => f.kind === "workspace_link")).toHaveLength(1);
+      const broken = findingsFor(down, "hub", "ghostapp");
+      expect(broken).toHaveLength(1);
+      expect(broken[0].message).toContain("workspace 'ghost' is unavailable");
+      expect(consumerLinks.index("ghost")).toBeUndefined();
+    } finally {
+      renameSync(away, root);
+    }
+
+    const up = await consumerOps.findings();
+    expect(consumerLinks.missing()).toEqual([]);
+    expect(up.filter((f) => f.kind === "workspace_link")).toEqual([]);
+    expect(findingsFor(up, "hub", "ghostapp")).toHaveLength(0);
+    expect(consumerLinks.index("ghost")).toBeDefined();
+    expect(consumerLinks.appDirectory.get("ghost:thing")).toBeDefined();
   });
 
   it("a source outage and recovery bust the findings cache both ways", async () => {
@@ -317,4 +366,100 @@ describe("findings() surface and recovery (TE-0868)", () => {
     // and the gone link is still reported — recovery is per-source, not blanket
     expect(findingsFor(up, "hub", "gone")).toHaveLength(1);
   });
+});
+
+describe("real source outage and late recovery (TE-0868)", () => {
+  it("a real folder outage reports unavailable, recovery reloads, and the local overlay survives", async () => {
+    const owner = fx("owner");
+    const away = `${owner.root}-away`;
+    // Production reuses the owning store's live index. Override the shared fake
+    // owner getter here so this test proves that the store itself is reloaded.
+    const realKnown = known();
+    realKnown.set(realpathSync(owner.ws.plansDir), {
+      name: "owner",
+      index: () => owner.store.idx,
+      reload: () => owner.store.enqueue(() => owner.store.reindex()),
+    });
+    const realLinks = await LinkedWorkspaces.load(fx("consumer").ws, home, realKnown);
+    const clock = new FakeClock();
+    const realOps = new WorkspaceOps(
+      { ws: fx("consumer").ws, store: fx("consumer").store, links: realLinks },
+      new SessionRegistry("test", undefined, clock),
+      realLinks,
+      home,
+      clock,
+    );
+    const watcher = new PlansWatcher(owner.store, { debounceMs: 20 });
+    const overlayTracker = new OverlayTracker(owner.store, { debounceMs: 20 });
+    await watcher.start();
+    await overlayTracker.start();
+    try {
+      const access = new AppAccess(sources(), realLinks.appDirectory);
+      const read = (ref: string) =>
+        access.read(ref, { consumerWorkspace: "consumer", writeWorkspace: "consumer" });
+      const simOverlay = () =>
+        appLinkOverlays("consumer:hub", fx("consumer").store.idx.get("hub")!.meta).find(
+          (l) => l.name === "sim",
+        )!;
+      const before = composeAppLink(simOverlay(), read);
+      expect(before.producer.state).toBe("current");
+      expect(before.local.find((p) => p.name === "purpose")?.value).toBe("outage test");
+      expect(before.claims.find((c) => c.name === "version")?.claimed).toBe(9);
+
+      let moved = false;
+      try {
+        renameSync(owner.root, away);
+        moved = true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        // Even before the health pass runs, the read path probes the root and
+        // never serves the in-memory index as current bytes.
+        const unavailableRead = read("owner:sim");
+        expect(unavailableRead.ok).toBe(false);
+        if (!unavailableRead.ok) expect(unavailableRead.code).toBe("UNAVAILABLE");
+        const down = await realOps.findings();
+        const simDown = findingsFor(down, "hub", "sim");
+        expect(simDown).toHaveLength(1);
+        expect(simDown[0].message).toContain("workspace 'owner' is unavailable");
+        expect(simDown[0].message).not.toContain("not in workspace 'owner'");
+        const during = composeAppLink(simOverlay(), read);
+        expect(during.producer.state).toBe("unavailable");
+        expect(during.local.find((p) => p.name === "purpose")?.value).toBe("outage test");
+        expect(during.claims.find((c) => c.name === "version")).toMatchObject({
+          claimed: 9,
+          state: "unverified",
+        });
+      } finally {
+        if (moved) renameSync(away, owner.root);
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const up = await realOps.findings();
+      expect(findingsFor(up, "hub", "sim")).toHaveLength(0);
+      expect(findingsFor(up, "hub", "gone")).toHaveLength(1);
+      const recoveredRead = read("owner:sim");
+      expect(recoveredRead.ok).toBe(true);
+      if (recoveredRead.ok) expect(recoveredRead.projection.fields.version).toBe(7);
+      const after = composeAppLink(simOverlay(), read);
+      expect(after.producer.state).toBe("current");
+      expect(after.claims.find((c) => c.name === "version")).toMatchObject({
+        claimed: 9,
+        state: "differs",
+      });
+    } finally {
+      await overlayTracker.close();
+      await watcher.close();
+    }
+  }, 20_000);
+
+  it("a registered workspace absent at load enters the directory when its root returns", async () => {
+    expect(consumerLinks.appDirectory.sourceState("late").status).not.toBe("available");
+    expect(consumerLinks.appDirectory.get("late:thing")).toBeUndefined();
+
+    await makeWorkspace("late", "L", "teamengage, apps", {
+      "thing.app.md": appDoc("thing", publishesTo("consumer")),
+    });
+    const findings = await consumerOps.findings();
+    expect(consumerLinks.appDirectory.get("late:thing")).toBeDefined();
+    expect(findingsFor(findings, "hub", "lateapp")).toHaveLength(0);
+  }, 20_000);
 });

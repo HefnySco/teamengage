@@ -438,6 +438,7 @@ async function main(): Promise<number | undefined> {
         knownIndexes.set(realpathSync(entry.ws.plansDir), {
           name: entry.name,
           index: () => entry.store.idx,
+          reload: () => entry.store.enqueue(() => entry.store.reindex()),
         });
       } catch {
         /* an unreadable plans dir keeps the standalone linked scan */

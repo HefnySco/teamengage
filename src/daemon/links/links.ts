@@ -1,10 +1,18 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Index } from "../../core/index/index.js";
-import { resolveWorkspace } from "../../core/config/config.js";
+import {
+  expandTilde,
+  loadRegistry,
+  projectEntries,
+  resolveWorkspace,
+} from "../../core/config/config.js";
 import { parseItemRef } from "../../core/address/refs.js";
 import type { Status } from "../../core/model/item.js";
 import type { LoadedWorkspace } from "../../core/config/config.js";
 import type { Finding } from "../../core/validate/validate.js";
+import { taskFolderOf } from "../../core/pack/load.js";
+import { documentTreeSignature } from "../../core/ops/doccache.js";
 import type { Links } from "../api/ops.js";
 import { AppAccess } from "./app-access.js";
 import { AppDirectory, type AppDirectorySource } from "./app-directory.js";
@@ -20,6 +28,166 @@ export interface KnownWorkspaceIndex {
   /** the workspace's registry name — the directory's owner spelling */
   name: string;
   index: () => Index;
+  /** reload the owning store after a filesystem outage — absent in read-only tests */
+  reload?: () => Promise<void>;
+}
+
+/**
+ * One workspace the directory can name. The handle owns availability: when
+ * the source root or plans dir cannot be read its index getter throws, so a
+ * read never serves the old bytes as the current contract. When the source
+ * returns, `sync()` loads it again before the getter answers. A registered
+ * workspace keeps its live store index while the store is healthy; after an
+ * outage its store reloads. If that reload cannot run, a fresh read-only
+ * index bridges the gap until the live index proves that the store moved.
+ */
+class TrackedWorkspaceSource implements AppDirectorySource {
+  /** AppDirectorySource.index — unavailable sources fail here, never silently. */
+  readonly index = (): Index => this.currentIndex();
+
+  private standalone?: Index;
+  private inputSignature = "";
+  private down: boolean;
+  private fallback = false;
+  private sharedAtDown?: { index?: Index; revision: number };
+
+  constructor(
+    readonly workspace: string,
+    private readonly root: string | undefined,
+    private plansDir: string | undefined,
+    private readonly shared: (() => Index) | undefined,
+    private readonly sharedReload: (() => Promise<void>) | undefined,
+    private readonly home: string | undefined,
+    available: boolean,
+  ) {
+    this.down = !available;
+  }
+
+  /** Re-check the source root and reload a returned or changed standalone index. */
+  async sync(): Promise<boolean> {
+    let plansDir = this.plansDir;
+    try {
+      if (this.root !== undefined) {
+        plansDir = resolveWorkspace(this.root, { home: this.home }).plansDir;
+      }
+      if (plansDir === undefined || !existsSync(join(plansDir, "workspace.yaml"))) {
+        throw new Error("workspace source unavailable");
+      }
+    } catch {
+      this.markDown();
+      return false;
+    }
+    this.plansDir = plansDir;
+
+    const wasDown = this.down;
+    const needsInitialLoad = this.standalone === undefined && this.shared === undefined;
+    const signature = this.standalone === undefined ? "" : this.documentSignature(plansDir);
+    const documentsMoved =
+      this.standalone !== undefined &&
+      (this.fallback || this.shared === undefined) &&
+      signature !== this.inputSignature;
+    if (wasDown && this.sharedReload !== undefined) {
+      try {
+        await this.sharedReload();
+        this.shared?.();
+        this.standalone = undefined;
+        this.inputSignature = "";
+        this.fallback = false;
+        this.down = false;
+        return true;
+      } catch {
+        /* the read-only scan below is the bounded fallback */
+      }
+    }
+    if (wasDown || needsInitialLoad || documentsMoved) {
+      try {
+        this.standalone = await Index.load(plansDir);
+        this.inputSignature = this.documentSignature(plansDir);
+      } catch {
+        this.markDown();
+        return false;
+      }
+      // a registered source uses the fresh scan until its live store proves
+      // that the watcher caught up; a links-only source has no live store
+      this.fallback = this.shared !== undefined;
+    }
+    this.down = false;
+    return true;
+  }
+
+  private currentIndex(): Index {
+    // The getter probes synchronously too: a read must not serve the old
+    // in-memory index as current in the gap before the next health pass.
+    if (
+      this.plansDir !== undefined &&
+      !existsSync(join(this.plansDir, "workspace.yaml"))
+    ) {
+      this.markDown();
+    }
+    if (this.down) throw new Error("workspace source unavailable");
+    if (this.fallback && this.standalone !== undefined) {
+      const standalone = this.standalone;
+      if (this.shared !== undefined) {
+        try {
+          const live = this.shared();
+          const before = this.sharedAtDown;
+          if (
+            before === undefined ||
+            live !== before.index ||
+            live.revision !== before.revision
+          ) {
+            this.fallback = false;
+            this.standalone = undefined;
+            this.inputSignature = "";
+            return live;
+          }
+        } catch {
+          /* the fresh standalone scan still answers while the live store is down */
+        }
+      }
+      return standalone;
+    }
+    if (this.shared !== undefined) return this.shared();
+    if (this.standalone !== undefined) return this.standalone;
+    throw new Error("workspace source unavailable");
+  }
+
+  private markDown(): void {
+    if (!this.down && this.shared !== undefined) {
+      try {
+        const index = this.shared();
+        this.sharedAtDown = { index, revision: index.revision };
+      } catch {
+        this.sharedAtDown = { index: undefined, revision: -1 };
+      }
+    }
+    this.down = true;
+    this.fallback = false;
+  }
+
+  /**
+   * The document inputs an App read can depend on. A missing directory scans
+   * as empty; when a file later appears the signature moves and sync reloads.
+   * workspace.yaml is included because it selects the packs and task root.
+   */
+  private documentSignature(plansDir: string): string {
+    if (this.standalone === undefined) return "";
+    const root = taskFolderOf(plansDir);
+    const parts: string[] = [];
+    try {
+      const st = statSync(join(plansDir, "workspace.yaml"));
+      parts.push(`workspace.yaml:${st.mtimeMs}:${st.size}`);
+    } catch {
+      parts.push("workspace.yaml:gone");
+    }
+    for (const pack of this.standalone.loadedPacks()) {
+      for (const type of pack.types) {
+        if (type.files === undefined) continue;
+        parts.push(`${type.files}:${documentTreeSignature(root, type.files)}`);
+      }
+    }
+    return parts.sort().join(";");
+  }
 }
 
 /**
@@ -32,10 +200,9 @@ export interface KnownWorkspaceIndex {
  */
 export class LinkedWorkspaces implements Links {
   private indexes = new Map<string, () => Index>();
-  private missingLinks: string[] = [];
-  private linkRoots = new Map<string, string>();
-  private refreshHome?: string;
-  private refreshKnown?: ReadonlyMap<string, KnownWorkspaceIndex>;
+  private linkMissing = new Map<string, boolean>();
+  private linkSources = new Map<string, TrackedWorkspaceSource>();
+  private trackedSources: TrackedWorkspaceSource[] = [];
   private refreshing?: Promise<void>;
 
   constructor(
@@ -51,28 +218,108 @@ export class LinkedWorkspaces implements Links {
      *  its live index instead of paying a second full scan at start */
     known?: ReadonlyMap<string, KnownWorkspaceIndex>,
   ): Promise<LinkedWorkspaces> {
-    const sources = [...(known?.values() ?? [])].map((k) => ({
-      workspace: k.name,
-      index: k.index,
-    }));
-    const lw = new LinkedWorkspaces(new AppDirectory(sources), sources);
-    lw.refreshHome = home;
-    lw.refreshKnown = known;
-    for (const [name, root] of Object.entries(ws.config.links)) {
-      lw.linkRoots.set(name, root);
-      try {
-        const linked = resolveWorkspace(root, { home });
-        const shared = known?.get(realpathSync(linked.plansDir));
-        if (shared) {
-          lw.indexes.set(name, shared.index);
-        } else {
-          const index = await Index.load(linked.plansDir);
-          lw.indexes.set(name, () => index);
-        }
-      } catch {
-        lw.missingLinks.push(name);
-      }
+    const sources: TrackedWorkspaceSource[] = [];
+    const byWorkspace = new Map<string, TrackedWorkspaceSource>();
+    const byPlans = new Map<string, TrackedWorkspaceSource>();
+    const byRoot = new Map<string, TrackedWorkspaceSource>();
+    const rootKey = (root: string) => resolve(expandTilde(root, home));
+    const addSource = (source: TrackedWorkspaceSource): TrackedWorkspaceSource => {
+      sources.push(source);
+      byWorkspace.set(source.workspace.trim().toLowerCase(), source);
+      return source;
+    };
+
+    // the daemon's loaded workspaces are live indexes; the map key is their
+    // real plans dir, so the same key also supplies the availability probe
+    for (const [plansDir, knownIndex] of known?.entries() ?? []) {
+      if (byWorkspace.has(knownIndex.name.trim().toLowerCase())) continue;
+      const source = addSource(
+        new TrackedWorkspaceSource(
+          knownIndex.name,
+          undefined,
+          plansDir,
+          knownIndex.index,
+          knownIndex.reload,
+          home,
+          true,
+        ),
+      );
+      byPlans.set(plansDir, source);
     }
+
+    // a registered workspace that failed to load at daemon start is still a
+    // source the directory knows by name: unavailable now, reloadable later
+    try {
+      for (const [name, entry] of projectEntries(loadRegistry(home))) {
+        if (byWorkspace.has(name.trim().toLowerCase())) continue;
+        const key = rootKey(entry.root);
+        if (byRoot.has(key)) continue;
+        const source = addSource(
+          new TrackedWorkspaceSource(name, entry.root, undefined, undefined, undefined, home, false),
+        );
+        byRoot.set(key, source);
+      }
+    } catch {
+      /* a broken registry is the daemon load path's finding, not a links crash */
+    }
+
+    const lw = new LinkedWorkspaces(new AppDirectory(sources), sources);
+    lw.trackedSources = sources;
+
+    for (const [name, root] of Object.entries(ws.config.links)) {
+      let source: TrackedWorkspaceSource | undefined;
+      let linked: LoadedWorkspace | undefined;
+      try {
+        linked = resolveWorkspace(root, { home });
+      } catch {
+        linked = undefined;
+      }
+      if (linked !== undefined) {
+        try {
+          source = byPlans.get(realpathSync(linked.plansDir));
+        } catch {
+          source = undefined;
+        }
+      }
+      const key = rootKey(root);
+      source ??= byRoot.get(key);
+      if (source === undefined) {
+        source = addSource(
+          new TrackedWorkspaceSource(
+            name,
+            root,
+            linked?.plansDir,
+            undefined,
+            undefined,
+            home,
+            false,
+          ),
+        );
+        byRoot.set(key, source);
+        if (linked !== undefined) {
+          try {
+            byPlans.set(realpathSync(linked.plansDir), source);
+          } catch {
+            /* the next sync probes the root again */
+          }
+        }
+      }
+      lw.linkSources.set(name, source);
+      lw.indexes.set(name, source.index);
+      lw.linkMissing.set(name, true);
+    }
+
+    // direct links keep the boot-time contract: they load before the daemon
+    // answers, exactly as the read-only linked indexes always did
+    const direct = [...new Set(lw.linkSources.values())];
+    await Promise.all(
+      direct.map(async (source) => {
+        const ok = await source.sync();
+        for (const [name, linkedSource] of lw.linkSources) {
+          if (linkedSource === source) lw.linkMissing.set(name, !ok);
+        }
+      }),
+    );
     return lw;
   }
 
@@ -88,50 +335,45 @@ export class LinkedWorkspaces implements Links {
   }
 
   index(name: string): Index | undefined {
-    return this.indexes.get(name)?.();
+    try {
+      return this.indexes.get(name)?.();
+    } catch {
+      return undefined;
+    }
   }
 
   missing(): string[] {
-    return this.missingLinks;
+    return [...this.linkMissing.entries()]
+      .filter(([, missing]) => missing)
+      .map(([name]) => name);
   }
 
   /**
-   * TE-0868: retry only the `links:` entries that failed at load. A root
-   * that is still absent stays missing; one that appeared loads once here
-   * and then answers through the same read-only index path as at boot.
+   * TE-0868: reconcile every source the directory can name. A missing root
+   * turns its getter into UNAVAILABLE; a returned root is loaded again here;
+   * a standalone source also reloads when its document inputs move. The call
+   * is serialized because findings() can overlap with a web or MCP request.
    */
   refresh(): Promise<void> {
     if (!this.refreshing) {
-      this.refreshing = this.retryMissing().finally(() => {
+      this.refreshing = this.reconcile().finally(() => {
         this.refreshing = undefined;
       });
     }
     return this.refreshing;
   }
 
-  private async retryMissing(): Promise<void> {
-    if (!this.missingLinks.length) return;
-    const still: string[] = [];
-    for (const name of this.missingLinks) {
-      const root = this.linkRoots.get(name);
-      if (root === undefined) {
-        still.push(name);
-        continue;
-      }
-      try {
-        const linked = resolveWorkspace(root, { home: this.refreshHome });
-        const shared = this.refreshKnown?.get(realpathSync(linked.plansDir));
-        if (shared) {
-          this.indexes.set(name, shared.index);
-        } else {
-          const index = await Index.load(linked.plansDir);
-          this.indexes.set(name, () => index);
-        }
-      } catch {
-        still.push(name);
-      }
+  private async reconcile(): Promise<void> {
+    const unique = [...new Set(this.trackedSources)];
+    const results = new Map<TrackedWorkspaceSource, boolean>();
+    await Promise.all(
+      unique.map(async (source) => {
+        results.set(source, await source.sync());
+      }),
+    );
+    for (const [name, source] of this.linkSources) {
+      this.linkMissing.set(name, results.get(source) !== true);
     }
-    this.missingLinks = still;
   }
 
   /** TE-0868: the consumer's declared App links checked against the live directory. */

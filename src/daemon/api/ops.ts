@@ -457,7 +457,7 @@ export interface Links {
   statusOf(ref: string): Status | undefined;
   index(name: string): Index | undefined;
   missing(): string[];
-  /** TE-0868: retry `links:` roots that were absent at load — findings await it. */
+  /** TE-0868: probe and reload linked or registered sources — findings await it. */
   refresh?(): Promise<void>;
   /** TE-0868: health findings for the consumer's declared App links. */
   appHealth?(index: Index, workspace: string): Finding[];
@@ -7241,8 +7241,8 @@ export class WorkspaceOps {
    * whole-key cache.
    */
   async findings(): Promise<Finding[]> {
-    // TE-0868: a `links:` root that was absent at boot gets one bounded retry
-    // here, so a returned source clears its finding without a consumer edit.
+    // TE-0868: every linked or registered source gets one bounded probe here,
+    // so a returned source clears its finding without a consumer edit.
     await this.links?.refresh?.();
     const idx = this.index;
     const st = this.findingsState();

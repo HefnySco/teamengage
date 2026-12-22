@@ -238,7 +238,15 @@ export class AppAccess {
     const parsed = tryParseAppRef(ref);
     if (!parsed) return failure("USAGE", `bad app reference '${ref}'`);
     const entry = this.directory.get(`${parsed.workspace}:${parsed.app}`);
-    if (!entry) return failure("NOT_FOUND", "app reference not visible");
+    if (!entry) {
+      // A source that failed before its first discovery scan cannot name the
+      // App, but the caller must still hear availability — not absence.
+      const sourceState = (this.directory as Partial<AppDirectory>).sourceState;
+      if (sourceState?.call(this.directory, parsed.workspace).status === "unavailable") {
+        return failure("UNAVAILABLE", "app source unavailable");
+      }
+      return failure("NOT_FOUND", "app reference not visible");
+    }
 
     let item: IndexedItem | undefined;
     try {
@@ -295,7 +303,13 @@ export class AppAccess {
 
   /** The live indexed node for a directory entry, resolved inside the boundary. */
   private itemOf(entry: AppDirectoryEntry): IndexedItem | undefined {
-    const source = this.sources.find((s) => sameWorkspaceName(s.workspace, entry.workspace));
+    // Prefer the directory's own source: LinkedWorkspaces wraps it with the
+    // availability probe, while a caller-built source list can be a bare
+    // store getter that would answer stale bytes during a filesystem outage.
+    const sourceFor = (this.directory as Partial<AppDirectory>).sourceFor;
+    const source =
+      sourceFor?.call(this.directory, entry.workspace) ??
+      this.sources.find((s) => sameWorkspaceName(s.workspace, entry.workspace));
     if (!source) return undefined;
     return appNode(source.index(), entry.id);
   }

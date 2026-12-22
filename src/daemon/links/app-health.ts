@@ -54,36 +54,40 @@ export function appLinkHealthFindings(
           message: `${it.meta.id} link '${link.name}' → ${link.target} is broken — ${reason}`,
         });
 
+      const state = directory.sourceState(parsed.workspace);
+      if (state.status === "missing") {
+        broken(
+          `workspace '${parsed.workspace}' is not visible here`,
+          "register the workspace or update the link target",
+        );
+        continue;
+      }
+      if (state.status === "unavailable") {
+        broken(
+          `workspace '${parsed.workspace}' is unavailable`,
+          "restore the workspace source or update the link target",
+        );
+        continue;
+      }
+      if (!state.hasAppsPack) {
+        broken(
+          `workspace '${parsed.workspace}' has no Apps pack`,
+          "add the apps pack there or update the link target",
+        );
+        continue;
+      }
+
       let entry: ReturnType<AppDirectory["get"]>;
       try {
         entry = directory.get(link.target);
       } catch {
         entry = undefined;
       }
-
       if (!entry) {
-        const state = directory.sourceState(parsed.workspace);
-        if (state.status === "missing") {
-          broken(
-            `workspace '${parsed.workspace}' is not visible here`,
-            "register the workspace or update the link target",
-          );
-        } else if (state.status === "unavailable") {
-          broken(
-            `workspace '${parsed.workspace}' is unavailable`,
-            "restore the workspace source or update the link target",
-          );
-        } else if (!state.hasAppsPack) {
-          broken(
-            `workspace '${parsed.workspace}' has no Apps pack`,
-            "add the apps pack there or update the link target",
-          );
-        } else {
-          broken(
-            `App '${parsed.app}' is not in workspace '${parsed.workspace}'`,
-            "restore the App or repoint the link — a renamed App never binds by name alone",
-          );
-        }
+        broken(
+          `App '${parsed.app}' is not in workspace '${parsed.workspace}'`,
+          "restore the App or repoint the link — a renamed App never binds by name alone",
+        );
         continue;
       }
 
@@ -124,7 +128,7 @@ export function appLinkHealthSignature(index: Index, directory: AppDirectory): s
       byWorkspace.set(
         key,
         state.status === "available"
-          ? `available:${state.index.revision}:${state.hasAppsPack ? 1 : 0}`
+          ? `available:${state.index.revision}:${state.generation}:${state.hasAppsPack ? 1 : 0}`
           : state.status,
       );
     }

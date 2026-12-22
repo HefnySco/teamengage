@@ -50,13 +50,15 @@ interface CachedSource {
   entries: AppDirectoryEntry[];
   /** the source's live index threw — the workspace is unavailable, not empty */
   failed: boolean;
+  /** one more every time a different index or revision builds the entries */
+  generation: number;
 }
 
 /** What one workspace contributes right now — missing, down, or readable. */
 export type AppDirectorySourceState =
   | { status: "missing" }
   | { status: "unavailable" }
-  | { status: "available"; index: Index; hasAppsPack: boolean };
+  | { status: "available"; index: Index; hasAppsPack: boolean; generation: number };
 
 const text = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? v : undefined;
@@ -167,22 +169,29 @@ export class AppDirectory {
   sourceState(workspace: string): AppDirectorySourceState {
     const source = this.sourceFor(workspace);
     if (!source) return { status: "missing" };
-    let index: Index;
+    const cached = this.cached(source);
+    if (cached.failed || cached.index === undefined) return { status: "unavailable" };
     try {
-      index = source.index();
-    } catch {
-      return { status: "unavailable" };
-    }
-    try {
-      const appsPack = index.loadedPacks().find((p) => p.name === APPS_PACK);
+      const appsPack = cached.index.loadedPacks().find((p) => p.name === APPS_PACK);
       const hasAppsPack = appsPack !== undefined && appDocumentTypeIds(appsPack).size > 0;
-      return { status: "available", index, hasAppsPack };
+      return {
+        status: "available",
+        index: cached.index,
+        hasAppsPack,
+        generation: cached.generation,
+      };
     } catch {
       return { status: "unavailable" };
     }
   }
 
-  /** The source's entries, rebuilt only when its live index or revision moved. */
+  /**
+   * The source's entries, rebuilt only when its live index or revision moved.
+   * A failed source keeps its last readable discovery rows: they resolve the
+   * qualified name only while sourceState/read answer UNAVAILABLE, so no
+   * stale producer fact reads as current. A source that was never read has
+   * no rows to keep.
+   */
   private cached(source: AppDirectorySource): CachedSource {
     let index: Index | undefined;
     let failed = false;
@@ -192,14 +201,34 @@ export class AppDirectory {
       failed = true;
     }
     const hit = this.cache.get(source);
-    if (!failed && hit && !hit.failed && hit.index === index && hit.revision === index!.revision) {
-      return hit;
+    if (failed) {
+      if (hit) {
+        const next: CachedSource = { ...hit, failed: true };
+        this.cache.set(source, next);
+        return next;
+      }
+      const empty: CachedSource = {
+        index: undefined,
+        revision: -1,
+        entries: [],
+        failed: true,
+        generation: 0,
+      };
+      this.cache.set(source, empty);
+      return empty;
+    }
+    if (hit && hit.index === index && hit.revision === index!.revision) {
+      if (!hit.failed) return hit;
+      const recovered: CachedSource = { ...hit, failed: false };
+      this.cache.set(source, recovered);
+      return recovered;
     }
     const next: CachedSource = {
       index,
       revision: index?.revision ?? -1,
-      entries: failed || index === undefined ? [] : entriesOf(source.workspace, index),
-      failed,
+      entries: index === undefined ? [] : entriesOf(source.workspace, index),
+      failed: false,
+      generation: (hit?.generation ?? 0) + 1,
     };
     this.cache.set(source, next);
     return next;
