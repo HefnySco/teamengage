@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect, beforeEach } from "vitest";
 import { h, render } from "preact";
 import { setPackData } from "../web/pack.js";
@@ -185,5 +186,53 @@ describe("kit grid (TE-0619): GridRow and GridHeader line up every column", () =
     row = all(wideHost).find(byClass("te-grid-row"));
     expect(cellEls(must(row))).toHaveLength(COLUMNS.length);
     expect(all(must(row)).some((el) => el.textContent === "standard")).toBe(true);
+  });
+
+  // TE-0870 — the marks used to size to their text, so their edges moved
+  // from row to row. The mount proves every mark is the direct child of its
+  // cell (an empty tier included); the stylesheet rule on that child is what
+  // makes it fill the fixed track.
+  it("state and tier marks fill their cell in every row, an empty tier included", () => {
+    const marks = [
+      { status: "draft", tier: "light" },
+      { status: "ready", tier: "standard" },
+      { derived_status: "active", tier: "heavy" },
+      { plan_state: "in_progress", tier: "" },
+      { status: "achieved" },
+    ];
+    mount(
+      h(
+        "div",
+        {},
+        ...marks.map((m, i) =>
+          h(GridRow as never, {
+            columns: COLUMNS,
+            row: { id: `TE-${i}`, title: "t", ...m },
+            viewportWidth: 1440,
+          }),
+        ),
+      ) as never,
+    );
+    for (const cell of ["te-grid-cell-state", "te-grid-cell-chip"]) {
+      const cells = all(host).filter(byClass(cell));
+      expect(cells).toHaveLength(marks.length);
+      for (const c of cells) expect(cellEls(c)).toHaveLength(1);
+    }
+    const tiers = all(host).filter(byClass("te-grid-chip"));
+    expect(tiers.map((c) => c.textContent)).toEqual(["light", "standard", "heavy", "", ""]);
+
+    const css = readFileSync(new URL("../web/teamengage.css", import.meta.url), "utf8");
+    const rule = must(
+      /\.te-grid-cell-state > \*,\s*\.te-grid-cell-chip > \* \{([^}]*)\}/.exec(css)?.[1],
+    );
+    for (const decl of [
+      "box-sizing: border-box",
+      "width: 100%",
+      "min-width: 0",
+      "overflow: hidden",
+      "text-align: center",
+      "text-overflow: ellipsis",
+    ])
+      expect(rule).toContain(`${decl};`);
   });
 });

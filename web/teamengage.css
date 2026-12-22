@@ -3000,6 +3000,26 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   border: 1px solid var(--bs-border-color);
   white-space: nowrap;
 }
+/* TE-0870: a state or chip mark fills its column, so the left and right
+   edges line up from row to row — an empty value keeps the same box */
+.te-grid-cell-state > *,
+.te-grid-cell-chip > * {
+  display: block;
+  box-sizing: border-box;
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.te-grid-cell-state > .plan-chip {
+  line-height: calc(1.05rem - 2px);
+}
+.te-grid-cell-chip > .te-grid-chip {
+  line-height: calc(1.15rem - 2px);
+}
 /* state: the struck text of a dropped row */
 .te-grid-row.is-dropped .plan-chip,
 .te-grid-row.is-dropped .badge {
