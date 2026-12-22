@@ -296,6 +296,19 @@ describe("federated App impact report (TE-0867)", () => {
     writeResultProof("verify endpoints on revision 2");
   });
 
+  it("a proof that names only the version field never counts as surface proof", async () => {
+    // `version` is revision metadata, not interface surface: this proof names
+    // the target revision and the version field, but no changed surface —
+    // if version counted as a surface, the pin would wrongly read ruled out
+    writeResultProof("smoke test on version 2");
+    const r = await impact();
+    expect(r.error).toBe(false);
+    expect(r.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact confirmed");
+    expect(r.text).toContain("consumer:blinduser — current exposure ruled out; upgrade impact unverified");
+    expect(r.text).not.toContain("upgrade impact ruled out — the pin selects an older revision");
+    writeResultProof("verify endpoints on revision 2");
+  });
+
   it("an unavailable pinned revision is a gap and never falls back to the latest revision", async () => {
     writeFileSync(bridgeFile, bridgeDoc(1, "f".repeat(64)));
     await ctx.workspaces.get("consumer")!.store.reindex();
