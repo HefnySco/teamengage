@@ -5467,6 +5467,75 @@ describe("reviewer conflict escalation (TE-0873)", () => {
     expect(dispatchStarts()).toHaveLength(before);
   });
 
+  it("asks again when the stored selection names no configured reviewer", async () => {
+    writeMachineReviewers([
+      "true --model swe-2-high",
+      "true --model swe-2-max",
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    expect(d.reviewerConflicts(ops)).toHaveLength(1);
+
+    await wsr.store.annotate("WS-0001", {
+      heading: "Log",
+      lines: [],
+      metaPatch: {
+        reviewer_selection: {
+          kind: "agent",
+          agent: "missing-reviewer",
+          session_agent: "missing-reviewer-review",
+          model: "swe-2-high",
+          by: "human",
+          at: new Date().toISOString(),
+        },
+      },
+      actor: { kind: "human", session: "human", machine: "test" },
+    });
+
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].cause).toContain("the selected reviewer missing-reviewer — model swe-2-high is not configured");
+    expect(conflicts[0].options.map((option) => option.id)).toEqual(["r1", "r2", "human"]);
+    expect(conflicts[0].reviewers).toHaveLength(2);
+    expect(conflicts[0].reviewers.every((reviewer) => reviewer.reason.includes("the human selected another reviewer"))).toBe(true);
+  });
+
+  it("asks again when the selected reviewer stays down after a failed retry", async () => {
+    writeMachineReviewers([
+      "false --model swe-2-high",
+      "sleep 30 --model swe-2-max",
+    ]);
+    const clock = newLifeClock();
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" }],
+      clock,
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr, { roleDownBackoffMs: [10, 20, 30] });
+    const conflict = d.reviewerConflicts(ops)[0];
+    expect(conflict).toBeTruthy();
+    await ops.applyReviewerSelection(conflict, "r1");
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+    clock.advance(11);
+    await failNextRun(d);
+
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].cause).toContain("the selected reviewer false — model swe-2-high is down after a failed retry");
+    expect(conflicts[0].reviewers[0].reason).toContain("down after a failed retry");
+    expect(conflicts[0].reviewers[1].reason).toContain("the human selected another reviewer");
+  });
+
   it("makes no entry for one failed default run and waits for the first retry failure", async () => {
     writeMachineReviewers([
       "false --model claude-sonnet-5-6",

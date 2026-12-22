@@ -1532,6 +1532,18 @@ describe("human-selected reviewer permission (TE-0873)", () => {
       ),
     ).toThrow(/own submission/);
   });
+
+  it("clears the selection on a new submit", () => {
+    const selectedMeta = ItemMeta.parse({ ...item("in_progress"), reviewer_selection: selection });
+    const r = transition(
+      selectedMeta,
+      { type: "submit" },
+      { ...agent, model: "swe-2-flash-medium" },
+      ctx({ claim: claimOf() }),
+    );
+    expect(r.meta.reviewer_selection).toBeUndefined();
+    expect(r.meta.submitted_model).toBe("swe-2-flash-medium");
+  });
 });
 
 describe("dispatch_push on an item in review (TE-0277)", () => {

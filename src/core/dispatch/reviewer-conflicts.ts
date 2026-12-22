@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Actor } from "../model/actor.js";
-import type { Tier } from "../model/item.js";
+import type { ReviewerSelection, Tier } from "../model/item.js";
+import { selectionMatchesCommandActor } from "../model/reviewer-selection.js";
 import { reviewerModelRefusal, REVIEW_STATUS, type RunItem } from "./selector.js";
 
 /** One configured reviewer command and its dispatcher down state. */
@@ -46,6 +47,9 @@ export interface ReviewerConflict {
 const reviewerLabel = (actor: Actor): string =>
   `${actor.session}${actor.model ? ` — model ${actor.model}` : " — no declared model"}`;
 
+const selectionLabel = (selection: ReviewerSelection): string =>
+  `${selection.agent ?? "unknown"}${selection.model ? ` — model ${selection.model}` : " — no declared model"}`;
+
 const conflictId = (key: string): string =>
   `rc-${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
 
@@ -54,7 +58,10 @@ const conflictId = (key: string): string =>
  * counts as unavailable only after its first down retry failed — the first
  * failure streak and the initial backoff are the dispatcher's own repair
  * path, never a human question. A reviewer that is both model-refused and
- * down carries both parts in its reason.
+ * down carries both parts in its reason. A live agent selection closes its
+ * item's entry only while it names a configured command that is not down
+ * after a failed retry; a missing or down selection asks again. A personal
+ * selection closes the entry for the current submission.
  */
 export function reviewerConflicts(
   items: RunItem[],
@@ -66,23 +73,45 @@ export function reviewerConflicts(
     string,
     {
       coder_model?: string;
+      selection_problem?: string;
       refusals: ReviewerConflictRefusal[];
       items: Array<{ id: string; title: string }>;
     }
   >();
 
   for (const item of items) {
-    if (item.status !== REVIEW_STATUS || item.ai_review || item.reviewer_selection) continue;
+    if (item.status !== REVIEW_STATUS || item.ai_review) continue;
+    const selection = item.reviewer_selection;
+    if (selection?.kind === "human") continue;
+
+    let selectedIndex = -1;
+    let selectionProblem: string | undefined;
+    if (selection) {
+      selectedIndex = reviewers.findIndex((reviewer) => selectionMatchesCommandActor(selection, reviewer.actor));
+      if (selectedIndex < 0) {
+        selectionProblem = `the selected reviewer ${selectionLabel(selection)} is not configured`;
+      } else {
+        const down = reviewers[selectedIndex].down;
+        if (down && down.retries > 0) {
+          selectionProblem = `the selected reviewer ${selectionLabel(selection)} is down after a failed retry`;
+        }
+      }
+      if (!selectionProblem) continue;
+    }
+
     const refusals: ReviewerConflictRefusal[] = [];
     let available = false;
     for (const [index, reviewer] of reviewers.entries()) {
       const reasons: string[] = [];
+      if (selectionProblem && index !== selectedIndex) {
+        reasons.push("the human selected another reviewer for this item");
+      }
       const modelReason = reviewerModelRefusal(reviewer.actor.model, item, reviewModels);
       if (modelReason) reasons.push(modelReason);
       if (reviewer.down && reviewer.down.retries > 0) {
         reasons.push(`down after a failed retry — ${reviewer.down.cause}`);
       }
-      if (!reasons.length) {
+      if (!selectionProblem && !reasons.length) {
         available = true;
         break;
       }
@@ -96,16 +125,18 @@ export function reviewerConflicts(
         reason: reasons.join("; "),
       });
     }
-    if (available || refusals.length !== reviewers.length) continue;
+    if (!selectionProblem && (available || refusals.length !== reviewers.length)) continue;
 
     const key = JSON.stringify({
       coder_model: item.submitted_model ?? null,
+      selection_problem: selectionProblem ?? null,
       refusals: refusals.map((r) => [r.agent, r.model ?? null, r.reason]),
     });
     let group = groups.get(key);
     if (!group) {
       group = {
         ...(item.submitted_model ? { coder_model: item.submitted_model } : {}),
+        ...(selectionProblem ? { selection_problem: selectionProblem } : {}),
         refusals,
         items: [],
       };
@@ -119,7 +150,10 @@ export function reviewerConflicts(
       const itemsInGroup = [...group.items].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
       const cause =
         `coder model ${group.coder_model ?? "undeclared"} — ` +
-        group.refusals.map((r) => `${r.label}: ${r.reason}`).join("; ");
+        [
+          ...(group.selection_problem ? [group.selection_problem] : []),
+          ...group.refusals.map((r) => `${r.label}: ${r.reason}`),
+        ].join("; ");
       return {
         id: conflictId(key),
         cause,

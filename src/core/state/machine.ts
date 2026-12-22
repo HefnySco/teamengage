@@ -1418,6 +1418,7 @@ function apply(
       }
       set(soleTarget(e), action.note);
       delete out.meta.ai_review; // a fresh submission starts unreviewed
+      delete out.meta.reviewer_selection; // TE-0873: the permission belongs to one submission only
       delete out.meta.auto_accept_off; // …and is eligible for auto-accept again
       delete out.meta.unverified_reason; // a verified resubmit clears the gate mark
       // GL-0360: remember which model produced this submission — on the

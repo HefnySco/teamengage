@@ -4583,8 +4583,8 @@ export class Dispatcher {
   /**
    * TE-0873: the grouped reviewer conflicts for the human inbox. The set is
    * derived on every read — a reviewer edit, a recovered command, a fresh
-   * review or a stored selection removes its entry without a reconciliation
-   * sweep of its own.
+   * review or a live valid selection removes its entry without a
+   * reconciliation sweep of its own.
    */
   reviewerConflicts(ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home)): ReviewerConflict[] {
     const resolved = this.resolveCommands();
