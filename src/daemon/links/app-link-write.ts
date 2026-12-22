@@ -443,9 +443,10 @@ function publicationPlan(
 
   let edit: PublicationEdit = { kind: "none" };
   if (requested && (missingSections.length || missingFields.length)) {
-    const explicit = reaches.find(({ grant }) =>
-      namesOf(grant.to).some((to) => sameWorkspaceName(to, consumerWorkspace)),
-    );
+    const explicit = reaches.find(({ grant }) => {
+      const targets = namesOf(grant.to).map((to) => to.trim());
+      return targets.length > 0 && targets.every((to) => sameWorkspaceName(to, consumerWorkspace));
+    });
     if (explicit) {
       edit = {
         kind: "update",

@@ -116,6 +116,48 @@ const stableYamlValue = (value: unknown): unknown => {
 
 const stableYaml = (value: unknown): string => JSON.stringify(stableYamlValue(value)) ?? "";
 
+const leadingSpaces = (line: string): number => line.length - line.trimStart().length;
+
+/**
+ * Infer the frontmatter's list layout from its first block sequence. YAML
+ * stores no layout fact in the semantic document, so the writer chooses the
+ * nearest compact style instead of forcing the library default on every file.
+ */
+function frontmatterYamlLayout(frontmatter: string): { indent: number; indentSeq: boolean } {
+  const lines = frontmatter.split(/\r?\n/);
+  let indentWidth = 2;
+  for (const line of lines) {
+    if (!line.trim() || line.trimStart().startsWith("#")) continue;
+    const spaces = leadingSpaces(line);
+    if (spaces > 0) {
+      indentWidth = spaces;
+      break;
+    }
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.trimStart().startsWith("#")) continue;
+    const key = /^(\s*)[^\s#-][^:]*:[ \t]*(?:#.*)?$/.exec(line);
+    if (!key) continue;
+    const keyIndent = key[1].length;
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (!next.trim() || next.trimStart().startsWith("#")) continue;
+      const nextIndent = leadingSpaces(next);
+      if (/^-(?:\s|$)/.test(next.trimStart())) {
+        const indented = nextIndent > keyIndent;
+        return {
+          indent: indented ? Math.max(1, nextIndent - keyIndent) : indentWidth,
+          indentSeq: indented,
+        };
+      }
+      break;
+    }
+  }
+  return { indent: indentWidth, indentSeq: true };
+}
+
 /**
  * Edit the frontmatter of a markdown document through the yaml AST. The
  * markdown body is copied byte for byte, comments survive the edit, and a
@@ -153,7 +195,13 @@ export function editDocumentFrontmatter<T>(
     throw new ParseError(`frontmatter cannot be inspected: ${(e as Error).message}`, path);
   }
   if (before === after) return { text, changed: false, value };
-  let yamlText = document.toString();
+  const layout = frontmatterYamlLayout(frontmatter);
+  let yamlText = document.toString({
+    flowCollectionPadding: false,
+    indent: layout.indent,
+    indentSeq: layout.indentSeq,
+    lineWidth: 0,
+  });
   if (!yamlText.endsWith("\n")) yamlText += "\n";
   if (text.includes("\r\n")) yamlText = yamlText.replace(/\n/g, "\r\n");
   return { text: open[0] + yamlText + close[0] + body, changed: true, value };

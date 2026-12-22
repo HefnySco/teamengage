@@ -242,6 +242,31 @@ describe("te apps link (TE-0874)", () => {
     expect(text).toContain("\r\n## Notes\r\nconsumer body line\r\n");
   });
 
+  it("keeps the original YAML layout when it edits frontmatter", async () => {
+    const longLine =
+      "custom_long: alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma";
+    const consumerDoc = CONSUMER_DOC.replace(
+      "repo: adapter_repo",
+      `repo: adapter_repo\naliases:\n- control`,
+    );
+    const producerDoc = PRODUCER_DOC.replace(
+      "custom_producer: keep",
+      `custom_producer: keep\n${longLine}`,
+    );
+    expect(consumerDoc).not.toBe(CONSUMER_DOC);
+    expect(producerDoc).not.toBe(PRODUCER_DOC);
+    resetDocuments(consumerDoc, producerDoc);
+    await reloadDocuments();
+
+    const result = await runLink(["adapter", "owner:sim", "--publish", "Purpose", "--ws", "consumer"]);
+    expect(result.code).toBe(0);
+    expect(readFileSync(consumerPath, "utf8")).toContain("aliases:\n- control\n");
+    const producerText = readFileSync(producerPath, "utf8");
+    expect(producerText).toContain("fields: [title]\n");
+    expect(producerText).toContain("sections: [Endpoints] # existing grant comment\n");
+    expect(producerText).toContain(`${longLine}\n`);
+  });
+
   it("resolves repo and alias spellings to the stored App ids", async () => {
     const consumerDoc = CONSUMER_DOC.replace("repo: adapter_repo", "repo: adapter_repo\naliases: [control]");
     const producerDoc = PRODUCER_DOC.replace(
@@ -362,12 +387,12 @@ describe("te apps link (TE-0874)", () => {
     }
   });
 
-  it("merges the object and scalar publication forms in place", async () => {
+  it("merges an exclusive object and scalar publication grant in place", async () => {
     const arrayBlock =
       "publishes:\n  - to: [third]\n    fields: [title]\n    sections: [Endpoints] # existing grant comment\n";
     const objectDoc = PRODUCER_DOC.replace(
       arrayBlock,
-      "publishes:\n  to: [third, consumer]\n  fields: title\n  sections: Endpoints # existing grant comment\n",
+      "publishes:\n  to: consumer\n  fields: title\n  sections: Endpoints # existing grant comment\n",
     );
     expect(objectDoc).not.toBe(PRODUCER_DOC);
     resetDocuments(CONSUMER_DOC, objectDoc);
@@ -378,7 +403,7 @@ describe("te apps link (TE-0874)", () => {
     const meta = metaOf(readFileSync(producerPath, "utf8"));
     expect(Array.isArray(meta.publishes)).toBe(false);
     const grant = meta.publishes as Record<string, unknown>;
-    expect(grant.to).toEqual(["third", "consumer"]);
+    expect(grant.to).toBe("consumer");
     expect(grant.fields).toBe("title");
     expect(grant.sections).toEqual(["Endpoints", "Purpose"]);
     expect(readFileSync(producerPath, "utf8")).toContain("# existing grant comment");
@@ -388,6 +413,59 @@ describe("te apps link (TE-0874)", () => {
     expect(second.code).toBe(0);
     expect(second.text).toContain("no file changed");
     expect(readFileSync(producerPath, "utf8")).toBe(afterFirst);
+  });
+
+  it("adds a consumer grant instead of widening a shared list grant", async () => {
+    const arrayBlock =
+      "publishes:\n  - to: [third]\n    fields: [title]\n    sections: [Endpoints] # existing grant comment\n";
+    const forms = [
+      "publishes:\n  to: [third, consumer]\n  fields: title\n  sections: Endpoints # existing grant comment\n",
+      "publishes:\n  - to: [third, consumer]\n    fields: [title]\n    sections: [Endpoints] # existing grant comment\n",
+    ];
+    for (const form of forms) {
+      const producerDoc = PRODUCER_DOC.replace(arrayBlock, form);
+      expect(producerDoc).not.toBe(PRODUCER_DOC);
+      resetDocuments(CONSUMER_DOC, producerDoc);
+      await reloadDocuments();
+
+      const result = await runLink(["adapter", "owner:sim", "--publish", "Purpose", "--ws", "consumer"]);
+      expect(result.code).toBe(0);
+      const meta = metaOf(readFileSync(producerPath, "utf8"));
+      const grants = (Array.isArray(meta.publishes) ? meta.publishes : [meta.publishes]) as Record<
+        string,
+        unknown
+      >[];
+      expect(grants).toHaveLength(2);
+      expect(grants[0].to).toEqual(["third", "consumer"]);
+      const sharedSections = Array.isArray(grants[0].sections)
+        ? (grants[0].sections as string[])
+        : [grants[0].sections];
+      expect(sharedSections).toEqual(["Endpoints"]);
+      expect(grants[1]).toMatchObject({ to: ["consumer"], sections: ["Purpose"] });
+    }
+  });
+
+  it("adds a consumer grant instead of widening a wildcard grant", async () => {
+    const arrayBlock =
+      "publishes:\n  - to: [third]\n    fields: [title]\n    sections: [Endpoints] # existing grant comment\n";
+    const forms = [
+      "publishes:\n  - to: '*'\n    fields: [title]\n    sections: [Endpoints] # existing grant comment\n",
+      "publishes:\n  - to: ['*', consumer]\n    fields: [title]\n    sections: [Endpoints] # existing grant comment\n",
+    ];
+    for (const form of forms) {
+      const producerDoc = PRODUCER_DOC.replace(arrayBlock, form);
+      expect(producerDoc).not.toBe(PRODUCER_DOC);
+      resetDocuments(CONSUMER_DOC, producerDoc);
+      await reloadDocuments();
+
+      const result = await runLink(["adapter", "owner:sim", "--publish", "Purpose", "--ws", "consumer"]);
+      expect(result.code).toBe(0);
+      const meta = metaOf(readFileSync(producerPath, "utf8"));
+      const grants = meta.publishes as Record<string, unknown>[];
+      expect(grants).toHaveLength(2);
+      expect(grants[0].sections).toEqual(["Endpoints"]);
+      expect(grants[1]).toMatchObject({ to: ["consumer"], sections: ["Purpose"] });
+    }
   });
 
   it("converts a single unrelated publication object into a list without losing it", async () => {
