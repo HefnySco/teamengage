@@ -35,7 +35,13 @@ import type {
   AppDirectoryEntry,
   AppDirectorySource,
 } from "../../daemon/links/app-directory.js";
-import { appLinkOverlays, type SourcedPart } from "../../daemon/links/app-overlay.js";
+import {
+  appLinkOverlays,
+  composeAppLink,
+  type ComposedAppLink,
+  type SourcedPart,
+} from "../../daemon/links/app-overlay.js";
+import { resolveLinkRevisionInput } from "../../daemon/links/app-revisions.js";
 import { appTitle, appValueText, searchApps } from "../../daemon/links/app-read.js";
 import {
   resolveAppName,
@@ -336,13 +342,13 @@ const appValueLine = (name: string, value: unknown, full = false): string => {
  * complete: it records no brief send, so two owners with equal App ids
  * cannot share a repeat-read state.
  */
-export function appBrief(
+export async function appBrief(
   binding: AgentBinding,
   ctx: DaemonCtx,
   name: string,
   more?: string,
   page?: number,
-): ToolResult {
+): Promise<ToolResult> {
   const found = resolveAppForSession(binding, ctx, name);
   if (isToolResult(found)) return found;
   if (found.status === "ambiguous") {
@@ -392,26 +398,83 @@ export function appBrief(
     };
   });
 
-  // the bound workspace itself, never the focused one
+  // the bound workspace itself, never the focused one. TE-0865 / E6-08: the
+  // composition runs here, not through ops.linkedApps — a pinned link needs
+  // its pre-resolved revision input (git object reads are async), and a live
+  // link reports its latest revision identity with the same derivation.
   const wsr = local ? binding.wsr : undefined;
-  const links = wsr
-    ? new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home).linkedApps(p.id, (r) =>
-        access.read(r, request),
-      )
-    : [];
+  const links: ComposedAppLink[] = [];
+  if (wsr) {
+    let node: IndexedItem | undefined;
+    try {
+      node = appNode(wsr.store.idx, p.id);
+    } catch {
+      node = undefined;
+    }
+    if (node) {
+      for (const overlay of appLinkOverlays(`${wsr.ws.name}:${node.meta.id}`, node.meta)) {
+        const revisionInput = await resolveLinkRevisionInput({
+          target: overlay.target,
+          ...(overlay.pin !== undefined ? { pin: overlay.pin } : {}),
+          consumerWorkspace: request.consumerWorkspace,
+          ...(directory !== undefined ? { directory } : {}),
+          sources,
+        });
+        links.push(composeAppLink(overlay, (r) => access.read(r, request), revisionInput));
+      }
+    }
+  }
+  // TE-0865 / E6-08: a pinned link prints the pinned facts — no other read
+  // can show them, because `brief <producer>` always answers the live
+  // revision. The comparison lines show the selected and the latest revision
+  // separately and never merge them: `newer` is the review prompt, and it
+  // says explicitly that nothing moved.
   const linkLines = (full: boolean) =>
     links.flatMap((l) => {
       const part = (x: SourcedPart) => `  [${x.source}] ${appValueLine(x.name, x.value, full)}`;
+      const rev = l.revisions;
+      const pinned = rev.mode === "pinned";
+      const versionText = (v: unknown) => appOneLine(appValueText(v));
+      const firstLine =
+        pinned && rev.pin !== undefined
+          ? `link ${l.name} → ${l.target} — pinned to revision ${versionText(rev.pin.version)}`
+          : pinned
+            ? `link ${l.name} → ${l.target} — pinned, but the pin is malformed`
+            : `link ${l.name} → ${l.target}`;
+      const producerLines: string[] = [];
+      if (l.producer.state === "current") {
+        const versionLine =
+          l.producer.version === undefined
+            ? "revision not published"
+            : `revision ${versionText(l.producer.version)}`;
+        if (!pinned) {
+          producerLines.push(`  [${l.producer.source}] ${versionLine} — brief ${l.producer.source}`);
+        } else {
+          const commit =
+            rev.selected?.commit !== undefined ? `, commit ${rev.selected.commit.slice(0, 8)}` : "";
+          producerLines.push(`  [${l.producer.source}] ${versionLine} — the pinned selection${commit}`);
+          producerLines.push(...l.producer.parts.map(part));
+        }
+      } else {
+        const pinGap = pinned && l.producer.code === "REVISION_UNAVAILABLE";
+        producerLines.push(
+          `  [${l.producer.source}] ${pinGap ? "no pinned producer facts" : "no current producer facts"}: ${l.producer.message}`,
+        );
+      }
+      if (pinned && rev.newer && rev.latest?.version !== undefined) {
+        producerLines.push(
+          `  [${l.producer.source}] latest visible revision ${versionText(rev.latest.version)} — newer than the pinned revision: review the impact; the pin, the local selection and every deployment are unchanged`,
+        );
+        if (rev.coverage === "selected-only") {
+          producerLines.push(
+            `  [${l.producer.source}] proof of the pinned revision does not verify revision ${versionText(rev.latest.version)}`,
+          );
+        }
+      }
       return [
-        `link ${l.name} → ${l.target}`,
+        firstLine,
         ...l.local.map(part),
-        l.producer.state === "current"
-          ? `  [${l.producer.source}] ${
-              l.producer.version === undefined
-                ? "revision not published"
-                : `revision ${appOneLine(appValueText(l.producer.version))}`
-            } — brief ${l.producer.source}`
-          : `  [${l.producer.source}] no current producer facts: ${l.producer.message}`,
+        ...producerLines,
         ...l.claims.map(
           (c) =>
             `  [${c.source}] claims ${appValueLine(c.name, c.claimed, full)} — ` +

@@ -2,9 +2,12 @@ import {
   appLinkEntries,
   appRefKey,
   formatAppRef,
+  parseAppLinkPin,
   tryParseAppRef,
+  type AppRevisionPin,
 } from "../../core/address/app-ref.js";
 import type { AppReadFailureCode, AppReadProjection, AppReadResult } from "./app-access.js";
+import type { AppRevisionIdentity, LinkRevisionInput } from "./app-revisions.js";
 
 /**
  * TE-0861 / E6-04: one linked App, composed at read time from two owners
@@ -31,7 +34,7 @@ export const LOCAL_LINK_FACTS = [
 export type LocalLinkFact = (typeof LOCAL_LINK_FACTS)[number];
 
 /** Members that identify the link itself — neither a local fact nor a claim. */
-const LINK_IDENTITY = new Set(["name", "target"]);
+const LINK_IDENTITY = new Set(["name", "target", "pin"]);
 
 /** One link declaration with everything its consumer wrote on it. */
 export interface AppLinkOverlay {
@@ -44,6 +47,10 @@ export interface AppLinkOverlay {
   facts: Partial<Record<LocalLinkFact, unknown>>;
   /** members outside the local set — statements about facts the producer owns */
   claims: Record<string, unknown>;
+  /** the selected contract revision (TE-0865) — declaration data, never written mid-read */
+  pin?: AppRevisionPin;
+  /** a pin member that failed the shape — validate reports it; a read never falls back to it */
+  pinMalformed?: string;
 }
 
 /** One composed value and the workspace document it came from. */
@@ -70,7 +77,38 @@ export interface LocalClaim {
 export type ProducerState =
   | { state: "current"; source: string; version?: unknown; parts: SourcedPart[] }
   /** no owner fact is known now — the parts list does not exist, so nothing stale can fill it */
-  | { state: "unavailable"; source: string; code: AppReadFailureCode; message: string };
+  | { state: "unavailable"; source: string; code: AppReadFailureCode | "REVISION_UNAVAILABLE"; message: string };
+
+/**
+ * TE-0865 / E6-08: the revision view of one link. `selected` is the revision
+ * the producer parts come from — the pin for a pinned link, the latest for a
+ * live one. `latest` is the newest visible revision of the same document.
+ * The two are shown separately and never merge: a newer publication moves
+ * only `latest`, so `newer` is the review prompt — the selection, the local
+ * facts and every deployment stay exactly as they were. Evidence binds the
+ * selected revision: `coverage` says whether it reaches the latest, and old
+ * proof never verifies a new revision by itself.
+ */
+export interface ComposedLinkRevisions {
+  mode: "live" | "pinned";
+  /** the declared pin, when the link is pinned and the pair is well-formed */
+  pin?: AppRevisionPin;
+  /** a present pin member that is not a usable {version, sha256} pair */
+  pinMalformed?: string;
+  /** the revision the producer parts were composed from */
+  selected?: AppRevisionIdentity;
+  /** the latest visible revision of the producer document, when it is readable */
+  latest?: AppRevisionIdentity;
+  /** a newer revision than the selection exists — review the impact; nothing moved */
+  newer: boolean;
+  /**
+   * What the consumer's selection and integration evidence verify:
+   * `current` — the selection is the latest revision; `selected-only` —
+   * proof binds the selected revision and does not cover the latest;
+   * `unknown` — no revision comparison is possible (unversioned or unreadable).
+   */
+  coverage: "current" | "selected-only" | "unknown";
+}
 
 export interface ComposedAppLink {
   holder: string;
@@ -79,6 +117,7 @@ export interface ComposedAppLink {
   local: SourcedPart[];
   producer: ProducerState;
   claims: LocalClaim[];
+  revisions: ComposedLinkRevisions;
 }
 
 /** The policy-checked producer read (E6-06) — the only thing this module may ask of an owner. */
@@ -117,6 +156,9 @@ export function appLinkOverlays(holder: string, meta: unknown): AppLinkOverlay[]
       facts: {},
       claims: {},
     };
+    const pin = parseAppLinkPin(m.pin);
+    if (pin.state === "ok") overlay.pin = pin.pin;
+    else if (pin.state === "malformed") overlay.pinMalformed = pin.reason;
     for (const [key, value] of Object.entries(m)) {
       if (LINK_IDENTITY.has(key.trim().toLowerCase()) || value === undefined || value === null)
         continue;
@@ -147,8 +189,21 @@ function producerParts(p: AppReadProjection): SourcedPart[] {
   ];
 }
 
-/** Compose one link: the local record always, the owner facts only from this read. */
-export function composeAppLink(overlay: AppLinkOverlay, read: ProducerRead): ComposedAppLink {
+/**
+ * Compose one link: the local record always, the owner facts only from this
+ * read. TE-0865: a pinned link reads the pinned revision instead — the
+ * caller pre-resolves it (`LinkRevisionInput`), because git objects are I/O.
+ * The live read still runs: it is the permission gate, and its failure means
+ * no grant verifies for any revision. When the pin cannot be read, the
+ * producer state is the explicit pin gap — the latest revision is never
+ * substituted — and a caller that resolves no pin gets the same gap rather
+ * than a silent live read.
+ */
+export function composeAppLink(
+  overlay: AppLinkOverlay,
+  read: ProducerRead,
+  revisions?: LinkRevisionInput,
+): ComposedAppLink {
   const local = LOCAL_LINK_FACTS.filter((f) => overlay.facts[f] !== undefined).map((f) => ({
     source: overlay.holder,
     owner: "consumer" as const,
@@ -175,21 +230,75 @@ export function composeAppLink(overlay: AppLinkOverlay, read: ProducerRead): Com
     result = { ok: false, code: "NOT_FOUND", message: "app reference not visible" };
   }
 
-  const producer: ProducerState = result.ok
-    ? {
+  const unavailable = (
+    code: "USAGE" | "NOT_FOUND" | "FORBIDDEN" | "UNAVAILABLE" | "REVISION_UNAVAILABLE",
+    message: string,
+  ): ProducerState => ({ state: "unavailable", source: overlay.target, code, message });
+
+  const pinned = overlay.pin !== undefined || overlay.pinMalformed !== undefined;
+  let producer: ProducerState;
+  let revisionsOut: ComposedLinkRevisions;
+  const latest = revisions?.latest;
+
+  if (!pinned) {
+    // a live link follows the published revision — the selection IS the latest
+    producer = result.ok
+      ? {
+          state: "current",
+          source: result.projection.qualified,
+          ...(result.projection.fields.version !== undefined
+            ? { version: clone(result.projection.fields.version) }
+            : {}),
+          parts: producerParts(result.projection),
+        }
+      : unavailable(result.code, result.message);
+    revisionsOut = {
+      mode: "live",
+      ...(result.ok && latest !== undefined ? { selected: clone(latest), latest: clone(latest) } : {}),
+      newer: false,
+      coverage: "unknown",
+    };
+  } else {
+    const pin = overlay.pin;
+    const pinGap = (message: string): ProducerState =>
+      unavailable("REVISION_UNAVAILABLE", message);
+    if (!result.ok) {
+      // no live grant verifies — the pin cannot even ask its question
+      producer = unavailable(result.code, result.message);
+    } else if (overlay.pinMalformed !== undefined) {
+      producer = pinGap(
+        `the pin is malformed — ${overlay.pinMalformed}; the latest revision is never a substitute`,
+      );
+    } else if (pin === undefined || revisions?.pinned === undefined) {
+      producer = pinGap("the pinned read did not run — the latest revision is never a substitute");
+    } else if (!revisions.pinned.ok) {
+      producer = pinGap(revisions.pinned.message);
+    } else {
+      const pr = revisions.pinned;
+      producer = {
         state: "current",
-        source: result.projection.qualified,
-        ...(result.projection.fields.version !== undefined
-          ? { version: clone(result.projection.fields.version) }
-          : {}),
-        parts: producerParts(result.projection),
-      }
-    : {
-        state: "unavailable",
-        source: overlay.target,
-        code: result.code,
-        message: result.message,
+        source: pr.projection.qualified,
+        ...(pr.revision.version !== undefined ? { version: clone(pr.revision.version) } : {}),
+        parts: producerParts(pr.projection),
       };
+    }
+    const selectedRevision =
+      revisions?.pinned !== undefined && revisions.pinned.ok
+        ? clone(revisions.pinned.revision)
+        : undefined;
+    const comparable =
+      pin !== undefined && latest?.sha256 !== undefined && selectedRevision !== undefined;
+    const newer = comparable && latest!.sha256!.toLowerCase() !== pin!.sha256.toLowerCase();
+    revisionsOut = {
+      mode: "pinned",
+      ...(pin !== undefined ? { pin: { ...pin } } : {}),
+      ...(overlay.pinMalformed !== undefined ? { pinMalformed: overlay.pinMalformed } : {}),
+      ...(selectedRevision !== undefined ? { selected: selectedRevision } : {}),
+      ...(latest !== undefined ? { latest: clone(latest) } : {}),
+      newer,
+      coverage: !comparable ? "unknown" : newer ? "selected-only" : "current",
+    };
+  }
 
   const ownerValue = (name: string): SourcedPart | undefined =>
     producer.state === "current"
@@ -215,5 +324,6 @@ export function composeAppLink(overlay: AppLinkOverlay, read: ProducerRead): Com
         state: !owner ? "unverified" : same(claimed, owner) ? "agrees" : "differs",
       };
     }),
+    revisions: revisionsOut,
   };
 }

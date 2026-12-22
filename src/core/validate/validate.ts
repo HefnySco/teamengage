@@ -2,7 +2,7 @@ import { isStale } from "../model/claim.js";
 import { PACK, TIERS } from "../model/item.js";
 import { relationRefs, shapeAllowed, keyValues } from "../model/refs.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
-import { appLinkEntries, parseAppRef } from "../address/app-ref.js";
+import { appLinkEntries, parseAppLinkPin, parseAppRef } from "../address/app-ref.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
 import { depSatisfied, type Index, type IndexedItem } from "../index/index.js";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
@@ -175,6 +175,7 @@ export type FindingKind =
   // TE-0860: an App link declaration that is not a {name, target} object,
   // misses or blanks a member, names its target with a malformed
   // <workspace>:<app> reference, or repeats a name case-insensitively
+  // TE-0865: or carries a malformed pin — anything but {version, sha256}
   | "app_link"
   // TE-0868: a workspace.yaml `links:` entry whose root does not resolve —
   // the same unavailable-source finding the App-link health pass reports
@@ -821,6 +822,16 @@ export function appLinkFindings(index: Index): Finding[] {
         bad(
           `link '${name}' target '${target}' is not a qualified <workspace>:<app> reference`,
           "write the target as <workspace>:<app>",
+        );
+      }
+      // TE-0865: a pin selects one contract revision by content identity —
+      // anything weaker (a branch name, a bare version, a partial pair) is
+      // reported, and a read never falls back to it
+      const pin = parseAppLinkPin((e as Record<string, unknown>).pin);
+      if (pin.state === "malformed") {
+        bad(
+          `link '${name}' pin is malformed — ${pin.reason}`,
+          "write the pin as {version, sha256} of the selected revision, or drop it for a live link",
         );
       }
     }

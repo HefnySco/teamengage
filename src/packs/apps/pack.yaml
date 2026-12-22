@@ -67,9 +67,13 @@ types:
     claimable: false                     # a document node — never worked
     files: 'apps/*.app.md'               # one document per App (K-e)
     keys: [id, repo, aliases]            # the strings that resolve to this node (K-b)
+    # TE-0865: the index derives the content sha256 from the file bytes —
+    # with the declared `version` it names one contract revision of the
+    # document exactly (docs/FEDERATED-APPS.md §5); derived, never stored
+    document: {sha256: sha256}
     statuses: [active]
     initial: active
-    fields: [id, title, status, kind, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, links, publishes, version, skill]
+    fields: [id, title, status, kind, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, links, publishes, version, skill, sha256]
     required: [id, title, kind]
     # TE-0847: `design_profiles` stores the selected ids; profile_sections
     # unions the `## ` headings the selection requires — common headings
@@ -178,12 +182,22 @@ fields:
   # compatibility. They stay in this document and are never published
   # back. Any other member is only a claim about a producer-owned fact:
   # a read reports it beside the owner value and never applies it.
+  # TE-0865: an entry may carry `pin: {version, sha256}` — the consumer's
+  # selected contract revision of the target document (version + content
+  # sha256, docs/FEDERATED-APPS.md §5). A pinned read resolves the pinned
+  # bytes from the producer's own history and never substitutes a newer
+  # revision; no pin means the link is live. The pin is declaration data —
+  # written when the human declares or re-selects the link, never by an
+  # agent mid-read. A branch name or a bare version string is not a pin.
   links:           {kind: array, items: object, optional: true}
   # TE-0862: the producer's publication — {to, fields, sections} entries.
   # `to` names the consumer workspaces (`*` is every one); no entry means
   # no foreign read of this document beyond its discovery name.
   publishes:       {kind: array, items: object, optional: true}
   version:         {kind: int, optional: true}
+  # TE-0865: the derived content hash of the document file — never stored
+  # in frontmatter; with `version` it is the revision identity a pin names
+  sha256:          {kind: string, optional: true}
   # TE-0785: the name of a workspace skill (a skills/<name>/SKILL.md
   # node, TE-0753) — the persona an agent loads before it works the App.
   # Matched case-insensitively; te validate flags a name no skill answers

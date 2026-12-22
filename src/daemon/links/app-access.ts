@@ -75,7 +75,7 @@ const cloneEntry = (entry: AppDirectoryEntry): AppDirectoryEntry => ({
   aliases: [...entry.aliases],
 });
 
-const nameList = (value: unknown): string[] => {
+export const nameList = (value: unknown): string[] => {
   const one = typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
   return one
     .filter((x): x is string => typeof x === "string")
@@ -84,14 +84,14 @@ const nameList = (value: unknown): string[] => {
 };
 
 /** Parse the open `publishes` metadata. Anything malformed fails closed. */
-function publicationGrants(meta: Record<string, unknown>): AppPublicationGrant[] {
+export function publicationGrants(meta: Record<string, unknown>): AppPublicationGrant[] {
   if (meta.publishes === undefined) return [];
   const parsed = AppPublication.safeParse(meta.publishes);
   if (!parsed.success) return [];
   return Array.isArray(parsed.data) ? parsed.data : [parsed.data];
 }
 
-function grantMatches(grant: AppPublicationGrant, consumerWorkspace: string): boolean {
+export function grantMatches(grant: AppPublicationGrant, consumerWorkspace: string): boolean {
   return nameList(grant.to).some((to) => to === "*" || sameWorkspaceName(to, consumerWorkspace));
 }
 
@@ -106,7 +106,7 @@ function indexedValues(item: IndexedItem): Record<string, unknown> {
 }
 
 /** Select granted frontmatter fields by exact name first, then case-insensitively. */
-function selectedFields(
+export function selectedFields(
   meta: Record<string, unknown>,
   wanted: readonly string[],
 ): Record<string, unknown> {
@@ -130,7 +130,7 @@ function selectedFields(
  * the heading and before the next heading are dropped. Inner blank lines and
  * the final newline stay, so a contract quote keeps its markdown shape.
  */
-function projectionBody(body: string): string {
+export function projectionBody(body: string): string {
   const lines = body.split("\n");
   while (lines.length && !lines[0].trim()) lines.shift();
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
@@ -143,7 +143,7 @@ function projectionBody(body: string): string {
  * spelling. When the fallback has to choose between different spellings, it
  * takes the first spelling in document order; it never merges the spellings.
  */
-function selectedSections(item: IndexedItem, wanted: readonly string[]): Section[] {
+export function selectedSections(item: Pick<IndexedItem, "sections">, wanted: readonly string[]): Section[] {
   const selected = new Set<number>();
   for (const raw of wanted) {
     const name = raw.trim();
@@ -165,7 +165,7 @@ function selectedSections(item: IndexedItem, wanted: readonly string[]): Section
     .map((s) => ({ heading: s.heading, body: projectionBody(s.body) }));
 }
 
-function projection(
+export function projection(
   entry: AppDirectoryEntry,
   fields: Record<string, unknown>,
   sections: Section[],

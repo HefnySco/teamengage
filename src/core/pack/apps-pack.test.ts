@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -107,6 +108,23 @@ describe("the apps pack (TE-0329)", () => {
     });
     const app = pack.types.find((t) => t.id === "app")!;
     expect(app.fields).toContain("links");
+  });
+
+  it("derives the content sha256 — with version it names one contract revision exactly (TE-0865)", () => {
+    const raw = YAML.parse(packText);
+    const appRaw = (raw.types as { id: string }[]).find((t) => t.id === "app")!;
+    expect((appRaw as { document?: unknown }).document).toEqual({ sha256: "sha256" });
+    expect(raw.fields.sha256).toMatchObject({ kind: "string", optional: true });
+    const app = pack.types.find((t) => t.id === "app")!;
+    expect(app.fields).toContain("sha256");
+    // the derivation fills meta.sha256 from the file bytes — never a stored field
+    const text = `---\nid: sim\ntitle: Simulator\nkind: module\nversion: 2\n---\n\n## Endpoints\nx\n`;
+    const doc = documentNodeFromText(text, "apps/sim.app.md", pack, app);
+    expect(doc.meta.sha256).toBe(createHash("sha256").update(text).digest("hex"));
+    expect(doc.storedFields.has("sha256")).toBe(false);
+    // one byte difference is another revision — the identity is content-exact
+    const other = documentNodeFromText(text.replace("x\n", "y\n"), "apps/sim.app.md", pack, app);
+    expect(other.meta.sha256).not.toBe(doc.meta.sha256);
   });
 });
 
