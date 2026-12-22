@@ -52,6 +52,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
   private down: boolean;
   private fallback = false;
   private sharedAtDown?: { index?: Index; revision: number };
+  private syncing?: Promise<boolean>;
 
   constructor(
     readonly workspace: string,
@@ -65,8 +66,17 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     this.down = !available;
   }
 
-  /** Re-check the source root and reload a returned or changed standalone index. */
+  /** Re-check the source root and reload a returned or changed index. */
   async sync(): Promise<boolean> {
+    if (!this.syncing) {
+      this.syncing = this.syncOnce().finally(() => {
+        this.syncing = undefined;
+      });
+    }
+    return this.syncing;
+  }
+
+  private async syncOnce(): Promise<boolean> {
     let plansDir = this.plansDir;
     try {
       if (this.root !== undefined) {
@@ -99,7 +109,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
         const live = this.shared?.();
         if (live !== undefined) this.captureDocumentGlobs(live);
         this.standalone = undefined;
-        this.inputSignature = this.documentSignature(plansDir);
+        this.inputSignature = signature;
         this.fallback = false;
         this.down = false;
         this.monitorSharedDocuments = true;
@@ -135,6 +145,15 @@ class TrackedWorkspaceSource implements AppDirectorySource {
       this.markDown();
     }
     if (this.down) throw new Error("workspace source unavailable");
+    if (
+      this.shared !== undefined &&
+      this.monitorSharedDocuments &&
+      this.plansDir !== undefined &&
+      this.documentSignature(this.plansDir) !== this.inputSignature
+    ) {
+      void this.sync().catch(() => {});
+      throw new Error("workspace source unavailable");
+    }
     if (this.fallback && this.standalone !== undefined) {
       const standalone = this.standalone;
       if (this.shared !== undefined) {

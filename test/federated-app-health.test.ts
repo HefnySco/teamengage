@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, realpathSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -451,6 +451,20 @@ describe("real source outage and late recovery (TE-0868)", () => {
         appDoc("sim", `version: 8\n${publishesTo("consumer")}`),
       );
       await new Promise((resolve) => setTimeout(resolve, 2_000));
+      const directEditedRead = read("owner:sim");
+      if (directEditedRead.ok) {
+        expect(directEditedRead.projection.fields.version).toBe(8);
+      } else {
+        expect(directEditedRead.code).toBe("UNAVAILABLE");
+      }
+      await vi.waitFor(
+        () => {
+          const healedRead = read("owner:sim");
+          expect(healedRead.ok).toBe(true);
+          if (healedRead.ok) expect(healedRead.projection.fields.version).toBe(8);
+        },
+        { timeout: 2_000, interval: 50 },
+      );
       await realOps.findings();
       const editedRead = read("owner:sim");
       expect(editedRead.ok).toBe(true);
