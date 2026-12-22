@@ -4522,6 +4522,104 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     expect(dispatchStarts().length).toBe(startsBefore);
   });
 
+  it("a replacement reviewer clears the role marker before any clean run", async () => {
+    writeMachineReviewers(["false --model claude-sonnet-5-6"]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "in_review", submittedModel: "gemini-3-pro" })),
+    );
+    await claimReviews(wsr, ids);
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeTruthy();
+
+    writeMachineReviewers(["sleep 30 --model swe-2-1-high"]);
+    const roleUpsBefore = events.filter((entry) => entry.kind === "dispatch_role_up").length;
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+    expect(events.filter((entry) => entry.kind === "dispatch_role_up").length).toBe(roleUpsBefore + 1);
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe("sleep 30 --model swe-2-1-high");
+  });
+
+  it("an added backup reviewer clears the role marker even when no item may use it", async () => {
+    writeMachineReviewers(["false --model claude-sonnet-5-6"]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "in_review", submittedModel: "swe-2-flash-medium" })),
+    );
+    await claimReviews(wsr, ids);
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeTruthy();
+
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      "sleep 30 --model swe-2-1-high",
+    ]);
+    const roleUpsBefore = events.filter((entry) => entry.kind === "dispatch_role_up").length;
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+    expect(events.filter((entry) => entry.kind === "dispatch_role_up").length).toBe(roleUpsBefore + 1);
+    expect(dispatchStarts().length).toBe(startsBefore);
+  });
+
+  it("a reviewer edit that leaves only down commands sets the role marker before any run", async () => {
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      "sleep 30 --model swe-2-1-high",
+    ]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "in_review", submittedModel: "gemini-3-pro" })),
+    );
+    await claimReviews(wsr, ids);
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+
+    writeMachineReviewers(["false --model claude-sonnet-5-6"]);
+    const roleDownsBefore = events.filter((entry) => entry.kind === "dispatch_role_down").length;
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    await sleep(200);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")?.cause).toBe("exit 1");
+    expect(events.filter((entry) => entry.kind === "dispatch_role_down").length).toBe(roleDownsBefore + 1);
+    expect(dispatchStarts().length).toBe(startsBefore);
+  });
+
+  it("startup clears a stale reviewer role marker before any run", async () => {
+    writeMachineReviewers(["sleep 30 --model swe-2-1-high"]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "gemini-3-pro" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      join(home, "dispatch", "ws.json"),
+      JSON.stringify({
+        enabled: true,
+        command_downs: {},
+        role_downs: {
+          reviewer: {
+            cause: "every reviewer command is down",
+            since: "2026-12-10T00:00:00.000Z",
+            retries: 0,
+            next_retry_at: "2099-01-01T00:00:00.000Z",
+          },
+        },
+      }),
+    );
+    const d = dispatcher(wsr);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+  });
+
   it("a legacy reviewer role down still becomes command downs after restart", async () => {
     writeMachineReviewers(["true --model claude-sonnet-5-6"]);
     const wsr = await makeWs(
@@ -4579,7 +4677,7 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     expect(dispatchStarts()[0]?.data.command).toBe("true --model claude-sonnet-5-6");
   });
 
-  it("a clean replacement reviewer clears the role marker and stale command downs", async () => {
+  it("a replacement reviewer clears the role marker at startup and drops stale command downs", async () => {
     writeMachineReviewers([
       "false --model claude-sonnet-5-6",
       "false --model swe-2-1-high",
@@ -4605,16 +4703,13 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
 
     writeMachineReviewers(["true --model claude-sonnet-5-6"]);
     beforeEdit.stopAll();
-    const d = dispatcher(wsr);
     const roleUpsBefore = events.filter((entry) => entry.kind === "dispatch_role_up").length;
+    const d = dispatcher(wsr);
+    expect(events.filter((entry) => entry.kind === "dispatch_role_up").length).toBe(roleUpsBefore + 1);
     const startsBefore = dispatchStarts().length;
     d.tick();
     expect(dispatchStarts().length).toBe(startsBefore + 1);
     expect(dispatchStarts().at(-1)?.data.command).toBe("true --model claude-sonnet-5-6");
-    await untilEvent("dispatch_role_up", roleUpsBefore + 1);
-    expect(events.filter((entry) => entry.kind === "dispatch_role_up").length).toBeGreaterThanOrEqual(
-      roleUpsBefore + 1,
-    );
     expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
     const saved = JSON.parse(readFileSync(join(home, "dispatch", "ws.json"), "utf8")) as {
       command_downs?: Record<string, unknown>;

@@ -4375,6 +4375,61 @@ export class Dispatcher {
     this.failures.set("reviewer", Math.max(0, ...this.commandFailures.values()));
   }
 
+  private setReviewerRoleDown(reviewers: ResolvedCommand[]): void {
+    const downs = reviewers
+      .map((entry) => this.commandDowns.get(entry.command))
+      .filter((down): down is CommandDown => !!down);
+    const latest = downs.reduce<CommandDown | undefined>(
+      (newest, down) =>
+        newest === undefined || Date.parse(down.since) > Date.parse(newest.since) ? down : newest,
+      undefined,
+    );
+    const cause = latest?.cause ?? "every reviewer command is down";
+    const retryTimes = downs
+      .map((down) => Date.parse(down.next_retry_at))
+      .filter(Number.isFinite);
+    const nextRetryAt = retryTimes.length
+      ? new Date(Math.min(...retryTimes)).toISOString()
+      : new Date(this.clock.now() + this.roleDownBackoffMs[0]).toISOString();
+    const since = latest?.since ?? this.clock.iso();
+    this.roleDowns.set("reviewer", {
+      role: "reviewer",
+      cause,
+      since,
+      retries: 0,
+      next_retry_at: nextRetryAt,
+    });
+    this.emit("dispatch_role_down", {
+      role: "reviewer",
+      cause,
+      retries: 0,
+      next_retry_at: nextRetryAt,
+    });
+    this.emit("dispatch_off", {
+      role: "reviewer",
+      reason:
+        reviewers.length === 1
+          ? `reviewer command failed — ${cause}`
+          : `every reviewer command is down — ${cause}`,
+      cause,
+    });
+  }
+
+  private clearReviewerRoleDown(): boolean {
+    if (!this.roleDowns.delete("reviewer")) return false;
+    this.emit("dispatch_role_up", { role: "reviewer" });
+    return true;
+  }
+
+  private reconcileReviewerRoleDown(reviewers: ResolvedCommand[]): boolean {
+    const allDown =
+      reviewers.length > 0 && reviewers.every((entry) => this.commandDowns.has(entry.command));
+    if (!allDown) return this.clearReviewerRoleDown();
+    if (this.roleDowns.has("reviewer")) return false;
+    this.setReviewerRoleDown(reviewers);
+    return true;
+  }
+
   private pruneReviewerCommandState(reviewers: ResolvedCommand[]): void {
     const configured = new Set(reviewers.map((entry) => entry.command));
     let changed = false;
@@ -4391,6 +4446,7 @@ export class Dispatcher {
       this.commandFailures.delete(command);
       changed = true;
     }
+    if (this.reconcileReviewerRoleDown(reviewers)) changed = true;
     if (!changed) return;
     this.syncReviewerFailureCount();
     this.persist();
