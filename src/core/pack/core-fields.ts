@@ -72,6 +72,7 @@ export const NON_EDITABLE_FIELDS: ReadonlySet<string> = new Set([
   "ai_review",
   "question",
   "submitted_model",
+  "reviewer_selection",
   "attempts",
 ]);
 

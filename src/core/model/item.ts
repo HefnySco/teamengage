@@ -99,6 +99,26 @@ export const AskHuman = z.object({
 });
 export type AskHuman = z.infer<typeof AskHuman>;
 
+/**
+ * TE-0873: the human's answer to a reviewer conflict. `kind: "human"`
+ * keeps the item for the human's own review. `kind: "agent"` names one
+ * configured reviewer command by the actor it mints: `agent` is the
+ * command's base agent name, `session_agent` the reviewer session name
+ * the dispatcher opens for it (`<agent>-<review action>`), and `model`
+ * the command's declared model. The tuple — not the command text — is
+ * the permission, so the selection never copies machine-local command
+ * lines into the synced plans repo.
+ */
+export const ReviewerSelection = z.object({
+  kind: z.enum(["agent", "human"]),
+  agent: z.string().optional(),
+  session_agent: z.string().optional(),
+  model: z.string().optional(),
+  by: z.string(),
+  at: DateStr,
+});
+export type ReviewerSelection = z.infer<typeof ReviewerSelection>;
+
 export const AiReview = z.object({
   verdict: z.enum(["ok", "issues"]),
   /** reviewing session id (`agent@machine#hex`) */
@@ -108,6 +128,9 @@ export const AiReview = z.object({
   reviewer_tier: Tier.optional(),
   /** reviewer session's declared model id (GL-0360) */
   reviewer_model: z.string().optional(),
+  /** TE-0873: the human selected this reviewer for the item — the review
+   *  record carries the permission that let a model rule stand aside */
+  human_permission: z.object({ by: z.string(), at: DateStr }).optional(),
   /** technical detail for whoever fixes it (file:line, what broke) */
   note: z.string().optional(),
   /** one plain-English sentence for the human — what the verdict means */
@@ -356,6 +379,9 @@ const ITEM_META_OBJECT = z
     dispatch_push: z.object({ at: DateStr, by: z.string().optional() }).optional(),
     /** model id of the session that submitted the current submission (GL-0360) */
     submitted_model: z.string().optional(),
+    /** TE-0873: the human's reviewer choice when no configured reviewer
+     *  was permitted or available — item-scoped, never a workspace rule */
+    reviewer_selection: ReviewerSelection.optional(),
     /** tier of the agent session that proposed it (light-authored drafts need vetting) */
     authored_tier: Tier.optional(),
     /** a stronger session checked a light-authored draft (`vet ok`) */

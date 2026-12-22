@@ -111,6 +111,38 @@ describe("UI serving (UI-0001)", () => {
     }
   });
 
+  it("the inbox carries the grouped reviewer-selection rows (TE-0873)", async () => {
+    const res = await fetch(`${daemon.url}/assets/app.js`, {
+      headers: { cookie: `te_token=${daemon.token}` },
+    });
+    expect(res.status).toBe(200);
+    const js = await res.text();
+    for (const marker of [
+      "reviewer-conflict-",
+      "reviewer_conflicts",
+      "/api/dispatch/reviewer-selection",
+      "reviewerSelectionSaved",
+      "humanPermittedReview",
+    ]) {
+      expect(js).toContain(marker);
+    }
+    for (const key of [
+      "reviewerSelection",
+      "reviewerConflict",
+      "reviewerConflictTitle",
+      "reviewerCoderModel",
+      "undeclaredModel",
+      "reviewerSelect",
+      "reviewPersonally",
+      "reviewerSelectionSaved",
+      "humanPermittedReview",
+      "humanPermittedReviewTitle",
+    ]) {
+      expect(webI18n.UI_STRINGS[key]?.en, key).toBeTruthy();
+      expect(webI18n.UI_STRINGS[key]?.ar, key).toBeTruthy();
+    }
+  });
+
   it("folder labels have English and Arabic strings (TE-0529)", () => {
     for (const key of [
       "folders",

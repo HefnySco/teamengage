@@ -1454,6 +1454,86 @@ describe("review must come from a different model (DE-0161)", () => {
   });
 });
 
+describe("human-selected reviewer permission (TE-0873)", () => {
+  const submittedBy = (a: Actor) =>
+    transition(item("in_progress"), { type: "submit" }, a, ctx({ claim: claimOf(a.session) }));
+  const selection = {
+    kind: "agent" as const,
+    agent: "gemini-cli",
+    session_agent: "gemini-cli-review",
+    model: "swe-2-high",
+    by: "human",
+    at: NOW,
+  };
+  const selectedReviewer: Actor = {
+    kind: "agent",
+    session: "gemini-cli-review@desktop#77b0",
+    machine: "desktop",
+    model: "swe-2-high",
+  };
+
+  it("permits a same-family review on that item only and records the human permission", () => {
+    const sub = submittedBy({ ...agent, model: "swe-2-flash-medium" });
+    const selectedMeta = ItemMeta.parse({ ...sub.meta, reviewer_selection: selection });
+    const r = transition(
+      selectedMeta,
+      { type: "review", verdict: "ok" },
+      selectedReviewer,
+      ctx({ claim: claimOf() }),
+    );
+    expect(r.meta.ai_review?.verdict).toBe("ok");
+    expect(r.meta.ai_review?.reviewer_model).toBe("swe-2-high");
+    expect(r.meta.ai_review?.human_permission).toEqual({ by: "human", at: NOW });
+
+    const unselected = submittedBy({ ...agent, model: "swe-2-flash-medium" });
+    expect(() =>
+      transition(unselected.meta, { type: "review", verdict: "ok" }, selectedReviewer, ctx({ claim: claimOf() })),
+    ).toThrow(/different model family/);
+    expect(() =>
+      transition(
+        selectedMeta,
+        { type: "review", verdict: "ok" },
+        { ...selectedReviewer, model: "swe-2-max" },
+        ctx({ claim: claimOf() }),
+      ),
+    ).toThrow(/different model family/);
+  });
+
+  it("permits the selected model past review_models for that item", () => {
+    const sub = submittedBy({ ...agent, model: "gemini-3-pro" });
+    const heavy = ItemMeta.parse({ ...sub.meta, tier: "heavy", reviewer_selection: selection });
+    const reviewModels = { deep: "claude-deep", quick: "claude-quick", deep_from_tier: "heavy" };
+    expect(() =>
+      transition(
+        ItemMeta.parse({ ...sub.meta, tier: "heavy" }),
+        { type: "review", verdict: "ok" },
+        selectedReviewer,
+        ctx({ claim: claimOf(), reviewModels }),
+      ),
+    ).toThrow(/needs the deep model/);
+    const r = transition(
+      heavy,
+      { type: "review", verdict: "ok" },
+      selectedReviewer,
+      ctx({ claim: claimOf(), reviewModels }),
+    );
+    expect(r.meta.ai_review?.human_permission).toEqual({ by: "human", at: NOW });
+  });
+
+  it("still refuses the submitter session even when a selection is stored", () => {
+    const sub = submittedBy({ ...agent, model: "swe-2-high" });
+    const selectedMeta = ItemMeta.parse({ ...sub.meta, reviewer_selection: selection });
+    expect(() =>
+      transition(
+        selectedMeta,
+        { type: "review", verdict: "ok" },
+        { ...agent, model: "swe-2-high" },
+        ctx({ claim: claimOf() }),
+      ),
+    ).toThrow(/own submission/);
+  });
+});
+
 describe("dispatch_push on an item in review (TE-0277)", () => {
   const reviewed = (): ItemMeta => ({
     ...item("in_review"),

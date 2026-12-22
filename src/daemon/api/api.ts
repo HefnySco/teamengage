@@ -2407,6 +2407,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       // workspaces — the inbox carries counts by kind and severity, the
       // full list stays on /api/findings behind paging
       const findingList = await inboxFindingList(ctx, ops);
+      const reviewerConflicts =
+        ctx.dispatchers?.get(ops.wsr.ws.name)?.reviewerConflicts(ops) ?? [];
       const findingsByKind: Record<string, number> = {};
       const findingsBySeverity: Record<string, number> = {};
       for (const f of findingList) {
@@ -2496,6 +2498,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         // TE-0707: one entry per down role — the human sees why its agents
         // cannot start; the entry clears when the role recovers or resets
         dispatch_downs: ctx.dispatchers?.get(ops.wsr.ws.name)?.roleDownsList() ?? [],
+        // TE-0873: grouped reviewer conflicts — one human selection applies
+        // to every item in the entry, and the derived set clears when a
+        // permitted reviewer becomes available again
+        reviewer_conflicts: reviewerConflicts,
       };
     } catch (e) {
       return sendErr(reply, e);
@@ -2512,6 +2518,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const s = inboxSections(ops);
       const findings = await inboxFindingList(ctx, ops);
+      const reviewerConflictCount =
+        ctx.dispatchers?.get(ops.wsr.ws.name)?.reviewerConflicts(ops).length ?? 0;
       return {
         drafts: s.drafts.length,
         questions: s.questions.length,
@@ -2536,6 +2544,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           s.drafts.length + s.questions.length + s.reviews.length + s.dropFlags.length,
         // TE-0707: down roles count in the badge like every other inbox entry
         dispatch_downs: ctx.dispatchers?.get(ops.wsr.ws.name)?.roleDownsList().length ?? 0,
+        // TE-0873: reviewer conflicts are human decisions too
+        reviewer_conflicts: reviewerConflictCount,
       };
     } catch (e) {
       return sendErr(reply, e);
@@ -2905,6 +2915,48 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.get("/api/dispatch/report", async (req, reply) => {
     try {
       return dispatcherFor(wsOf(req.query)).report();
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  // TE-0873: the derived reviewer-conflict entries — the CLI lists them
+  // here, the web board reads the same set through /api/inbox
+  app.get("/api/dispatch/reviewer-conflicts", async (req, reply) => {
+    try {
+      const ws = wsOf(req.query);
+      const d = dispatcherFor(ws);
+      return { reviewer_conflicts: d.reviewerConflicts(opsFor(ctx, ws)) };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  // TE-0873: the human's answer to one grouped reviewer conflict. Any
+  // session header means an agent — coder or steward — and is refused.
+  app.post("/api/dispatch/reviewer-selection", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("reviewer selection is human-only");
+      }
+      const body = (req.body ?? {}) as { entry?: unknown; choice?: unknown };
+      if (typeof body.entry !== "string" || !body.entry.trim()) {
+        throw new ValidationError("entry must be a non-empty reviewer conflict id");
+      }
+      if (typeof body.choice !== "string" || !body.choice.trim()) {
+        throw new ValidationError("choice must be a non-empty option id");
+      }
+      const ws = wsOf(req.query);
+      const d = dispatcherFor(ws);
+      const ops = opsFor(ctx, ws);
+      const wanted = body.entry.trim().toLowerCase();
+      const conflict = d
+        .reviewerConflicts(ops)
+        .find((entry) => entry.id.toLowerCase() === wanted);
+      if (!conflict) throw new NotFoundError(`no reviewer conflict '${body.entry.trim()}'`);
+      return await deltaReply(ops, async () => {
+        const result = await ops.applyReviewerSelection(conflict, body.choice as string);
+        if (d.isEnabled()) d.tick();
+        return result;
+      });
     } catch (e) {
       return sendErr(reply, e);
     }

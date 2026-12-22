@@ -1,6 +1,7 @@
 import { normalizeDomain } from "../domains/domains.js";
 import { ValidationError } from "../model/errors.js";
-import { PACK, tierRank, type Tier } from "../model/item.js";
+import { PACK, tierRank, type ReviewerSelection, type Tier } from "../model/item.js";
+import { selectionMatchesCommandActor } from "../model/reviewer-selection.js";
 import { KERNEL_PHASES } from "../pack/schema.js";
 import { phaseStatus, deliveryType } from "../pack/load.js";
 import { planPauseReason } from "../index/pause.js";
@@ -23,7 +24,7 @@ export type Mode = "work" | "fix" | "resume" | "takeover" | "mail" | typeof REVI
 /** The stored status on each dispatch-relevant phase — the pack's own ids. */
 const READY_STATUS = phaseStatus(PACK, KERNEL_PHASES[1]);
 const PROGRESS_STATUS = phaseStatus(PACK, KERNEL_PHASES[2]);
-const REVIEW_STATUS = phaseStatus(PACK, KERNEL_PHASES[3]);
+export const REVIEW_STATUS = phaseStatus(PACK, KERNEL_PHASES[3]);
 
 /** The done/merged state of one item a waits_on entry names (TE-0483). */
 export interface WaitState {
@@ -91,6 +92,8 @@ export interface RunItem {
   ai_review?: { verdict: "ok" | "issues"; summary?: string; note?: string; needs_human?: boolean };
   /** model id of the session that submitted the current submission (GL-0360) */
   submitted_model?: string;
+  /** TE-0873: the human's item-scoped reviewer choice after a conflict */
+  reviewer_selection?: ReviewerSelection;
   question?: { text: string };
 }
 
@@ -232,33 +235,50 @@ export function actorOfCommand(
 }
 
 /**
- * TE-0225: may a reviewer actor with this model review the item?
- * Two gates, same order as the state machine: the DE-0161 different-family
+ * TE-0225/TE-0873: why a reviewer actor with this model may not review the
+ * item, in the same order as the state machine: the DE-0161 different-family
  * rule refuses only a proven same-family clash (either side unknown → the
  * review stands), then GL-0361 review_models — a declared model, deep at or
- * above deep_from_tier, quick or deep below.
+ * above deep_from_tier, quick or deep below. The dispatcher's conflict
+ * entries need the reason, not only the boolean.
+ */
+export function reviewerModelRefusal(
+  model: string | undefined,
+  item: RunItem,
+  reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier },
+): string | undefined {
+  if (
+    item.submitted_model !== undefined &&
+    model !== undefined &&
+    modelFamily(model) === modelFamily(item.submitted_model)
+  ) {
+    return `same model family as the coder model ${item.submitted_model}`;
+  }
+  if (!reviewModels) return undefined;
+  if (!model) return "review_models is set — the reviewer declares no model";
+  // TE-0799: an effective review:deep policy forces the deep model at any
+  // tier; otherwise the item's (effective) tier keeps the deep_from_tier rule
+  if (item.review_depth === "deep" || tierRank(item.tier) >= tierRank(reviewModels.deep_from_tier)) {
+    return model === reviewModels.deep
+      ? undefined
+      : `needs the deep model${reviewModels.deep ? ` (${reviewModels.deep})` : " — review_models.deep is not set"}`;
+  }
+  const pool = [reviewModels.quick, reviewModels.deep].filter(Boolean);
+  return pool.length === 0 || pool.includes(model)
+    ? undefined
+    : `needs the quick or deep model (${pool.join(" or ")})`;
+}
+
+/**
+ * TE-0225: may a reviewer actor with this model review the item?
+ * The boolean form of reviewerModelRefusal.
  */
 export function reviewerModelAllowed(
   model: string | undefined,
   item: RunItem,
   reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier },
 ): boolean {
-  if (
-    item.submitted_model !== undefined &&
-    model !== undefined &&
-    modelFamily(model) === modelFamily(item.submitted_model)
-  ) {
-    return false;
-  }
-  if (!reviewModels) return true;
-  if (!model) return false;
-  // TE-0799: an effective review:deep policy forces the deep model at any
-  // tier; otherwise the item's (effective) tier keeps the deep_from_tier rule
-  if (item.review_depth === "deep" || tierRank(item.tier) >= tierRank(reviewModels.deep_from_tier)) {
-    return model === reviewModels.deep;
-  }
-  const pool = [reviewModels.quick, reviewModels.deep].filter(Boolean);
-  return pool.length === 0 || pool.includes(model);
+  return reviewerModelRefusal(model, item, reviewModels) === undefined;
 }
 
 /**
@@ -416,9 +436,18 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
       break;
     }
     case REVIEW_MODE: {
-      // TE-0225 → TE-0386: the reviewer actor's own model answers — a
-      // proven same-family clash or a review_models miss refuses
-      if (reviewerModelAllowed(actor.model, item, ctx.reviewModels)) {
+      // TE-0873: a human selection is the item-scoped permission. A
+      // personal selection means no reviewer command may start; a selected
+      // command actor passes the model rules for this item only.
+      if (item.reviewer_selection?.kind === "human") {
+        failed.push("the human selected to review this item personally");
+      } else if (item.reviewer_selection && !selectionMatchesCommandActor(item.reviewer_selection, actor)) {
+        failed.push(`the human selected reviewer ${item.reviewer_selection.agent ?? "another command"} for this item`);
+      } else if (item.reviewer_selection) {
+        passed.push(`reviewer ${actor.model ?? "undeclared"} selected by the human`);
+      } else if (reviewerModelAllowed(actor.model, item, ctx.reviewModels)) {
+        // TE-0225 → TE-0386: the reviewer actor's own model answers — a
+        // proven same-family clash or a review_models miss refuses
         passed.push(`reviewer model ${actor.model ?? "undeclared"} allowed`);
       } else {
         failed.push(`reviewer model ${actor.model ?? "undeclared"} not allowed`);
@@ -478,8 +507,13 @@ export function admitAny(item: RunItem, mode: Mode, ctx: AdmissionContext): Admi
   if (mode === REVIEW_MODE) {
     const reviewers = ctx.actors.filter((a) => a.role === "reviewer");
     if (!reviewers.length) return { ok: false, reasons: ["no reviewer command is configured"] };
+    if (item.reviewer_selection?.kind === "human") {
+      return { ok: false, reasons: ["the human selected to review this item personally"] };
+    }
     const evals = reviewers.map((actor) => ({
-      modelOk: reviewerModelAllowed(actor.model, item, ctx.reviewModels),
+      modelOk:
+        (item.reviewer_selection && selectionMatchesCommandActor(item.reviewer_selection, actor)) ||
+        reviewerModelAllowed(actor.model, item, ctx.reviewModels),
       admission: admit(item, actor, mode, ctx),
       actor,
     }));
@@ -761,6 +795,11 @@ function clauseMatchesTarget(
   if (item.type && NON_TASK_TYPES.has(item.type)) return false;
   const itemDomains = (item.domains ?? []).map((domain) => normalizeDomain(domain));
   return itemDomains.includes(target.domain);
+}
+
+/** Does this filter's target syntax need the item's resolved-App scope? */
+export function dispatchFilterNeedsAppScope(filter: DispatchFilter): boolean {
+  return filter.clauses.some((clause) => clause.target.kind === "app" || clause.target.kind === "group");
 }
 
 export function matchesDispatchFilter(

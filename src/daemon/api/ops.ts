@@ -195,6 +195,8 @@ import {
   type RunItem,
   type WaitState,
 } from "../../core/dispatch/selector.js";
+import type { ReviewerConflict } from "../../core/dispatch/reviewer-conflicts.js";
+import { selectionMatchesReviewerSession } from "../../core/model/reviewer-selection.js";
 import { MandateBook } from "../mandate/mandates.js";
 import {
   mandateBudgetBreach,
@@ -227,6 +229,7 @@ import {
   type Section,
   type Tier,
   type ReviewFinding,
+  type ReviewerSelection,
   VerifyFile,
   type VerifyResult,
   type Status,
@@ -1877,15 +1880,30 @@ export class WorkspaceOps {
       // submissions the same family produced (model id, or agent name as
       // the fallback)
       const mine = session.model ?? session.agent;
+      const reviewerActor = {
+        kind: "agent" as const,
+        session: session.id,
+        machine: session.machine,
+        ...(session.model ? { model: session.model } : {}),
+      };
+      const selectedFor = (i: IndexedItem) =>
+        selectionMatchesReviewerSession(i.meta.reviewer_selection, reviewerActor);
       return [...this.index.items.values()]
         .filter((i) => i.meta.status === REVIEW_STATUS && !i.meta.archived)
         .filter((i) => i.claim?.holder !== session.id) // never your own submission
+        // TE-0873: a personal selection takes the item out of every reviewer queue;
+        // an agent selection names the one reviewer session that may see it
+        .filter((i) => i.meta.reviewer_selection?.kind !== "human")
+        .filter((i) => !i.meta.reviewer_selection || selectedFor(i))
         .filter((i) => {
+          if (selectedFor(i)) return true;
           const submitter = i.meta.submitted_model ?? i.claim?.holder.split("@")[0];
           return !submitter || modelFamily(submitter) !== modelFamily(mine);
         })
-        // GL-0361: review_models — only items this model may review
+        // GL-0361: review_models — only items this model may review; the
+        // human's exact selection is the item-scoped exception (TE-0873)
         .filter((i) => {
+          if (selectedFor(i)) return true;
           const rm = this.wsr.ws.config.review_models;
           if (!rm) return true;
           if (!session.model) return false;
@@ -7981,6 +7999,7 @@ export class WorkspaceOps {
       claim: it.claim ? { ...it.claim, dead: this.claimDead(it.claim) } : null,
       ai_review: meta.ai_review,
       submitted_model: meta.submitted_model,
+      reviewer_selection: meta.reviewer_selection,
       question: meta.question,
     };
   }
@@ -9295,6 +9314,54 @@ export class WorkspaceOps {
       if (usage) this.sessions.restoreProtocolUsage(session.id, usage);
       throw err;
     }
+  }
+
+  /**
+   * TE-0873: apply the human's answer to one grouped reviewer conflict.
+   * The same selection lands on every item in the group. For an agent
+   * choice it names the configured command's actor tuple; for the personal
+   * choice it records `kind: "human"`, which keeps every reviewer command
+   * off the item. The write is an annotation, not a transition — the item
+   * stays in review and the dispatcher's next tick reads the new meta.
+   */
+  async applyReviewerSelection(
+    conflict: ReviewerConflict,
+    choice: string,
+  ): Promise<{ item_ids: string[]; selection: ReviewerSelection }> {
+    const wanted = choice.trim().toLowerCase();
+    const option = conflict.options.find((entry) => entry.id.toLowerCase() === wanted);
+    if (!option) {
+      const allowed = conflict.options.map((entry) => entry.id).join(", ");
+      throw new ValidationError(`reviewer selection must be one of: ${allowed}`);
+    }
+    const at = this.clock.iso();
+    const selection: ReviewerSelection =
+      option.kind === "human"
+        ? { kind: "human", by: "human", at }
+        : {
+            kind: "agent",
+            agent: option.agent!,
+            session_agent: `${option.agent}-${REVIEW_ACTION}`,
+            ...(option.model ? { model: option.model } : {}),
+            by: "human",
+            at,
+          };
+    const line =
+      option.kind === "human"
+        ? `- ${at} human selected to review this item personally — no reviewer command starts for it`
+        : `- ${at} human selected reviewer ${option.label} — this item may use that reviewer even when its model rules refuse it`;
+    const item_ids: string[] = [];
+    for (const entry of conflict.items) {
+      const storedId = this.item(entry.id).meta.id;
+      const meta = await this.store.annotate(storedId, {
+        heading: "Log",
+        lines: [line],
+        metaPatch: { reviewer_selection: selection },
+        actor: this.actorFor("human"),
+      });
+      item_ids.push(meta.id);
+    }
+    return { item_ids, selection };
   }
 
   /**
@@ -10886,12 +10953,15 @@ export class WorkspaceOps {
    * when its reviewer_model is not the submitter's family. When review_models
    * is set, the review must also name a reviewer_model of the right class
    * for the item's tier; a review from before the rule existed has no
-   * reviewer_model and never qualifies.
+   * reviewer_model and never qualifies. TE-0873: the human's recorded
+   * permission is the item-scoped exception to both model rules.
    */
   modelRuleOk(it: IndexedItem): boolean {
     const m = it.meta;
     const rv = m.ai_review;
+    const humanPermitted = !!rv?.human_permission;
     if (
+      !humanPermitted &&
       m.submitted_model &&
       rv?.reviewer_model &&
       modelFamily(rv.reviewer_model) === modelFamily(m.submitted_model)
@@ -10900,6 +10970,7 @@ export class WorkspaceOps {
     }
     const rm = this.wsr.ws.config.review_models;
     if (!rm) return true;
+    if (humanPermitted) return true;
     if (!rv?.reviewer_model) return false;
     if (tierRank(m.tier) >= tierRank(rm.deep_from_tier)) {
       return rv.reviewer_model === rm.deep;

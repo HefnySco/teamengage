@@ -38,6 +38,7 @@ import {
   actorOfCommand,
   agentName,
   commandModel,
+  dispatchFilterNeedsAppScope,
   listDispatchCandidates,
   matchesDispatchFilter,
   REVIEW_MODE,
@@ -52,6 +53,10 @@ import {
   type RunItem,
   type RunState,
 } from "../../core/dispatch/selector.js";
+import {
+  reviewerConflicts as collectReviewerConflicts,
+  type ReviewerConflict,
+} from "../../core/dispatch/reviewer-conflicts.js";
 import type { Actor } from "../../core/model/actor.js";
 import { MandateState, type Mandate } from "../../core/mandate/mandate.js";
 import { EventLog } from "../../core/events/log.js";
@@ -1663,6 +1668,7 @@ export class Dispatcher {
         claim: indexed.claim ? { ...indexed.claim, dead } : null,
         ai_review: indexed.meta.ai_review,
         submitted_model: indexed.meta.submitted_model,
+        reviewer_selection: indexed.meta.reviewer_selection,
         question: indexed.meta.question,
         ...ops.appSelectorScope(indexed),
         waits_on: Array.isArray((indexed.meta as unknown as Record<string, unknown>).waits_on)
@@ -4572,6 +4578,67 @@ export class Dispatcher {
   /** TE-0707: the down roles for status, report and the inbox payload. */
   roleDownsList(): RoleDown[] {
     return [...this.roleDowns.values()].map((down) => ({ ...down }));
+  }
+
+  /**
+   * TE-0873: the grouped reviewer conflicts for the human inbox. The set is
+   * derived on every read — a reviewer edit, a recovered command, a fresh
+   * review or a stored selection removes its entry without a reconciliation
+   * sweep of its own.
+   */
+  reviewerConflicts(ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home)): ReviewerConflict[] {
+    const resolved = this.resolveCommands();
+    // The inbox badge polls this set — read only review-status items and
+    // keep the dispatcher's own scope rule: an item the filter does not
+    // admit for review waits by design, so it never asks this question.
+    const needsAppScope = dispatchFilterNeedsAppScope(this.filter);
+    const machine = this.wsr.store.machine;
+    const scoped: RunItem[] = [];
+    const filterItems: RunItem[] = [];
+    for (const indexed of ops.index.items.values()) {
+      const base: RunItem = {
+        id: indexed.meta.id,
+        status: indexed.meta.status,
+        title: indexed.meta.title,
+        ...(indexed.meta.type !== undefined ? { type: indexed.meta.type } : {}),
+        ...(indexed.meta.parent !== undefined ? { parent: indexed.meta.parent } : {}),
+        ...(indexed.meta.domains !== undefined ? { domains: indexed.meta.domains } : {}),
+      };
+      filterItems.push(base);
+      if (indexed.meta.archived || indexed.meta.status !== REVIEW_STATUS) continue;
+      const policy = ops.dispatchPolicy(indexed);
+      scoped.push({
+        ...base,
+        ...(policy.tier !== undefined ? { tier: policy.tier } : {}),
+        ...(policy.review_depth !== undefined ? { review_depth: policy.review_depth } : {}),
+        ...(indexed.meta.dispatch_push !== undefined ? { dispatch_push: indexed.meta.dispatch_push } : {}),
+        claim: indexed.claim
+          ? { ...indexed.claim, dead: ops.claimDead(indexed.claim) }
+          : null,
+        ...(indexed.meta.ai_review !== undefined ? { ai_review: indexed.meta.ai_review } : {}),
+        ...(indexed.meta.submitted_model !== undefined ? { submitted_model: indexed.meta.submitted_model } : {}),
+        ...(indexed.meta.reviewer_selection !== undefined ? { reviewer_selection: indexed.meta.reviewer_selection } : {}),
+        ...(needsAppScope ? ops.appSelectorScope(indexed) : {}),
+      });
+    }
+    const itemsById = new Map(filterItems.map((item) => [item.id.toUpperCase(), item]));
+    const items = scoped.filter(
+      (item) =>
+        item.claim?.machine === machine &&
+        matchesDispatchFilter(this.filter, item, REVIEW_MODE, itemsById),
+    );
+    return collectReviewerConflicts(
+      items,
+      resolved.reviewers.map((entry) => {
+        const down = this.commandDowns.get(entry.command);
+        return {
+          command: entry.command,
+          actor: entry.actor,
+          ...(down ? { down: { cause: down.cause, retries: down.retries } } : {}),
+        };
+      }),
+      this.wsr.ws.config.review_models,
+    );
   }
 
   private recordFailure(role: string, itemId: string, why: string, cause?: string, command?: string): void {

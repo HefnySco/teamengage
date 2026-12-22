@@ -58,7 +58,7 @@ interface SeedItem {
   uses?: string[];
   capacity?: number;
   targets?: string[];
-  aiReview?: { verdict: "ok" | "issues"; summary: string; note?: string; reviewerModel?: string };
+  aiReview?: { verdict: "ok" | "issues"; summary: string; note?: string; reviewerModel?: string; humanPermission?: boolean };
 }
 
 async function makeWs(
@@ -97,7 +97,7 @@ async function makeWs(
       ? `targets: [${item.targets.map((target) => JSON.stringify(target)).join(", ")}]\n`
       : "";
     const reviewYaml = item.aiReview
-      ? `ai_review:\n  verdict: ${item.aiReview.verdict}\n  summary: "${item.aiReview.summary}"\n${item.aiReview.note ? `  note: "${item.aiReview.note}"\n` : ""}  reviewed_by: rev@test#1111\n  reviewed_at: "2026-11-23T00:00:00.000Z"\n${item.aiReview.reviewerModel ? `  reviewer_model: ${item.aiReview.reviewerModel}\n` : ""}`
+      ? `ai_review:\n  verdict: ${item.aiReview.verdict}\n  summary: "${item.aiReview.summary}"\n${item.aiReview.note ? `  note: "${item.aiReview.note}"\n` : ""}  reviewed_by: rev@test#1111\n  reviewed_at: "2026-11-23T00:00:00.000Z"\n${item.aiReview.reviewerModel ? `  reviewer_model: ${item.aiReview.reviewerModel}\n` : ""}${item.aiReview.humanPermission ? `  human_permission:\n    by: human\n    at: "2026-11-23T00:00:00.000Z"\n` : ""}`
       : "";
     writeFileSync(
       join(plans, "items", prefix, `${item.id}.md`),
@@ -5088,6 +5088,239 @@ describe("ordered run.coder backups (TEO-0005)", () => {
   });
 });
 
+describe("reviewer conflict escalation (TE-0873)", () => {
+  const writeMachineReviewers = (commands: string[]) => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder: "true --model gemini-3-pro"\n  reviewer:\n${commands
+        .map((command) => `    - "${command}"`)
+        .join("\n")}\n`,
+    );
+  };
+  const claimReviews = async (wsr: WorkspaceRuntime, ids: string[]) => {
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    for (const [index, id] of ids.entries()) {
+      ops.index.setClaim({
+        item: id,
+        holder: `author@test#rv${index}`,
+        machine: "test",
+        claimed_at: new Date().toISOString(),
+        last_seen: new Date().toISOString(),
+        targets: [],
+      });
+    }
+  };
+  const dispatchStarts = () => events.filter((entry) => entry.kind === "dispatch_start");
+  const failNextRun = async (d: Dispatcher) => {
+    const before = events.filter((entry) => entry.kind === "dispatch_fail").length;
+    d.tick();
+    await untilEvent("dispatch_fail", before + 1);
+    expect(events.filter((entry) => entry.kind === "dispatch_fail").length).toBeGreaterThanOrEqual(before + 1);
+  };
+
+  it("makes no inbox entry when the default or a backup reviewer is permitted and available", async () => {
+    writeMachineReviewers([
+      "sleep 30 --model claude-sonnet-5-6",
+      "sleep 30 --model swe-2-1-high",
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n`,
+      [
+        { id: "WS-0001", status: "in_review", submittedModel: "gemini-3-pro" },
+        { id: "WS-0002", status: "in_review", submittedModel: "claude-sonnet-5-6" },
+      ],
+    );
+    await claimReviews(wsr, ["WS-0001", "WS-0002"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+  });
+
+  it("makes one inbox entry with the coder model and each refusal reason when every reviewer is refused", async () => {
+    writeMachineReviewers([
+      "true --model swe-2-high",
+      "true --model gemini-3-pro",
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\nreview_models:\n  deep: claude-deep\n  quick: claude-quick\n  deep_from_tier: heavy\n`,
+      [{ id: "WS-0001", status: "in_review", tier: "standard", submittedModel: "swe-2-flash-medium" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].item_ids).toEqual(["WS-0001"]);
+    expect(conflicts[0].coder_model).toBe("swe-2-flash-medium");
+    expect(conflicts[0].reviewers).toHaveLength(2);
+    expect(conflicts[0].reviewers[0].reason).toContain("same model family");
+    expect(conflicts[0].reviewers[0].reason).toContain("swe-2-flash-medium");
+    expect(conflicts[0].reviewers[1].reason).toContain("needs the quick or deep model");
+    expect(conflicts[0].options.map((option) => option.id)).toEqual(["r1", "r2", "human"]);
+  });
+
+  it("groups three items with the same cause and one answer starts the reviews for all three", async () => {
+    writeMachineReviewers([
+      "sleep 30 --model swe-2-high",
+      "sleep 30 --model swe-2-max",
+    ]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 3\n`,
+      ids.map((id) => ({ id, status: "in_review", submittedModel: "swe-2-flash-medium" })),
+    );
+    await claimReviews(wsr, ids);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].item_ids).toEqual(ids);
+
+    const answer = await ops.applyReviewerSelection(conflicts[0], "r1");
+    expect(answer.item_ids).toEqual(ids);
+    for (const id of ids) {
+      expect(ops.index.get(id)?.meta.reviewer_selection).toMatchObject({
+        kind: "agent",
+        agent: "sleep",
+        model: "swe-2-high",
+        by: "human",
+      });
+    }
+    const before = dispatchStarts().length;
+    d.tick();
+    const started = dispatchStarts().slice(before).filter((start) => ids.includes(String(start.data.id)));
+    expect(started).toHaveLength(3);
+    expect(started.every((start) => start.data.command === "sleep 30 --model swe-2-high")).toBe(true);
+    expect(started.every((start) => start.data.role === "reviewer")).toBe(true);
+  });
+
+  it("keeps items outside the dispatch review filter out of the question", async () => {
+    writeMachineReviewers(["true --model swe-2-high"]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "WS-0001:inreview"\n  max_issues: 1\n`,
+      [
+        { id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" },
+        { id: "WS-0002", status: "in_review", submittedModel: "swe-2-flash-medium" },
+      ],
+    );
+    await claimReviews(wsr, ["WS-0001", "WS-0002"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].item_ids).toEqual(["WS-0001"]);
+  });
+
+  it("keeps a plan-filtered review item in scope through its parent chain", async () => {
+    writeMachineReviewers(["true --model swe-2-high"]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "Plan PL-0001:inreview"\n  max_issues: 1\n`,
+      [
+        { id: "PL-0001", type: "epic", status: "in_progress" },
+        { id: "WS-0001", status: "in_review", parent: "PL-0001", submittedModel: "swe-2-flash-medium" },
+      ],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].item_ids).toEqual(["WS-0001"]);
+  });
+
+  it("a personal selection closes the entry and keeps every reviewer command off the item", async () => {
+    writeMachineReviewers([
+      "sleep 30 --model swe-2-high",
+      "sleep 30 --model swe-2-max",
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [
+        { id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" },
+        { id: "WS-0002", status: "in_review" },
+      ],
+    );
+    await claimReviews(wsr, ["WS-0001", "WS-0002"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    const conflict = d.reviewerConflicts(ops)[0];
+    expect(conflict).toBeTruthy();
+    const answer = await ops.applyReviewerSelection(conflict, "human");
+    expect(ops.index.get("WS-0001")?.meta.reviewer_selection?.kind).toBe("human");
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+    // WS-0002 has no coder model family clash with the configured reviewers:
+    // it is the control that would start at once without the personal selection
+    await wsr.store.annotate("WS-0002", {
+      heading: "Log",
+      lines: [],
+      metaPatch: { reviewer_selection: answer.selection },
+      actor: { kind: "human", session: "human", machine: "test" },
+    });
+    const before = dispatchStarts().length;
+    d.tick();
+    expect(dispatchStarts()).toHaveLength(before);
+  });
+
+  it("makes no entry for one failed default run and waits for the first retry failure", async () => {
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      "sleep 30 --model swe-2-high",
+    ]);
+    const clock = newLifeClock();
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" }],
+      clock,
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr, { roleDownBackoffMs: [10, 20, 30] });
+
+    await failNextRun(d);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+    await failNextRun(d);
+    await failNextRun(d);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+
+    clock.advance(11);
+    await failNextRun(d);
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].reviewers[0].reason).toContain("down after a failed retry");
+    expect(conflicts[0].reviewers[1].reason).toContain("same model family");
+  });
+
+  it("removes the entry when a permitted reviewer becomes available", async () => {
+    const gate = join(home, `gate-${Math.random().toString(36).slice(2, 7)}`);
+    writeMachineReviewers([
+      `test -f ${gate} && true --model claude-sonnet-5-6`,
+      "sleep 30 --model swe-2-high",
+    ]);
+    const clock = newLifeClock();
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" }],
+      clock,
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr, { roleDownBackoffMs: [10, 20, 30] });
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    clock.advance(11);
+    await failNextRun(d);
+    expect(d.reviewerConflicts(ops)).toHaveLength(1);
+
+    writeFileSync(gate, "go");
+    clock.advance(21);
+    const upsBefore = events.filter((entry) => entry.kind === "dispatch_command_up").length;
+    d.tick();
+    await untilEvent("dispatch_command_up", upsBefore + 1);
+    expect(events.filter((entry) => entry.kind === "dispatch_command_up").length).toBeGreaterThanOrEqual(upsBefore + 1);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+  });
+});
+
 describe("model family review rule (TE-0871)", () => {
   it("the reviewer queue hides submissions from the reviewer's model family", async () => {
     const wsr = await makeWs(``, [
@@ -5097,10 +5330,45 @@ describe("model family review rule (TE-0871)", () => {
     ]);
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const reviewer = sessions.hello("fam-reviewer", { role: "reviewer", model: "swe-2-max" });
+    const otherReviewer = sessions.hello("other-reviewer", { role: "reviewer", model: "claude-sonnet-5-6" });
     const ids = ops.next(50, undefined, reviewer).map((i) => i.meta.id);
     expect(ids).toContain("WS-0003");
     expect(ids).not.toContain("WS-0001");
     expect(ids).not.toContain("WS-0002");
+    expect(ops.next(50, undefined, otherReviewer).map((i) => i.meta.id)).toContain("WS-0001");
+
+    // TE-0873: the exact selected reviewer sees its item again; a personal
+    // selection takes its item out of every reviewer queue
+    const at = new Date().toISOString();
+    const humanActor = { kind: "human" as const, session: "human", machine: "test" };
+    await wsr.store.annotate("WS-0001", {
+      heading: "Log",
+      lines: [],
+      metaPatch: {
+        reviewer_selection: {
+          kind: "agent",
+          agent: "fam-reviewer",
+          session_agent: "fam-reviewer",
+          model: "swe-2-max",
+          by: "human",
+          at,
+        },
+      },
+      actor: humanActor,
+    });
+    await wsr.store.annotate("WS-0003", {
+      heading: "Log",
+      lines: [],
+      metaPatch: { reviewer_selection: { kind: "human", by: "human", at } },
+      actor: humanActor,
+    });
+    const selectedIds = ops.next(50, undefined, reviewer).map((i) => i.meta.id);
+    expect(selectedIds).toContain("WS-0001");
+    expect(selectedIds).not.toContain("WS-0003");
+    const otherIds = ops.next(50, undefined, otherReviewer).map((i) => i.meta.id);
+    expect(otherIds).not.toContain("WS-0001");
+    expect(otherIds).not.toContain("WS-0003");
+    expect(otherIds).toContain("WS-0002");
   });
 
   it("auto-accept does not use a review from the submitter's model family", async () => {
@@ -5121,13 +5389,22 @@ describe("model family review rule (TE-0871)", () => {
           submittedModel: "swe-2-flash-medium",
           aiReview: { verdict: "ok", summary: "ok", reviewerModel: "claude-sonnet-5-6" },
         },
+        {
+          id: "WS-0003",
+          status: "in_review",
+          tier: "standard",
+          submittedModel: "swe-2-flash-medium",
+          aiReview: { verdict: "ok", summary: "ok", reviewerModel: "swe-2-high", humanPermission: true },
+        },
       ],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const sameFamily = ops.index.get("WS-0001")!;
     const otherFamily = ops.index.get("WS-0002")!;
+    const humanPermitted = ops.index.get("WS-0003")!;
     expect(ops.modelRuleOk(sameFamily)).toBe(false);
     expect(ops.modelRuleOk(otherFamily)).toBe(true);
+    expect(ops.modelRuleOk(humanPermitted)).toBe(true);
     const reviewModels = wsr.ws.config.review_models;
     wsr.ws.config.review_models = undefined;
     expect(ops.modelRuleOk(sameFamily)).toBe(false);

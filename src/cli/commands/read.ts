@@ -690,6 +690,8 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
     finding_counts?: { total?: number };
     /** TE-0707: roles the dispatcher marked down — one line per role */
     dispatch_downs?: Array<{ role: string; cause: string; since: string; next_retry_at: string }>;
+    /** TE-0873: grouped reviewer conflicts — one selection answers each entry */
+    reviewer_conflicts?: Array<{ id: string; cause: string; coder_model?: string; item_ids: string[] }>;
     load_errors?: Record<string, string>;
   };
   const allErrors = { ...loadErrors, ...(i.load_errors ?? {}) };
@@ -717,6 +719,15 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
       `Cannot start ${down.role} agents: ${down.cause}` +
         ` — since ${down.since.slice(0, 16).replace("T", " ")},` +
         ` next retry ${down.next_retry_at.slice(0, 16).replace("T", " ")}\n`,
+    );
+  }
+  // TE-0873: reviewer selections are inbox entries too — the status output
+  // names the items and the command that answers the group
+  for (const conflict of i.reviewer_conflicts ?? []) {
+    process.stdout.write(
+      `select reviewer for ${conflict.item_ids.join(", ")}` +
+        ` — coder model ${conflict.coder_model ?? "undeclared"}` +
+        ` — te dispatch reviewer-select ${conflict.id} <choice>\n`,
     );
   }
   const h = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as {

@@ -8,6 +8,8 @@ const DISPATCH_HELP = `te dispatch — the daemon's per-item agent launcher
   te dispatch off                                  stop starting new items
   te dispatch status                               live state — issues, filter, matches, runs
   te dispatch report [--json]                      what each agent does now, next picks, human waits
+  te dispatch reviewer-conflicts [--json]          list grouped reviewer-selection questions
+  te dispatch reviewer-select <entry> <choice>     answer one grouped question (choice r1, r2… or human)
 
 Forced levers (human only):
   te dispatch pause [--kill] [reason]              stop new starts; --kill stops running children too
@@ -56,6 +58,20 @@ interface DispatchStatusResponse {
   paused?: string | null;
   /** TE-0707: roles marked down by three failed runs in a row */
   role_downs?: Array<{ role: string; cause: string; since: string; retries: number; next_retry_at: string }>;
+}
+
+interface ReviewerConflictEntry {
+  id: string;
+  cause: string;
+  coder_model?: string;
+  item_ids: string[];
+  reviewers: Array<{ option: string; label: string; reason: string; command: string }>;
+  options: Array<{ id: string; kind: "agent" | "human"; label: string }>;
+}
+
+interface ReviewerSelectionResponse {
+  item_ids: string[];
+  selection: { kind: "agent" | "human"; agent?: string; model?: string };
 }
 
 interface DispatchReportResponse {
@@ -267,6 +283,77 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
       return 0;
     } catch (e) {
       process.stderr.write(`te dispatch report: ${(e as Error).message}\n`);
+      return 2;
+    }
+  }
+
+  // TE-0873: the reviewer-conflict inbox entries and the human's grouped answer
+  if (sub === "reviewer-conflicts") {
+    try {
+      const reply = (await daemonApi(
+        "GET",
+        `/api/dispatch/reviewer-conflicts${wsQuery}`,
+        undefined,
+        home,
+      )) as { reviewer_conflicts: ReviewerConflictEntry[] };
+      const conflicts = reply.reviewer_conflicts ?? [];
+      if (args.includes("--json")) {
+        process.stdout.write(`${JSON.stringify(conflicts, null, 2)}\n`);
+        return 0;
+      }
+      if (!conflicts.length) {
+        process.stdout.write("reviewer conflicts: none\n");
+        return 0;
+      }
+      process.stdout.write(`reviewer conflicts (${conflicts.length}):\n`);
+      for (const conflict of conflicts) {
+        process.stdout.write(
+          `  ${conflict.id} — ${conflict.item_ids.length} item(s): ${conflict.item_ids.join(", ")}` +
+            ` — coder model ${conflict.coder_model ?? "undeclared"}\n`,
+        );
+        for (const reviewer of conflict.reviewers) {
+          process.stdout.write(`    ${reviewer.option} ${reviewer.label} — ${reviewer.reason}\n`);
+        }
+        process.stdout.write(`    human review personally\n`);
+        process.stdout.write(`    use: te dispatch reviewer-select ${conflict.id} <choice>\n`);
+      }
+      return 0;
+    } catch (e) {
+      process.stderr.write(`te dispatch reviewer-conflicts: ${(e as Error).message}\n`);
+      return 2;
+    }
+  }
+
+  if (sub === "reviewer-select") {
+    const positional: string[] = [];
+    for (let index = 1; index < args.length; index++) {
+      if (args[index] === "--ws") {
+        index++;
+      } else if (!args[index].startsWith("--")) {
+        positional.push(args[index]);
+      }
+    }
+    const [entry, choice] = positional;
+    if (!entry || !choice) {
+      process.stderr.write("te dispatch reviewer-select: pass <entry> <choice>\n");
+      return 2;
+    }
+    try {
+      const reply = (await daemonApi(
+        "POST",
+        `/api/dispatch/reviewer-selection${wsQuery}`,
+        { entry, choice },
+        home,
+      )) as ReviewerSelectionResponse;
+      const selected = reply.selection.kind === "human"
+        ? "personal review"
+        : `reviewer ${reply.selection.agent ?? "?"}${reply.selection.model ? ` — model ${reply.selection.model}` : ""}`;
+      process.stdout.write(
+        `${selected} selected for ${reply.item_ids.length} item(s): ${reply.item_ids.join(", ")}\n`,
+      );
+      return 0;
+    } catch (e) {
+      process.stderr.write(`te dispatch reviewer-select: ${(e as Error).message}\n`);
       return 2;
     }
   }

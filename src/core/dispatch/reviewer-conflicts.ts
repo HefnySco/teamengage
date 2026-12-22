@@ -1,0 +1,143 @@
+import { createHash } from "node:crypto";
+import type { Actor } from "../model/actor.js";
+import type { Tier } from "../model/item.js";
+import { reviewerModelRefusal, REVIEW_STATUS, type RunItem } from "./selector.js";
+
+/** One configured reviewer command and its dispatcher down state. */
+export interface ReviewerConflictCommand {
+  command: string;
+  actor: Actor;
+  down?: { cause: string; retries: number };
+}
+
+/** Why one configured reviewer cannot serve the conflict's items. */
+export interface ReviewerConflictRefusal {
+  option: string;
+  agent: string;
+  model?: string;
+  command: string;
+  label: string;
+  reason: string;
+}
+
+/** One answer the human may give to a reviewer conflict. */
+export interface ReviewerConflictOption {
+  id: string;
+  kind: "agent" | "human";
+  agent?: string;
+  model?: string;
+  label: string;
+}
+
+/**
+ * TE-0873: one grouped inbox entry — every item in it has the same coder
+ * model and the same refusal set, so one selection applies to all of them.
+ */
+export interface ReviewerConflict {
+  id: string;
+  cause: string;
+  coder_model?: string;
+  item_ids: string[];
+  items: Array<{ id: string; title: string }>;
+  reviewers: ReviewerConflictRefusal[];
+  options: ReviewerConflictOption[];
+}
+
+const reviewerLabel = (actor: Actor): string =>
+  `${actor.session}${actor.model ? ` — model ${actor.model}` : " — no declared model"}`;
+
+const conflictId = (key: string): string =>
+  `rc-${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
+
+/**
+ * TE-0873: derive the reviewer conflicts the human must answer. A command
+ * counts as unavailable only after its first down retry failed — the first
+ * failure streak and the initial backoff are the dispatcher's own repair
+ * path, never a human question. A reviewer that is both model-refused and
+ * down carries both parts in its reason.
+ */
+export function reviewerConflicts(
+  items: RunItem[],
+  reviewers: ReviewerConflictCommand[],
+  reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier },
+): ReviewerConflict[] {
+  if (!reviewers.length) return [];
+  const groups = new Map<
+    string,
+    {
+      coder_model?: string;
+      refusals: ReviewerConflictRefusal[];
+      items: Array<{ id: string; title: string }>;
+    }
+  >();
+
+  for (const item of items) {
+    if (item.status !== REVIEW_STATUS || item.ai_review || item.reviewer_selection) continue;
+    const refusals: ReviewerConflictRefusal[] = [];
+    let available = false;
+    for (const [index, reviewer] of reviewers.entries()) {
+      const reasons: string[] = [];
+      const modelReason = reviewerModelRefusal(reviewer.actor.model, item, reviewModels);
+      if (modelReason) reasons.push(modelReason);
+      if (reviewer.down && reviewer.down.retries > 0) {
+        reasons.push(`down after a failed retry — ${reviewer.down.cause}`);
+      }
+      if (!reasons.length) {
+        available = true;
+        break;
+      }
+      const label = reviewerLabel(reviewer.actor);
+      refusals.push({
+        option: `r${index + 1}`,
+        agent: reviewer.actor.session,
+        ...(reviewer.actor.model ? { model: reviewer.actor.model } : {}),
+        command: reviewer.command,
+        label,
+        reason: reasons.join("; "),
+      });
+    }
+    if (available || refusals.length !== reviewers.length) continue;
+
+    const key = JSON.stringify({
+      coder_model: item.submitted_model ?? null,
+      refusals: refusals.map((r) => [r.agent, r.model ?? null, r.reason]),
+    });
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        ...(item.submitted_model ? { coder_model: item.submitted_model } : {}),
+        refusals,
+        items: [],
+      };
+      groups.set(key, group);
+    }
+    group.items.push({ id: item.id, title: item.title });
+  }
+
+  return [...groups.entries()]
+    .map(([key, group]) => {
+      const itemsInGroup = [...group.items].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+      const cause =
+        `coder model ${group.coder_model ?? "undeclared"} — ` +
+        group.refusals.map((r) => `${r.label}: ${r.reason}`).join("; ");
+      return {
+        id: conflictId(key),
+        cause,
+        ...(group.coder_model ? { coder_model: group.coder_model } : {}),
+        item_ids: itemsInGroup.map((item) => item.id),
+        items: itemsInGroup,
+        reviewers: group.refusals,
+        options: [
+          ...group.refusals.map((refusal) => ({
+            id: refusal.option,
+            kind: "agent" as const,
+            agent: refusal.agent,
+            ...(refusal.model ? { model: refusal.model } : {}),
+            label: refusal.label,
+          })),
+          { id: "human", kind: "human" as const, label: "review personally" },
+        ],
+      };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+}

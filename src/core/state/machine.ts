@@ -41,6 +41,7 @@ import { parseDuration } from "../model/workspace.js";
 import { mayTakeClaim } from "../claims/takeover.js";
 import { planPauseReason } from "../index/pause.js";
 import type { Actor } from "../model/actor.js";
+import { reviewerSessionPermission } from "../model/reviewer-selection.js";
 
 /**
  * Pure state machine (DESIGN §5). No I/O: side effects the daemon must perform
@@ -618,7 +619,9 @@ function requireHumanOrDaemon(actor: Actor, action: string): void {
  * its own output would just manufacture a trust marker. The reviewer key is
  * its declared model, falling back to its agent name when undeclared;
  * the submitter key is meta.submitted_model, falling back to the holder's
- * agent name. Either side unknown → the review stands.
+ * agent name. Either side unknown → the review stands. TE-0873: the human's
+ * stored reviewer selection is the item-scoped exception to the model rules,
+ * never to the holder refusal.
  */
 function requireReviewer(actor: Actor, ctx: TransitionCtx, action: string, meta: ItemMeta): void {
   if (actor.kind !== "agent") {
@@ -627,35 +630,40 @@ function requireReviewer(actor: Actor, ctx: TransitionCtx, action: string, meta:
   if (ctx.claim && ctx.claim.holder === actor.session) {
     throw new ForbiddenError(`${action}: the holder may not review its own submission`);
   }
-  const nameOf = (session: string) => session.split("@")[0];
-  const submitter = meta.submitted_model ?? (ctx.claim ? nameOf(ctx.claim.holder) : undefined);
-  const reviewer = actor.model ?? nameOf(actor.session);
-  if (submitter && reviewer && modelFamily(reviewer) === modelFamily(submitter)) {
-    throw new ForbiddenError(
-      `${action}: the reviewer must be a different model family — reviewer ${reviewer}, submitter ${submitter}`,
-    );
-  }
-  // GL-0361: review_models — a declared model, gated by the item's tier
-  const rm = ctx.reviewModels;
-  if (rm) {
-    if (!actor.model) {
+  // TE-0873: the human's stored selection permits this reviewer session's
+  // model for this item only. It never weakens the holder refusal above.
+  const permission = reviewerSessionPermission(meta.reviewer_selection, actor);
+  if (!permission) {
+    const nameOf = (session: string) => session.split("@")[0];
+    const submitter = meta.submitted_model ?? (ctx.claim ? nameOf(ctx.claim.holder) : undefined);
+    const reviewer = actor.model ?? nameOf(actor.session);
+    if (submitter && reviewer && modelFamily(reviewer) === modelFamily(submitter)) {
       throw new ForbiddenError(
-        `${action}: review_models is set — the reviewer session must declare a model at hello`,
+        `${action}: the reviewer must be a different model family — reviewer ${reviewer}, submitter ${submitter}`,
       );
     }
-    if (tierRank(meta.tier) >= tierRank(rm.deep_from_tier)) {
-      if (actor.model !== rm.deep) {
+    // GL-0361: review_models — a declared model, gated by the item's tier
+    const rm = ctx.reviewModels;
+    if (rm) {
+      if (!actor.model) {
         throw new ForbiddenError(
-          `${action}: an item at or above deep_from_tier (${rm.deep_from_tier}) needs the deep model` +
-            (rm.deep ? ` (${rm.deep})` : " — review_models.deep is not set"),
+          `${action}: review_models is set — the reviewer session must declare a model at hello`,
         );
       }
-    } else {
-      const allowed = [rm.quick, rm.deep].filter((m): m is string => !!m);
-      if (allowed.length && !allowed.includes(actor.model)) {
-        throw new ForbiddenError(
-          `${action}: an item below deep_from_tier (${rm.deep_from_tier}) needs the quick or deep model`,
-        );
+      if (tierRank(meta.tier) >= tierRank(rm.deep_from_tier)) {
+        if (actor.model !== rm.deep) {
+          throw new ForbiddenError(
+            `${action}: an item at or above deep_from_tier (${rm.deep_from_tier}) needs the deep model` +
+              (rm.deep ? ` (${rm.deep})` : " — review_models.deep is not set"),
+          );
+        }
+      } else {
+        const allowed = [rm.quick, rm.deep].filter((m): m is string => !!m);
+        if (allowed.length && !allowed.includes(actor.model)) {
+          throw new ForbiddenError(
+            `${action}: an item below deep_from_tier (${rm.deep_from_tier}) needs the quick or deep model`,
+          );
+        }
       }
     }
   }
@@ -1548,11 +1556,15 @@ function apply(
       }
       // the human's send-back never flags needs_human — the human decided
       const flagHuman = !humanBack && !!(action.needs_human || capped || meta.unverified_reason);
+      const reviewerPermission = reviewerSessionPermission(meta.reviewer_selection, actor);
       out.meta.ai_review = {
         verdict: action.verdict,
         reviewed_by: actor.session,
         ...(actor.tier ? { reviewer_tier: actor.tier } : {}),
         ...(actor.model ? { reviewer_model: actor.model } : {}),
+        ...(reviewerPermission
+          ? { human_permission: { by: reviewerPermission.by, at: reviewerPermission.at } }
+          : {}),
         reviewed_at: ctx.now,
         ...(action.note ? { note: action.note } : {}),
         ...(action.summary ? { summary: action.summary } : {}),

@@ -3812,6 +3812,52 @@ const FindingsFeed = ({ counts, query, byId, onOpen, idCell, effSort, onCount, o
   `;
 };
 
+// TE-0873 — one grouped reviewer-conflict row. The select keeps its own
+// state so typing in the inbox search never loses the human's half-made
+// choice; the post writes the same selection on every item in the group.
+const ReviewerConflictRow = ({ conflict, onOpen, onDone }) => {
+  const ids = conflict.item_ids ?? [];
+  const [choice, setChoice] = useState(conflict.options?.[0]?.id ?? "human");
+  const [busy, setBusy] = useState(false);
+  const choose = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const reply = await post("/api/dispatch/reviewer-selection", { entry: conflict.id, choice });
+      itemStore.applyWrite(reply);
+      toast(tfk("reviewerSelectionSaved", { count: ids.length }), "success");
+      onDone?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const first = ids[0];
+  return html`
+    <div class="triage-li" key=${`reviewer-conflict-${conflict.id}`}>
+      <span class="id-cell d-flex align-items-center gap-1">
+        ${first ? html`<a class="item id" onClick=${() => onOpen(first)}>${first}</a>` : html`<span class="item id text-secondary">${conflict.id}</span>`}
+        ${ids.length > 1 && html`<span class="text-secondary" title=${ids.join(", ")}>+${ids.length - 1}</span>`}
+      </span>
+      <${InboxStatus} c="var(--bs-warning)" label=${tk("reviewerConflict")} />
+      <span class="t" title=${conflict.cause}>
+        ${tk("reviewerConflictTitle")}
+        <span class="text-secondary"> · ${ids.join(", ")} · ${tk("reviewerCoderModel")}: ${conflict.coder_model ?? tk("undeclaredModel")} · ${conflict.reviewers.map((r) => `${r.option}: ${r.reason}`).join(" · ")}</span>
+      </span>
+      <span></span>
+      <span class="ages"></span>
+      <span class="acts">
+        <select class="form-select form-select-sm d-inline-block w-auto me-1" value=${choice} disabled=${busy}
+          title=${conflict.reviewers.map((r) => `${r.label}: ${r.reason}`).join("\n")}
+          onChange=${(e) => setChoice(e.target.value)}>
+          ${(conflict.options ?? []).map((option) => html`<option key=${option.id} value=${option.id}>${option.kind === "human" ? tk("reviewPersonally") : option.label}</option>`)}
+        </select>
+        <button class="btn btn-sm py-0 btn-primary" disabled=${busy} onClick=${choose}>${tk("reviewerSelect")}</button>
+      </span>
+    </div>`;
+};
+
 const Inbox = ({ onOpen }) => {
   const { data, reload } = useInbox();
   const { data: digest, reload: reloadDigest } = useApi("/api/digest");
@@ -3893,6 +3939,7 @@ const Inbox = ({ onOpen }) => {
     promotions: (x) => byId[x.id] ?? { id: x.id },
     mandates: (x) => ({ id: x.id, title: x.request }),
     dispatch_downs: (x) => ({ id: `dispatch-${x.role}`, title: `Cannot start ${x.role} agents` }),
+    reviewer_conflicts: (x) => ({ id: x.id, title: x.cause }),
     steward_escalations: (x) =>
       x.item ? (byId[x.item] ?? { id: x.item }) : { id: `steward-${x.at}`, title: x.title ?? "" },
     pending_lessons: (x) => ({ id: "memory", title: `${x.count ?? 0} lessons wait` }),
@@ -3942,6 +3989,13 @@ const Inbox = ({ onOpen }) => {
       "dispatch_downs",
       (data.dispatch_downs ?? []).filter((x) => hit(x.role, x.cause)),
     ),
+    // TE-0873: the conflict's items, coder model and every refusal reason are searchable
+    reviewer_conflicts: sortRows(
+      "reviewer_conflicts",
+      (data.reviewer_conflicts ?? []).filter((x) =>
+        hit(x.id, x.cause, x.coder_model, ...(x.item_ids ?? []), ...(x.reviewers ?? []).flatMap((r) => [r.label, r.reason])),
+      ),
+    ),
     // TE-0778: only the steward escalations still waiting on the human —
     // the full decision log lives on the My desk tab now
     steward_escalations: sortRows(
@@ -3965,7 +4019,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ? 1 : 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0) + (data.dispatch_downs?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ? 1 : 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0) + (data.dispatch_downs?.length ?? 0) + (data.reviewer_conflicts?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -3989,6 +4043,7 @@ const Inbox = ({ onOpen }) => {
       ...data.reviews,
       ...(data.drop_flags ?? []).map((f) => f.id),
       ...(data.promotions ?? []).map((x) => x.id),
+      ...(data.reviewer_conflicts ?? []).flatMap((x) => x.item_ids ?? []),
       ...(data.decisions ?? []).map((x) => x.item),
       ...data.claims.map((c) => c.item),
       ...digestFinished.map((x) => x.id),
@@ -4417,6 +4472,15 @@ const Inbox = ({ onOpen }) => {
               reload();
             }}>reset</button></span>
           </div>`,
+      ),
+    },
+    // TE-0873 — grouped reviewer conflicts: one selection applies to every
+    // item in the row; the derived entry disappears after the write
+    {
+      key: "reviewer_conflicts",
+      label: tk("reviewerSelection"),
+      rows: view.reviewer_conflicts.map((x) =>
+        html`<${ReviewerConflictRow} key=${x.id} conflict=${x} onOpen=${onOpen} onDone=${reload} />`,
       ),
     },
     // TE-0778 — steward escalations: the asks still waiting on the human.
@@ -7018,6 +7082,7 @@ const ItemView = ({ id }) => {
   const reviewBannersNode = html`${it.meta.ai_review && html`<div class="alert ${it.meta.ai_review.verdict === "ok" ? "alert-success" : "alert-danger"} py-2 px-2 small mb-2">
       <b>AI review: ${it.meta.ai_review.verdict === "ok" ? "ok ✓" : "issues ✗"}</b>
       ${it.meta.ai_review.needs_human && html` <span class="badge text-bg-warning" title="the reviewer leans ${it.meta.ai_review.verdict} but wants your judgement — never auto-accepted">needs your call</span>`}
+      ${it.meta.ai_review.human_permission && html` <span class="badge text-bg-info" title=${tfk("humanPermittedReviewTitle", { by: it.meta.ai_review.human_permission.by, at: it.meta.ai_review.human_permission.at })}>${tk("humanPermittedReview")}</span>`}
       <span class="text-secondary">— peer-reviewed by <b class=${whoCls(it.meta.ai_review.reviewed_by)}>${it.meta.ai_review.reviewed_by}</b>${it.meta.ai_review.reviewer_model ? html` <span class="triage-tag">${it.meta.ai_review.reviewer_model}</span>` : ""} · ${ago(it.meta.ai_review.reviewed_at)} ago · ${b.autoAcceptAt ? "" : it.meta.ai_review.needs_human ? "flagged for your call — never auto-accepted" : (b.autoAcceptRule ?? "advisory, the accept is still yours")}</span>
       ${b.autoAcceptAt && html`<div class="mt-1 d-flex align-items-center gap-2 flex-wrap">
         <span class="badge text-bg-warning">⏱ auto-accept ${untilText(b.autoAcceptAt)}</span>
@@ -7631,7 +7696,7 @@ function refreshSyncBadge(g) {
 // nav count on "inbox": everything waiting on the human — TE-0551: the
 // counts-only route, so the badge never pulls the inbox payload
 function refreshInboxBadge(d) {
-  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks", "mandates", "dispatch_downs"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
+  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks", "mandates", "dispatch_downs", "reviewer_conflicts"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
   setNavBadge("inbox", "count", n || "");
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync
