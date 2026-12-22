@@ -163,6 +163,9 @@ beforeAll(async () => {
       "hub",
       linksField([
         { name: "sim", target: "owner:sim", extra: 'purpose: "outage test", version: 9' },
+        { name: "probe-fast", target: "owner:probe-fast" },
+        { name: "probe-short", target: "owner:probe-short" },
+        { name: "probe-frozen", target: "owner:probe-frozen" },
         { name: "gone", target: "owner:gone" },
         { name: "closed", target: "owner:closed" },
         { name: "bareapp", target: "bare:thing" },
@@ -188,6 +191,9 @@ beforeAll(async () => {
     "teamengage, apps",
     {
       "sim.app.md": appDoc("sim", `version: 7\n${publishesTo("consumer")}`),
+      "probe-fast.app.md": appDoc("probe-fast", `version: 11\n${publishesTo("consumer")}`),
+      "probe-short.app.md": appDoc("probe-short", `version: 21\n${publishesTo("consumer")}`),
+      "probe-frozen.app.md": appDoc("probe-frozen", `version: 31\n${publishesTo("consumer")}`),
       "closed.app.md": appDoc(
         "closed",
         "token: s3cr3t-field\n",
@@ -398,6 +404,42 @@ describe("findings() surface and recovery (TE-0868)", () => {
   });
 });
 
+/** A live owner store with the production watcher and overlay tracker running. */
+async function realOwnerHarness() {
+  const owner = fx("owner");
+  const realKnown = known();
+  realKnown.set(realpathSync(owner.ws.plansDir), {
+    name: "owner",
+    index: () => owner.store.idx,
+    reload: () => owner.store.enqueue(() => owner.store.reindex()),
+  });
+  const links = await LinkedWorkspaces.load(fx("consumer").ws, home, realKnown);
+  const clock = new FakeClock();
+  const ops = new WorkspaceOps(
+    { ws: fx("consumer").ws, store: fx("consumer").store, links },
+    new SessionRegistry("test", undefined, clock),
+    links,
+    home,
+    clock,
+  );
+  const watcher = new PlansWatcher(owner.store, { debounceMs: 20 });
+  const overlayTracker = new OverlayTracker(owner.store, { debounceMs: 20 });
+  await watcher.start();
+  await overlayTracker.start();
+  const access = new AppAccess(sources(), links.appDirectory);
+  const read = (ref: string) =>
+    access.read(ref, { consumerWorkspace: "consumer", writeWorkspace: "consumer" });
+  return {
+    owner,
+    ops,
+    read,
+    close: async () => {
+      await overlayTracker.close();
+      await watcher.close();
+    },
+  };
+}
+
 describe("real source outage and late recovery (TE-0868)", () => {
   it("a real folder outage reports unavailable, recovery reloads, and the local overlay survives", async () => {
     const owner = fx("owner");
@@ -502,6 +544,114 @@ describe("real source outage and late recovery (TE-0868)", () => {
     } finally {
       await overlayTracker.close();
       await watcher.close();
+    }
+  }, 20_000);
+
+  it("a registered source cannot serve a producer edit its live index missed", async () => {
+    const owner = fx("owner");
+    const frozenIndex = owner.store.idx;
+    const frozenKnown = known();
+    frozenKnown.set(realpathSync(owner.ws.plansDir), {
+      name: "owner",
+      index: () => frozenIndex,
+    });
+    const frozenLinks = await LinkedWorkspaces.load(fx("consumer").ws, home, frozenKnown);
+    const access = new AppAccess(sources(), frozenLinks.appDirectory);
+    const read = () =>
+      access.read("owner:probe-frozen", {
+        consumerWorkspace: "consumer",
+        writeWorkspace: "consumer",
+      });
+    const before = read();
+    expect(before.ok).toBe(true);
+    if (before.ok) expect(before.projection.fields.version).toBe(31);
+
+    writeFileSync(
+      join(owner.root, "apps", "probe-frozen.app.md"),
+      appDoc("probe-frozen", `version: 32\n${publishesTo("consumer")}`),
+    );
+    const directEditedRead = read();
+    if (directEditedRead.ok) {
+      expect(directEditedRead.projection.fields.version).toBe(32);
+    } else {
+      expect(directEditedRead.code).toBe("UNAVAILABLE");
+    }
+    await vi.waitFor(
+      () => {
+        const healedRead = read();
+        expect(healedRead.ok).toBe(true);
+        if (healedRead.ok) expect(healedRead.projection.fields.version).toBe(32);
+      },
+      { timeout: 2_000, interval: 50 },
+    );
+  }, 20_000);
+
+  it("a fast unseen folder rename stays correct when the producer later changes", async () => {
+    const h = await realOwnerHarness();
+    const away = `${h.owner.root}-away`;
+    let moved = false;
+    try {
+      const before = h.read("owner:probe-fast");
+      expect(before.ok).toBe(true);
+      if (before.ok) expect(before.projection.fields.version).toBe(11);
+
+      renameSync(h.owner.root, away);
+      moved = true;
+      renameSync(away, h.owner.root);
+      moved = false;
+
+      // Nothing looked at the source while it was away. The first health pass
+      // after the return must still leave the source ready for a later edit.
+      const up = await h.ops.findings();
+      expect(findingsFor(up, "hub", "probe-fast")).toHaveLength(0);
+
+      writeFileSync(
+        join(h.owner.root, "apps", "probe-fast.app.md"),
+        appDoc("probe-fast", `version: 12\n${publishesTo("consumer")}`),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      const afterEdit = await h.ops.findings();
+      expect(findingsFor(afterEdit, "hub", "probe-fast")).toHaveLength(0);
+      const editedRead = h.read("owner:probe-fast");
+      expect(editedRead.ok).toBe(true);
+      if (editedRead.ok) expect(editedRead.projection.fields.version).toBe(12);
+    } finally {
+      if (moved) renameSync(away, h.owner.root);
+      await h.close();
+    }
+  }, 20_000);
+
+  it("a short unseen folder outage reloads an App the watcher removed", async () => {
+    const h = await realOwnerHarness();
+    const away = `${h.owner.root}-away`;
+    let moved = false;
+    try {
+      const before = h.read("owner:probe-short");
+      expect(before.ok).toBe(true);
+      if (before.ok) expect(before.projection.fields.version).toBe(21);
+
+      renameSync(h.owner.root, away);
+      moved = true;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      renameSync(away, h.owner.root);
+      moved = false;
+
+      // No read and no findings pass happened while the folder was away.
+      const up = await h.ops.findings();
+      expect(findingsFor(up, "hub", "probe-short")).toHaveLength(0);
+      const recoveredRead = h.read("owner:probe-short");
+      expect(recoveredRead.ok).toBe(true);
+      if (recoveredRead.ok) expect(recoveredRead.projection.fields.version).toBe(21);
+
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      const later = await h.ops.findings();
+      expect(findingsFor(later, "hub", "probe-short")).toHaveLength(0);
+      const laterRead = h.read("owner:probe-short");
+      expect(laterRead.ok).toBe(true);
+      if (laterRead.ok) expect(laterRead.projection.fields.version).toBe(21);
+    } finally {
+      if (moved) renameSync(away, h.owner.root);
+      await h.close();
     }
   }, 20_000);
 
