@@ -6,7 +6,7 @@ import { sameWorkspaceName } from "../../core/config/config.js";
 import { loadMachines, sameApp, workspacePack } from "../../core/ops/machine.js";
 import { ObservedStore } from "../../core/observed/observed.js";
 import { recordStreamFilePath, streamSpec } from "../../core/files/records.js";
-import { readResultRecords, resultFileRel, resultStreamOf } from "../../core/verify/results.js";
+import { parseResultRecords, resultFileRel, resultStreamOf } from "../../core/verify/results.js";
 import {
   appNode,
   nameList,
@@ -200,6 +200,16 @@ function mentionsAnyChange(text: string, changes: readonly AppContractChange[]):
   return changes.some((change) => containsTerm(text, change.name));
 }
 
+function matchingChanges(text: string, changes: readonly AppContractChange[]): AppContractChange[] {
+  return changes.filter((change) => containsTerm(text, change.name));
+}
+
+const changeKey = (change: AppContractChange): string =>
+  `${change.part}:${change.name.trim().toLowerCase()}`;
+
+const changeNames = (changes: readonly AppContractChange[]): string =>
+  changes.map((change) => change.name).join(", ");
+
 /** Revision identity fields prove that a revision moved; they are not interface surface proof. */
 function interfaceChanges(changes: readonly AppContractChange[]): AppContractChange[] {
   return changes.filter(
@@ -220,13 +230,12 @@ function mentionsRevision(text: string, revision: AppRevisionIdentity | undefine
   return new RegExp(`\\b(?:revision|contract|version)\\s+${version}(?![0-9.])`, "i").test(text);
 }
 
-function proofCoversRevision(
+function proofHitsAnyChange(
   proof: string,
   revision: AppRevisionIdentity | undefined,
   changes: readonly AppContractChange[],
 ): boolean {
-  const surface = interfaceChanges(changes);
-  return surface.length > 0 && mentionsRevision(proof, revision) && mentionsAnyChange(proof, surface);
+  return mentionsRevision(proof, revision) && mentionsAnyChange(proof, changes);
 }
 
 function sectionKeys(sections: readonly { heading: string; body: string }[]) {
@@ -379,37 +388,44 @@ function readBuildFacts(
   plansDir: string,
   index: Index,
   item: IndexedItem,
-): BuildFact[] {
+): { facts: BuildFact[]; gaps: string[] } {
+  const empty = { facts: [] as BuildFact[], gaps: [] as string[] };
   const pack = index.packOf(item);
   const spec = streamSpec("build", pack);
-  if (!spec || spec.storage?.kind !== "file" || !spec.fields?.includes("artifact_hash")) return [];
+  if (!spec || spec.storage?.kind !== "file" || !spec.fields?.includes("artifact_hash")) return empty;
   let abs = "";
   try {
     abs = recordStreamFilePath(plansDir, "build", { node: item.meta.id }, pack);
   } catch {
-    return [];
+    return { facts: [], gaps: ["the build record path is unavailable"] };
   }
-  if (!existsSync(abs)) return [];
+  if (!existsSync(abs)) return empty;
   const rel = spec.storage.path?.replaceAll("{node}", item.meta.id) ?? `builds/${item.meta.id}.jsonl`;
   const out: BuildFact[] = [];
+  const gaps: string[] = [];
   readFileSync(abs, "utf8")
     .split("\n")
     .filter((line) => line.trim())
     .forEach((line, n) => {
+      let record: Record<string, unknown>;
       try {
-        const record = JSON.parse(line) as Record<string, unknown>;
-        if (typeof record.artifact_hash !== "string" || !record.artifact_hash) return;
-        out.push({
-          artifactHash: record.artifact_hash,
-          ...(typeof record.commit === "string" ? { commit: record.commit } : {}),
-          ...(typeof record.machine === "string" ? { machine: record.machine } : {}),
-          locator: `${rel}:${n + 1}`,
-        });
+        record = JSON.parse(line) as Record<string, unknown>;
       } catch {
-        // malformed record lines stay on disk and are skipped on read
+        gaps.push(`build record ${rel}:${n + 1} does not parse`);
+        return;
       }
+      if (typeof record.artifact_hash !== "string" || !record.artifact_hash) {
+        gaps.push(`build record ${rel}:${n + 1} does not name an artifact hash`);
+        return;
+      }
+      out.push({
+        artifactHash: record.artifact_hash,
+        ...(typeof record.commit === "string" ? { commit: record.commit } : {}),
+        ...(typeof record.machine === "string" ? { machine: record.machine } : {}),
+        locator: `${rel}:${n + 1}`,
+      });
     });
-  return out;
+  return { facts: out, gaps };
 }
 
 
@@ -442,9 +458,20 @@ async function readIntegrationFacts(args: {
   const resultFacts: ResultFact[] = [];
   let resultRel = `results/${item.meta.id}.jsonl`;
   try {
-    const records = await readResultRecords(index.plansDir, index, item);
     const spec = resultStreamOf(index.packOf(item));
-    if (spec) resultRel = resultFileRel(spec, item.meta.id);
+    let records: ReturnType<typeof parseResultRecords> = [];
+    if (spec) {
+      resultRel = resultFileRel(spec, item.meta.id);
+      const resultAbs = join(index.plansDir, resultRel);
+      if (existsSync(resultAbs)) {
+        const text = readFileSync(resultAbs, "utf8");
+        const resultLines = text.split("\n").filter((line) => line.trim()).length;
+        records = parseResultRecords(text, spec, item.meta.id);
+        if (resultLines !== records.length) {
+          gaps.push(`${entry.qualified}: result records in ${resultRel} do not parse`);
+        }
+      }
+    }
     for (const record of records) {
       if (record.fields.superseded === true) continue;
       const verdict = record.fields.verdict === "works" ? "works" : "fails";
@@ -470,7 +497,9 @@ async function readIntegrationFacts(args: {
   } else {
     let buildFacts: BuildFact[] = [];
     try {
-      buildFacts = readBuildFacts(workspaceFiles.plansDir, index, item);
+      const buildRead = readBuildFacts(workspaceFiles.plansDir, index, item);
+      buildFacts = buildRead.facts;
+      gaps.push(...buildRead.gaps.map((gap) => `${entry.qualified}: ${gap}`));
     } catch {
       gaps.push(`${entry.qualified}: build records are unavailable`);
     }
@@ -499,6 +528,7 @@ async function readIntegrationFacts(args: {
       });
     } catch {
       observed = undefined;
+      gaps.push(`${entry.qualified}: install sightings are unavailable`);
     }
     let edgeRelation: string | undefined;
     try {
@@ -511,15 +541,20 @@ async function readIntegrationFacts(args: {
     }
     for (const loaded of machines) {
       const machine = loaded.machine;
-      if (!machine) continue;
+      if (!machine) {
+        gaps.push(
+          `${entry.qualified}: machine record ${loaded.file} cannot be read` +
+            (loaded.error ? ` — ${oneLine(loaded.error)}` : ""),
+        );
+        continue;
+      }
       const installs = machine.apps.filter((install) => names.has(install.name.toLowerCase()));
       if (!installs.length) continue;
       for (const install of installs) {
         let artifactHash: string | undefined;
         try {
           const sighting = edgeRelation
-            ? observed?.getEdge(edgeRelation, "artifact_hash", install.name, machine.id) ??
-              observed?.getEdgeFolded(edgeRelation, "artifact_hash", install.name)
+            ? observed?.getEdge(edgeRelation, "artifact_hash", install.name, machine.id)
             : undefined;
           artifactHash = typeof sighting?.value === "string" ? sighting.value : undefined;
         } catch {
@@ -578,15 +613,23 @@ function overlayLocalEvidence(
   consumerPath: string,
   changes: readonly AppContractChange[],
   composed?: ComposedAppLink,
-): { assumptions: AppImpactEvidence[]; tests: AppImpactEvidence[]; surfaceRelevant: boolean } {
+): {
+  assumptions: AppImpactEvidence[];
+  tests: AppImpactEvidence[];
+  surfaceRelevant: boolean;
+  relevantSurfaces: AppContractChange[];
+} {
   const assumptions: AppImpactEvidence[] = [];
   const tests: AppImpactEvidence[] = [];
   const surface = interfaceChanges(changes);
-  let surfaceRelevant = false;
+  const relevant = new Map<string, AppContractChange>();
+  const mark = (hits: readonly AppContractChange[]) => {
+    for (const hit of hits) relevant.set(changeKey(hit), hit);
+  };
   const path = displayPath(consumerPath);
   if (overlay.facts.compatibility !== undefined) {
     const text = valueText(overlay.facts.compatibility);
-    if (mentionsAnyChange(text, surface)) surfaceRelevant = true;
+    mark(matchingChanges(text, surface));
     assumptions.push({
       kind: "assumption",
       text: `compatibility: ${text}`,
@@ -594,9 +637,10 @@ function overlayLocalEvidence(
     });
   }
   for (const [name, claimed] of Object.entries(overlay.claims)) {
-    const keyHit = surface.some((change) => change.name.toLowerCase() === name.toLowerCase());
-    if (!keyHit && !mentionsAnyChange(valueText(claimed), surface)) continue;
-    surfaceRelevant = true;
+    const keyHits = surface.filter((change) => change.name.toLowerCase() === name.toLowerCase());
+    const valueHits = matchingChanges(valueText(claimed), surface);
+    if (!keyHits.length && !valueHits.length) continue;
+    mark([...keyHits, ...valueHits]);
     const state = composed?.claims.find((claim) => claim.name.toLowerCase() === name.toLowerCase())?.state;
     assumptions.push({
       kind: "assumption",
@@ -604,15 +648,20 @@ function overlayLocalEvidence(
       locator: linkFactLocator(path, overlay.name, name),
     });
   }
-  if (overlay.facts.tests !== undefined && mentionsAnyChange(valueText(overlay.facts.tests), surface)) {
-    surfaceRelevant = true;
-    tests.push({
-      kind: "test",
-      text: `tests: ${valueText(overlay.facts.tests)}`,
-      locator: linkFactLocator(path, overlay.name, "tests"),
-    });
+  if (overlay.facts.tests !== undefined) {
+    const text = valueText(overlay.facts.tests);
+    const hits = matchingChanges(text, surface);
+    if (hits.length) {
+      mark(hits);
+      tests.push({
+        kind: "test",
+        text: `tests: ${text}`,
+        locator: linkFactLocator(path, overlay.name, "tests"),
+      });
+    }
   }
-  return { assumptions, tests, surfaceRelevant };
+  const relevantSurfaces = [...relevant.values()];
+  return { assumptions, tests, surfaceRelevant: relevantSurfaces.length > 0, relevantSurfaces };
 }
 
 function upgradeImpactState(args: {
@@ -621,58 +670,85 @@ function upgradeImpactState(args: {
   target: AppRevisionIdentity;
   changes: readonly AppContractChange[];
   surfaceRelevant: boolean;
+  relevantSurfaces: readonly AppContractChange[];
+  evidenceGaps: readonly string[];
 }): { state: ImpactState; reason: string } {
   const { results, deployments, target, changes, surfaceRelevant } = args;
-  const covering = results.filter((record) => proofCoversRevision(record.proof, target, changes));
-  const failing = covering.filter((record) => record.verdict === "fails");
+  const surface = interfaceChanges(changes);
+  const failing = results.filter(
+    (record) => record.verdict === "fails" && proofHitsAnyChange(record.proof, target, surface),
+  );
   if (failing.length) {
     return {
       state: "confirmed",
       reason: `failing proof covers the changed surface at ${revisionText(target)}`,
     };
   }
-  const working = covering.filter((record) => record.verdict === "works");
-  const counted = deployments.filter((deployment) => deployment.counted);
-  const uncounted = deployments.length - counted.length;
-  const uncovered = counted.filter(
-    (deployment) =>
-      !working.some(
-        (record) =>
-          sameApp(record.machine, deployment.machine) &&
-          deployment.artifactHash !== undefined &&
-          record.artifactHash === deployment.artifactHash,
-      ),
+  if (args.evidenceGaps.length) {
+    return {
+      state: "unverified",
+      reason: "integration evidence is incomplete, so the upgrade cannot be ruled out",
+    };
+  }
+  const working = results.filter(
+    (record) => record.verdict === "works" && proofHitsAnyChange(record.proof, target, surface),
   );
   if (!working.length) {
+    const missing = surface.length ? ` — missing proof for ${changeNames(surface)}` : "";
     if (surfaceRelevant) {
       return {
         state: "confirmed",
         reason:
           `the consumer declares the changed surface and no passing proof covers ` +
-          `${revisionText(target)}`,
+          `${revisionText(target)}${missing}`,
       };
     }
     return {
       state: "unverified",
-      reason: `no result proof names both the changed surface and ${revisionText(target)}`,
+      reason: `no result proof names both the changed surface and ${revisionText(target)}${missing}`,
     };
   }
-  if (uncounted > 0 || uncovered.length > 0) {
-    const parts = [
-      uncounted > 0 ? `${uncounted} observed deployment(s) have no authorized matching build record` : undefined,
-      uncovered.length > 0 ? `proof does not cover every counted deployment at its observed build` : undefined,
-    ].filter((part): part is string => part !== undefined);
-    if (surfaceRelevant) {
+  const uncoveredSurfaces = surface.filter(
+    (change) => !working.some((record) => containsTerm(record.proof, change.name)),
+  );
+  if (uncoveredSurfaces.length) {
+    const declared = new Set(args.relevantSurfaces.map((change) => changeKey(change)));
+    const declaredMissing = uncoveredSurfaces.some((change) => declared.has(changeKey(change)));
+    const missing = `missing proof for ${changeNames(uncoveredSurfaces)}`;
+    if (declaredMissing) {
       return {
         state: "confirmed",
-        reason: `the consumer declares the changed surface, but ${parts.join("; ")}`,
+        reason: `the consumer declares the changed surface, but ${missing} at ${revisionText(target)}`,
       };
     }
+    return {
+      state: "unverified",
+      reason: `no passing proof covers every changed surface at ${revisionText(target)} — ${missing}`,
+    };
+  }
+  const counted = deployments.filter((deployment) => deployment.counted);
+  const uncounted = deployments.length - counted.length;
+  const uncoveredDeployments = counted.filter((deployment) => {
+    const localProof = working.filter(
+      (record) =>
+        sameApp(record.machine, deployment.machine) &&
+        deployment.artifactHash !== undefined &&
+        record.artifactHash === deployment.artifactHash,
+    );
+    return surface.some(
+      (change) => !localProof.some((record) => containsTerm(record.proof, change.name)),
+    );
+  });
+  if (uncounted > 0 || uncoveredDeployments.length > 0) {
+    const parts = [
+      uncounted > 0 ? `${uncounted} observed deployment(s) have no authorized matching build record` : undefined,
+      uncoveredDeployments.length > 0 ? `proof does not cover every counted deployment at its observed build` : undefined,
+    ].filter((part): part is string => part !== undefined);
     return { state: "unverified", reason: parts.join("; ") };
   }
   return {
     state: "ruled_out",
-    reason: `working proof covers the changed surface at ${revisionText(target)}`,
+    reason: `working proof covers every changed surface at ${revisionText(target)}`,
   };
 }
 
@@ -688,6 +764,7 @@ function usageAssessment(args: {
   integration: IntegrationFacts;
   changes: readonly AppContractChange[];
   surfaceRelevant: boolean;
+  relevantSurfaces: readonly AppContractChange[];
 }): { current: ImpactState; upgrade: ImpactState; reasons: string[]; gaps: string[] } {
   const reasons: string[] = [];
   const gaps: string[] = [];
@@ -722,6 +799,8 @@ function usageAssessment(args: {
         target: args.to,
         changes: args.changes,
         surfaceRelevant: args.surfaceRelevant,
+        relevantSurfaces: args.relevantSurfaces,
+        evidenceGaps: args.integration.gaps,
       });
       upgrade = impact.state;
       reasons.push(`the pin selects an older revision — ${impact.reason}`);
@@ -869,6 +948,7 @@ async function assessConsumer(args: {
     let latest: AppRevisionIdentity | undefined;
     let pinProblem: string | undefined;
     let surfaceRelevant = false;
+    let relevantSurfaces: AppContractChange[] = [];
     if (usage.overlay) {
       const overlay = usage.overlay;
       const revisionInput = await resolveLinkRevisionInput({
@@ -902,6 +982,7 @@ async function assessConsumer(args: {
       }
       const local = overlayLocalEvidence(overlay, usage.edge.consumerPath, changes, composed);
       surfaceRelevant = local.surfaceRelevant;
+      relevantSurfaces = local.relevantSurfaces;
       evidence.push(...local.assumptions, ...local.tests);
     } else {
       const revisionInput = await resolveLinkRevisionInput({
@@ -929,6 +1010,7 @@ async function assessConsumer(args: {
       integration,
       changes,
       surfaceRelevant,
+      relevantSurfaces,
     });
     states.current.push(assessed.current);
     states.upgrade.push(assessed.upgrade);

@@ -45,9 +45,9 @@ const commitAll = (dir: string, message: string): string => {
   return gitIn(dir, ["rev-parse", "HEAD"]).trim();
 };
 
-const ownerDoc = (version: number, endpoints: string) =>
+const ownerDoc = (version: number, endpoints: string, run = "./owner-run.sh") =>
   `---\nid: sim\ntitle: Simulator\nstatus: active\nkind: module\nversion: ${version}\n` +
-  `repo: shared-repo\nrun: ./owner-run.sh\n` +
+  `repo: shared-repo\nrun: ${run}\n` +
   `publishes:\n  - to: [consumer]\n    fields: [title, version, run, repo]\n    sections: [Endpoints]\n` +
   `---\n\n## Endpoints\n${endpoints}\n\n## Private\nowner private note\n`;
 
@@ -90,6 +90,12 @@ const machineDoc =
   `---\nid: pi1\nstatus: active\napps:\n  - {name: de_bridge, role: test, path: /opt/bridge}\n` +
   `---\n\nmachine\n`;
 
+const machine2Doc =
+  `---\nid: pi2\nstatus: active\napps:\n  - {name: de_bridge, role: test, path: /opt/bridge}\n` +
+  `---\n\nmachine\n`;
+
+const fullProof = "verify endpoints and run on revision 2";
+
 const resultRecord = (proof: string) => ({
   at: "2026-01-01T10:00:00Z",
   actor: { session: "a@test#1", machine: "test" },
@@ -116,6 +122,7 @@ describe("federated App impact report (TE-0867)", () => {
   let client: Client;
   let v1Sha = "";
   let ownerRoot = "";
+  let consumerRoot = "";
   let bridgeFile = "";
   let machineFile = "";
   let resultsFile = "";
@@ -171,7 +178,7 @@ describe("federated App impact report (TE-0867)", () => {
     ownerRoot = owner.root;
     commitAll(owner.root, "sim revision 1");
     v1Sha = sha256Of(v1);
-    writeFileSync(join(owner.root, "apps", "sim.app.md"), ownerDoc(2, "connect v2"));
+    writeFileSync(join(owner.root, "apps", "sim.app.md"), ownerDoc(2, "connect v2", "./owner-run-v2.sh"));
     await owner.store.reindex();
     commitAll(owner.root, "sim revision 2");
 
@@ -182,6 +189,7 @@ describe("federated App impact report (TE-0867)", () => {
       holder: holderDoc,
       standalone: standaloneDoc,
     });
+    consumerRoot = consumer.root;
     bridgeFile = join(consumer.root, "apps", "bridge.app.md");
     machineFile = join(consumer.root, "machines", "pi1.machine.md");
     mkdirSync(join(consumer.root, "machines"), { recursive: true });
@@ -189,7 +197,7 @@ describe("federated App impact report (TE-0867)", () => {
     mkdirSync(join(consumer.root, ".teamengage", "results"), { recursive: true });
     mkdirSync(join(consumer.root, ".teamengage", "builds"), { recursive: true });
     resultsFile = join(consumer.root, ".teamengage", "results", "bridge.jsonl");
-    writeResultProof("verify endpoints on revision 2");
+    writeResultProof(fullProof);
     writeFileSync(
       join(consumer.root, ".teamengage", "builds", "bridge.jsonl"),
       JSON.stringify(buildRecord) + "\n",
@@ -242,10 +250,11 @@ describe("federated App impact report (TE-0867)", () => {
     expect(r.text).toContain("from revision 1");
     expect(r.text).toContain("to revision 2");
     expect(r.text).toContain("changed field version — apps/sim.app.md#frontmatter:version");
+    expect(r.text).toContain("changed field run — apps/sim.app.md#frontmatter:run");
     expect(r.text).toContain("changed section Endpoints — apps/sim.app.md#Endpoints");
 
     // the pinned consumer is not exposed now; its upgrade is ruled out only
-    // because proof names the changed surface at revision 2 and covers the
+    // because proof names every changed surface at revision 2 and covers the
     // counted deployment
     expect(r.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact ruled out");
     expect(r.text).toContain("pinned to revision 1");
@@ -255,7 +264,7 @@ describe("federated App impact report (TE-0867)", () => {
     expect(r.text).toContain("apps/bridge.app.md#frontmatter:links.sitl.endpoints");
     expect(r.text).toContain("tests: [\"endpoints contract check\"]");
     expect(r.text).toContain("apps/bridge.app.md#frontmatter:links.sitl.tests");
-    expect(r.text).toContain("result works on pi1 — build hash-v2 — proof verify endpoints on revision 2");
+    expect(r.text).toContain(`result works on pi1 — build hash-v2 — proof ${fullProof}`);
     expect(r.text).toContain("results/bridge.jsonl:1");
     expect(r.text).toContain("pi1 runs build hash-v2 as de_bridge");
     expect(r.text).toContain("machines/pi1.machine.md#frontmatter:apps");
@@ -293,7 +302,7 @@ describe("federated App impact report (TE-0867)", () => {
     expect(r.text).toContain("consumer:blinduser — current exposure ruled out; upgrade impact unverified");
     expect(r.text).toContain("no result proof names both the changed surface and revision 2");
     expect(r.text).not.toContain("result works on pi1 — build hash-v2 — proof generic smoke test");
-    writeResultProof("verify endpoints on revision 2");
+    writeResultProof(fullProof);
   });
 
   it("a proof that names only the version field never counts as surface proof", async () => {
@@ -306,7 +315,92 @@ describe("federated App impact report (TE-0867)", () => {
     expect(r.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact confirmed");
     expect(r.text).toContain("consumer:blinduser — current exposure ruled out; upgrade impact unverified");
     expect(r.text).not.toContain("upgrade impact ruled out — the pin selects an older revision");
+    writeResultProof(fullProof);
+  });
+
+  it("partial proof does not rule out an upgrade across two changed surfaces", async () => {
     writeResultProof("verify endpoints on revision 2");
+    const partial = await impact();
+    expect(partial.error).toBe(false);
+    expect(partial.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact unverified");
+    expect(partial.text).toContain("missing proof for run");
+    expect(partial.text).not.toContain("consumer:bridge — current exposure ruled out; upgrade impact ruled out");
+
+    writeResultProof(fullProof);
+    const complete = await impact();
+    expect(complete.error).toBe(false);
+    expect(complete.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact ruled out");
+  });
+
+  it("a machine with no sighting does not borrow another machine's build", async () => {
+    const pi2File = join(consumerRoot, "machines", "pi2.machine.md");
+    writeFileSync(pi2File, machine2Doc);
+    try {
+      const r = await impact();
+      expect(r.error).toBe(false);
+      expect(r.text).toContain("pi2 installs de_bridge, but no artifact hash is observed");
+      expect(r.text).toContain("the deployment is not counted");
+      expect(r.text).not.toContain("pi2 runs build hash-v2");
+    } finally {
+      rmSync(pi2File, { force: true });
+    }
+  });
+
+  it("unreadable machine evidence makes upgrade impact and the report unverified", async () => {
+    const before = readFileSync(machineFile, "utf8");
+    const liveUserFile = join(consumerRoot, "apps", "liveuser.app.md");
+    const blindUserFile = join(consumerRoot, "apps", "blinduser.app.md");
+    const beforeLiveUser = readFileSync(liveUserFile, "utf8");
+    const beforeBlindUser = readFileSync(blindUserFile, "utf8");
+    writeFileSync(machineFile, "---\nid: pi1\nstatus: active\napps:\n  - {name: de_bridge\n---\n");
+    writeFileSync(
+      liveUserFile,
+      "---\nid: liveuser\ntitle: Live user\nstatus: active\nkind: module\n---\n\nlive user\n",
+    );
+    writeFileSync(
+      blindUserFile,
+      "---\nid: blinduser\ntitle: Blind user\nstatus: active\nkind: module\n---\n\nblind user\n",
+    );
+    await ctx.workspaces.get("consumer")!.store.reindex();
+    try {
+      const r = await impact();
+      expect(r.error).toBe(false);
+      expect(r.text).toContain("machine record machines/pi1.machine.md cannot be read");
+      expect(r.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact unverified");
+      expect(r.text).toContain("overall: unverified");
+    } finally {
+      writeFileSync(machineFile, before);
+      writeFileSync(liveUserFile, beforeLiveUser);
+      writeFileSync(blindUserFile, beforeBlindUser);
+      await ctx.workspaces.get("consumer")!.store.reindex();
+    }
+  });
+
+  it("unreadable build evidence makes upgrade impact unverified", async () => {
+    const buildFile = join(consumerRoot, ".teamengage", "builds", "bridge.jsonl");
+    const before = readFileSync(buildFile, "utf8");
+    writeFileSync(buildFile, "not json\n");
+    try {
+      const r = await impact();
+      expect(r.error).toBe(false);
+      expect(r.text).toContain("build record builds/bridge.jsonl:1 does not parse");
+      expect(r.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact unverified");
+    } finally {
+      writeFileSync(buildFile, before);
+    }
+  });
+
+  it("unreadable result evidence makes upgrade impact unverified", async () => {
+    const before = readFileSync(resultsFile, "utf8");
+    writeFileSync(resultsFile, "not json\n");
+    try {
+      const r = await impact();
+      expect(r.error).toBe(false);
+      expect(r.text).toContain("result records in results/bridge.jsonl do not parse");
+      expect(r.text).toContain("consumer:bridge — current exposure ruled out; upgrade impact unverified");
+    } finally {
+      writeFileSync(resultsFile, before);
+    }
   });
 
   it("an unavailable pinned revision is a gap and never falls back to the latest revision", async () => {
