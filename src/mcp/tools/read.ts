@@ -388,7 +388,7 @@ export function appBrief(
     return {
       heading: s.heading.trim(),
       slug: n > 1 ? `${slug}~${n}` : slug,
-      lines: s.body.trimEnd().split("\n"),
+      lines: s.body.trimEnd().split(/\r\n|[\r\n\u2028\u2029]/),
     };
   });
 
