@@ -6532,7 +6532,7 @@ const ArtInteractivePane = ({ a }) => {
     setBusy(true);
     setError(null);
     try {
-      let s = state;
+      let s = await api(`/api/artifacts/approval?path=${encodeURIComponent(a.path)}`);
       if (!s?.approved) {
         s = await post("/api/artifacts/approval", {
           path: a.path,
@@ -6615,7 +6615,7 @@ const ArtViewer = ({ arts, i, onClose, onNav, type }) => {
           </div>
           <div class="modal-body art-view${blurred ? " art-blur" : ""}" onClick=${() => setUnblur(true)}>
             ${target.kind === "interactive"
-              ? html`<${ArtInteractivePane} a=${a} />`
+              ? html`<${ArtInteractivePane} key=${a.path} a=${a} />`
               : target.kind !== "native"
               ? html`<${ArtRefPane} a=${a} target=${target} />`
               : ART_IMG.has(ext)

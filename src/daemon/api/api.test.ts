@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import Fastify from "fastify";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -2585,6 +2585,15 @@ describe("artifact file serving and lists", () => {
     expect(same.status).toBe(304);
     expect((await same.arrayBuffer()).byteLength).toBe(0);
     expect((await cond({ "if-modified-since": ok.headers.get("last-modified")! })).status).toBe(304);
+    const imageAbs = join(root, ".artifacts", "_root", "ws-0001-a2.png");
+    chmodSync(imageAbs, 0o000);
+    try {
+      const unreadable = await cond({ "if-none-match": etag });
+      expect(unreadable.status).toBe(304);
+      expect((await unreadable.arrayBuffer()).byteLength).toBe(0);
+    } finally {
+      chmodSync(imageAbs, 0o644);
+    }
     // a changed file gets a new ETag and a full 200
     const { utimesSync } = await import("node:fs");
     const later = new Date(Date.now() + 5000);

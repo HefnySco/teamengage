@@ -171,6 +171,14 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
     ]) {
       expect(js).toContain(marker);
     }
+    expect(js).toMatch(/<\$\{ArtInteractivePane\}\s+key=\$\{a\.path\}\s+a=\$\{a\}\s*\/>/);
+    const pane = js.slice(js.indexOf("const ArtInteractivePane"), js.indexOf("const ArtViewer"));
+    const run = pane.slice(pane.indexOf("const run"), pane.indexOf("if (running)"));
+    const refreshAt = run.indexOf("s = await api(`/api/artifacts/approval");
+    const approveAt = run.indexOf("post(\"/api/artifacts/approval\"");
+    expect(refreshAt).toBeGreaterThanOrEqual(0);
+    expect(approveAt).toBeGreaterThanOrEqual(0);
+    expect(refreshAt).toBeLessThan(approveAt);
     const css = readFileSync(join(REPO, "web", "teamengage.css"), "utf8");
     expect(css).toContain(".art-interactive");
     for (const key of [
@@ -184,6 +192,8 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
       expect(UI_STRINGS[key]?.en, key).toBeTruthy();
       expect(UI_STRINGS[key]?.ar, key).toBeTruthy();
     }
+    expect(UI_STRINGS.artInteractiveSafety.en).toContain("navigate this frame to an external address");
+    expect(UI_STRINGS.artInteractiveSafety.ar).toContain("عنوان خارجي");
   });
 
   it("a pack with no viewers keeps the legacy behavior — native for everything", () => {

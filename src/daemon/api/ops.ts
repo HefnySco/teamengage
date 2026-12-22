@@ -14639,12 +14639,10 @@ export class WorkspaceOps {
   }
 
   /**
-   * Resolve and read one artifact through the same containment rules the
-   * file route always used: `.artifacts/` first, then a declared
-   * repo-relative path. The sha256 travels with the bytes so interactive
-   * approval can never be detached from the version it names (TE-0876).
+   * Resolve one artifact through the same containment rules the file route
+   * always used: `.artifacts/` first, then a declared repo-relative path.
    */
-  async artifactFile(rel: string): Promise<{ real: string; path: string; bytes: Buffer; sha256: string }> {
+  async artifactFileInfo(rel: string): Promise<{ real: string; path: string }> {
     const given = String(rel ?? "");
     if (
       !given ||
@@ -14682,8 +14680,24 @@ export class WorkspaceOps {
       if (escaped) throw new ForbiddenError(`artifact path escapes .artifacts/: ${path}`);
       throw new NotFoundError(`artifact not found: ${path}`);
     }
-    const bytes = await readFile(real);
-    return { real, path, bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+    return { real, path };
+  }
+
+  async artifactFileBytes(file: {
+    real: string;
+    path: string;
+  }): Promise<{ real: string; path: string; bytes: Buffer; sha256: string }> {
+    const bytes = await readFile(file.real);
+    return { ...file, bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+  }
+
+  /**
+   * Resolve and read one artifact. The sha256 travels with the bytes so
+   * interactive approval can never be detached from the version it names
+   * (TE-0876).
+   */
+  async artifactFile(rel: string): Promise<{ real: string; path: string; bytes: Buffer; sha256: string }> {
+    return this.artifactFileBytes(await this.artifactFileInfo(rel));
   }
 
   /** The machine-local approval state of one exact HTML artifact version. */

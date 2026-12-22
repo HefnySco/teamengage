@@ -418,7 +418,7 @@ export const UI_STRINGS = {
   artViewerFile: { en: "no viewer declared for this format — the file reference stays usable", ar: "لا عارض مُعلن لهذا التنسيق — يبقى مرجع الملف صالحًا" },
   artOpenFile: { en: "open file", ar: "افتح الملف" },
   artInteractiveRun: { en: "Run", ar: "شغّل" },
-  artInteractiveSafety: { en: "Scripts and forms can run inside this frame; the page cannot use the network, read TeamEngage data, or control the board.", ar: "يمكن تشغيل السكربتات والنماذج داخل هذا الإطار؛ لا تستطيع الصفحة استخدام الشبكة أو قراءة بيانات TeamEngage أو التحكم في اللوحة." },
+  artInteractiveSafety: { en: "Scripts and forms can run inside this frame. The page cannot use the network directly, read TeamEngage data, or control the board. It can still navigate this frame to an external address, and data can leave that way.", ar: "يمكن تشغيل السكربتات والنماذج داخل هذا الإطار. لا تستطيع الصفحة استخدام الشبكة مباشرة أو قراءة بيانات TeamEngage أو التحكم في اللوحة. ما زال بإمكانها تغيير عنوان هذا الإطار إلى عنوان خارجي، ويمكن أن تخرج البيانات بهذه الطريقة." },
   artInteractiveApproval: { en: "approval", ar: "الاعتماد" },
   artInteractiveApproved: { en: "approved for this file version", ar: "معتمد لهذه النسخة من الملف" },
   artInteractiveNotApproved: { en: "not approved for this file version", ar: "غير معتمد لهذه النسخة من الملف" },

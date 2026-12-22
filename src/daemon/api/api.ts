@@ -2039,23 +2039,30 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   // stops '..' and symlink escapes; HTML/HTM/SVG are served under a sandbox
   // CSP so a mockup page or inline SVG can never run with the UI origin.
   // mode=interactive upgrades exactly one approved HTML byte version to the
-  // TE-0876 CSP; the sha256 and policy both join the ETag so a conditional
-  // request can never reuse bytes under the wrong policy.
+  // TE-0876 CSP. Only that mode reads and hashes the bytes on every request:
+  // approval belongs to the exact version. Every other artifact keeps the
+  // size+mtime validator, so a conditional hit answers before the bytes read.
   app.get("/api/artifacts/file", async (req, reply) => {
     try {
       const q = req.query as { path?: string; mode?: string; interactive?: string };
       const ops = opsFor(ctx, wsOf(req.query));
-      const file = await ops.artifactFile(String(q.path ?? ""));
-      const ext = extname(file.real).toLowerCase();
+      const info = await ops.artifactFileInfo(String(q.path ?? ""));
+      const ext = extname(info.real).toLowerCase();
       const wantsInteractive = q.mode === "interactive" || q.interactive === "1" || q.interactive === "true";
-      const interactive =
-        ext === ".html" && wantsInteractive && ops.artifactVersionApproved(file.path, file.sha256);
-      // validators cover size + mtime + bytes + policy: the browser
-      // revalidates (no-cache) and an unchanged file answers 304 with no body
-      const st = statSync(file.real);
-      const validator = createHash("sha256")
-        .update(`${Math.floor(st.mtimeMs)}:${file.sha256}:${interactive ? "interactive" : "sandbox"}`)
-        .digest("hex");
+      const interactiveMode = ext === ".html" && wantsInteractive;
+      const st = statSync(info.real);
+      let file: { real: string; path: string; bytes: Buffer; sha256: string } | undefined;
+      let interactive = false;
+      let validator: string;
+      if (interactiveMode) {
+        file = await ops.artifactFileBytes(info);
+        interactive = ops.artifactVersionApproved(file.path, file.sha256);
+        validator = createHash("sha256")
+          .update(`${Math.floor(st.mtimeMs)}:${file.sha256}:${interactive ? "interactive" : "sandbox"}`)
+          .digest("hex");
+      } else {
+        validator = Math.floor(st.mtimeMs).toString(16);
+      }
       const etag = `W/"${st.size.toString(16)}-${validator}"`;
       const r = reply
         // .md as text/plain so the browser displays it instead of downloading
@@ -2067,7 +2074,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         r.header("content-security-policy", interactive ? ARTIFACT_INTERACTIVE_CSP : "sandbox");
       }
       if (notModified(req.headers, etag, st.mtimeMs)) return r.code(304).send();
-      return r.send(file.bytes);
+      return r.send(file?.bytes ?? (await readFile(info.real)));
     } catch (e) {
       return sendErr(reply, e);
     }
