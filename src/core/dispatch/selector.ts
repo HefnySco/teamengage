@@ -177,6 +177,10 @@ export interface AdmissionContext {
   /** TE-0483: live done+merged state for one waits_on id — git stays outside
    *  the pure selector, so the daemon answers through this callback. */
   waitState?: (id: string) => WaitState;
+  /** TE-0872: actor-local unavailability — the dispatcher answers why
+   *  this command is down, or undefined when it may run (a due probe
+   *  counts as may-run). */
+  actorDown?: (actor: Actor) => string | undefined;
   /** The dispatcher's own breakers — attempts, dispatch_blocked, fix
    *  rounds and takeover grace answer "the auto-dispatcher must not
    *  pick", never "no agent may take the item". The claim gate sets this
@@ -271,6 +275,8 @@ export function reviewerModelAllowed(
 export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionContext): Admission {
   const failed: string[] = [];
   const passed: string[] = [];
+  const downReason = ctx.actorDown?.(actor);
+  if (downReason) failed.push(downReason);
   // TE-0248 → TE-0386: the actor's domain access is a permanent gate — an
   // item in an excluded domain never runs for this actor, whatever the
   // filter or a dispatch_push flag says. The reason names the refused domain.
@@ -481,6 +487,14 @@ export function admitAny(item: RunItem, mode: Mode, ctx: AdmissionContext): Admi
           ? "no reviewer command declares a model and review_models is set"
           : "no configured reviewer differs from submitted_model or satisfies review_models",
       );
+    } else {
+      // A mixed pool needs its actor-specific answers too — otherwise a
+      // down default plus a family-blocked backup collapses to no reason.
+      for (const evaluation of evals) {
+        for (const reason of evaluation.admission.reasons) {
+          if (!shared.includes(reason) && !reasons.includes(reason)) reasons.push(reason);
+        }
+      }
     }
     return { ok: false, reasons };
   }

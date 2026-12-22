@@ -70,7 +70,9 @@ function loadYamlFile<T>(path: string, schema: { parse(x: unknown): T }): T {
 export const MACHINE_RUN_TEMPLATE = `# te run: the agent CLIs this machine starts on ready tasks
 # run:
 #   coder: devin -p --model swe-2-high --permission-mode accept-edits --
-#   reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+#   reviewer:   # one command, or an ordered list: first is the default, the rest are backups
+#     - claude -p "$TE_PROMPT" --model claude-sonnet-5-6 --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+#     - devin -p --model swe-2-1-high --permission-mode accept-edits --
 #   advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits   # te advise --run: writes the daily advice (TE-0364)
 #   steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Glob Grep   # dispatch wakes it at decision points under an active mandate (TE-0594)
 #   skill_author: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits   # writes each workspace opener skill's purpose/triggers (TE-0825)

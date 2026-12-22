@@ -608,6 +608,34 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     expect(reviewerModelAllowed("swe-2-high", undeclared)).toBe(true);
   });
 
+  it("review skips a down reviewer command and uses the first permitted backup (TE-0872)", () => {
+    const downDefault = reviewer("claude-sonnet-5-6", { session: "sonnet-review" });
+    const backup = reviewer("swe-2-1-high", { session: "swe-review" });
+    const ctx = makeAdmission({
+      actors: [makeActor(), downDefault, backup],
+      actorDown: (actor) =>
+        actor === downDefault ? "reviewer claude-sonnet-5-6 down: auth expired" : undefined,
+    });
+    const item = makeItem("WS-0001", "in_review", {
+      claim: { holder: "a@box#1", machine: "box" },
+      submitted_model: "gemini-3-pro",
+    });
+    const admitted = admitAny(item, "review", ctx);
+    expect(admitted.ok).toBe(true);
+    expect(admitted.actor).toBe(backup);
+
+    const sameFamily = makeItem("WS-0002", "in_review", {
+      claim: { holder: "a@box#1", machine: "box" },
+      submitted_model: "swe-2-flash-medium",
+    });
+    const refused = admitAny(sameFamily, "review", ctx);
+    expect(refused.ok).toBe(false);
+    expect(refused.reasons.join(" ")).toContain("claude-sonnet-5-6");
+    expect(refused.reasons.join(" ")).toContain("down");
+    expect(refused.reasons.join(" ")).toContain("swe-2-1-high");
+    expect(refused.reasons.join(" ")).toContain("not allowed");
+  });
+
   it("resume matches a dead claim held by any configured coder name (TE-0225)", () => {
     // a second coder command minted 'claude' sessions — the default coderName
     // ('devin') alone would route its dead claim to takeover

@@ -17,12 +17,21 @@
 name: work-pc
 run:
   coder: devin -p --model swe-2-high --permission-mode accept-edits --
-  reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+  reviewer:   # ordered: the first command is the default, the rest are backups
+    - claude -p "$TE_PROMPT" --model claude-sonnet-5-6 --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+    - devin -p --model swe-2-1-high --permission-mode accept-edits --
   advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits
   pruner: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits
   concurrency: 1   # agents at once
   fix_rounds: 1    # an "issues" review goes back to the coder this many times
 ```
+
+`reviewer` accepts one command or an ordered list. `te run` and dispatch use
+the first entry that the model-family rule and `review_models` permit for the
+item. When one reviewer command fails repeatedly, only that command goes down.
+A permitted backup can start instead. The reviewer role is down only when
+every entry is down. Reviewer entries in `workspace.yaml` under
+`dispatch.agents` take priority over this `machine.yaml` list.
 
 Use a different model family for the reviewer than for the coder: the point
 is a second opinion. Three models are in play: the **coder** model (the

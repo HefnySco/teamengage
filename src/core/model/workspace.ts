@@ -555,11 +555,13 @@ export type WorkspaceConfig = z.infer<typeof WorkspaceConfig>;
  * because each machine has its own agents installed. A command gets the
  * prompt as its last argument, or wherever it says `$TE_PROMPT`.
  */
-export const RunConfig = z.object({
+const RunConfigObject = z.object({
   /** e.g. `devin -p --model swe-2-high --permission-mode accept-edits --` */
   coder: z.string().min(1).optional(),
-  /** e.g. `claude -p --model sonnet --permission-mode acceptEdits` — unset: the human reviews */
-  reviewer: z.string().min(1).optional(),
+  /** string, or ordered list — the first command is the default and the rest are backups */
+  reviewer: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+  /** normalized backups — accepted as input so an already parsed run block can parse again */
+  reviewer_backups: z.array(z.string().min(1)).optional(),
   /**
    * TE-0364: `te advise --run` runs this command once over the inbox — the
    * advisor reads what waits for the human and stores one recommendation
@@ -623,7 +625,19 @@ export const RunConfig = z.object({
    */
   exclude_domains: z.array(z.string()).optional(),
 });
+export const RunConfig = RunConfigObject.transform((run) => {
+  const listed = Array.isArray(run.reviewer) ? run.reviewer : run.reviewer ? [run.reviewer] : [];
+  const entries = [...listed, ...(run.reviewer_backups ?? [])];
+  return { ...run, reviewer: entries[0], reviewer_backups: entries.slice(1) };
+});
 export type RunConfig = z.infer<typeof RunConfig>;
+
+/** Ordered reviewer commands: `reviewer` first, then each backup. */
+export function runReviewerCommands(cfg: Pick<RunConfig, "reviewer" | "reviewer_backups">): string[] {
+  return [cfg.reviewer, ...(cfg.reviewer_backups ?? [])].filter(
+    (command): command is string => !!command,
+  );
+}
 
 /** `~/.teamengage/machine.yaml`. */
 export const MachineConfig = z

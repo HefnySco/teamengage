@@ -83,6 +83,10 @@ Dispatch honours a live limit (`max_issues`) and a selector filter
 (`--filter`, for example `plan:TE-0212`). It refuses a pick when the item
 has already failed twice, is blocked, or has no reviewer that differs from
 the coder — and the team page shows the refusal reason on each card.
+`run.reviewer` accepts one command or an ordered list. The first entry is
+the default. Later entries are backups. `te run` and dispatch use the first
+reviewer the model rules permit for each item. A failed reviewer command
+does not take the whole reviewer role down while a backup is still up.
 Dispatch state (on/off, limit, filter, pause, failures) survives daemon
 restarts. A claim with no live holder is released automatically after
 `auto_release_after` (default 2 h; `0` turns this off). Agents start at a

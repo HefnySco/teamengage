@@ -4391,6 +4391,138 @@ describe("coder and reviewer commands picked per item (TE-0225)", () => {
   });
 });
 
+describe("ordered run.reviewer backups (TE-0872)", () => {
+  const writeMachineReviewers = (commands: string[]) => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder: "true --model gemini-3-pro"\n  reviewer:\n${commands
+        .map((command) => `    - "${command}"`)
+        .join("\n")}\n`,
+    );
+  };
+  const claimReviews = async (wsr: WorkspaceRuntime, ids: string[]) => {
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    for (const [index, id] of ids.entries()) {
+      ops.index.setClaim({
+        item: id,
+        holder: `author@test#rv${index}`,
+        machine: "test",
+        claimed_at: new Date().toISOString(),
+        last_seen: new Date().toISOString(),
+        targets: [],
+      });
+    }
+  };
+  const dispatchStarts = () => events.filter((entry) => entry.kind === "dispatch_start");
+  const failNextRun = async (d: Dispatcher) => {
+    const before = events.filter((entry) => entry.kind === "dispatch_fail").length;
+    d.tick();
+    await untilEvent("dispatch_fail", before + 1);
+    expect(events.filter((entry) => entry.kind === "dispatch_fail").length).toBeGreaterThanOrEqual(before + 1);
+  };
+
+  it("uses the first reviewer entry the family rule permits for the item", async () => {
+    writeMachineReviewers([
+      "true --model claude-sonnet-5-6",
+      "true --model swe-2-1-high",
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n`,
+      [
+        { id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" },
+        { id: "WS-0002", status: "in_review", submittedModel: "claude-sonnet-5-6" },
+      ],
+    );
+    await claimReviews(wsr, ["WS-0001", "WS-0002"]);
+    const d = dispatcher(wsr);
+    d.tick();
+    const starts = dispatchStarts();
+    expect(starts.find((s) => s.data.id === "WS-0001")?.data.command).toBe(
+      "true --model claude-sonnet-5-6",
+    );
+    expect(starts.find((s) => s.data.id === "WS-0002")?.data.command).toBe(
+      "true --model swe-2-1-high",
+    );
+  });
+
+  it("workspace dispatch.agents reviewer entries keep priority over run.reviewer", async () => {
+    writeMachineReviewers(["false --model machine-fallback"]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: reviewer, command: "true --model workspace-review" }\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "gemini-3-pro" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const d = dispatcher(wsr);
+    d.tick();
+    expect(dispatchStarts()[0]?.data.command).toBe("true --model workspace-review");
+  });
+
+  it("a down default lets a permitted backup start, the item names a refused backup, and the down state survives restart", async () => {
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      "sleep 30 --model swe-2-1-high",
+    ]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003", "WS-0004", "WS-0005"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [
+        ...ids.slice(0, 4).map((id) => ({ id, status: "in_review", submittedModel: "gemini-3-pro" })),
+        { id: "WS-0005", status: "in_review", submittedModel: "swe-2-flash-medium" },
+      ],
+    );
+    await claimReviews(wsr, ids);
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+    const startsBeforeBackup = dispatchStarts().length;
+    d.tick();
+    expect(dispatchStarts().length).toBe(startsBeforeBackup + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe("sleep 30 --model swe-2-1-high");
+
+    expect(dispatchStarts().some((start) => start.data.id === "WS-0005")).toBe(false);
+    const refused = d
+      .status()
+      .matched.find((candidate) => candidate.id === "WS-0005")
+      ?.admission?.reasons.join(" ");
+    expect(refused).toContain("claude-sonnet-5-6");
+    expect(refused).toContain("down");
+    expect(refused).toContain("swe-2-1-high");
+    expect(refused).toContain("not allowed");
+
+    d.stopAll();
+    const restarted = dispatcher(wsr);
+    const startsBeforeRestart = dispatchStarts().length;
+    restarted.tick();
+    expect(dispatchStarts().length).toBe(startsBeforeRestart + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe("sleep 30 --model swe-2-1-high");
+  });
+
+  it("the reviewer role is down only when every reviewer command is down", async () => {
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      "false --model swe-2-1-high",
+    ]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003", "WS-0004", "WS-0005", "WS-0006"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "in_review", submittedModel: "gemini-3-pro" })),
+    );
+    await claimReviews(wsr, ids);
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeTruthy();
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    await sleep(200);
+    expect(dispatchStarts().length).toBe(startsBefore);
+  });
+});
+
 describe("model family review rule (TE-0871)", () => {
   it("the reviewer queue hides submissions from the reviewer's model family", async () => {
     const wsr = await makeWs(``, [

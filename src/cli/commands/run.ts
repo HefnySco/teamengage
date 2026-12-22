@@ -15,7 +15,7 @@ import {
   teHome,
   type LoadedWorkspace,
 } from "../../core/config/config.js";
-import { RunConfig, parseDuration, type WorkspaceRegistryEntry } from "../../core/model/workspace.js";
+import { RunConfig, parseDuration, runReviewerCommands, type WorkspaceRegistryEntry } from "../../core/model/workspace.js";
 import { PACK, type Tier } from "../../core/model/item.js";
 import { modelFamily } from "../../core/model/model-family.js";
 import { Index, type IndexedItem } from "../../core/index/index.js";
@@ -84,7 +84,9 @@ Configure the agents for this machine in ~/.teamengage/machine.yaml:
 
   run:
     coder: devin -p --model swe-2-high --permission-mode accept-edits --
-    reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+    reviewer:   # one command, or an ordered list — first is the default
+      - claude -p "$TE_PROMPT" --model claude-sonnet-5-6 --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+      - devin -p --model swe-2-1-high --permission-mode accept-edits --
     concurrency: 1      # agents at once
     fix_rounds: 1       # issues review → coder fixes, this many times
     nice: 10            # CPU priority for agents — 0 = normal priority
@@ -407,39 +409,49 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
   } else {
     problems.push(...agentCommandPreflight(cfg.coder, "coder", home));
   }
-  if (!cfg.reviewer) {
+  const reviewerCommands = runReviewerCommands(cfg);
+  if (!reviewerCommands.length) {
     notes.push("reviewer is not configured — submissions wait for manual review");
   } else {
-    problems.push(...agentCommandPreflight(cfg.reviewer, "reviewer", home));
+    for (const command of reviewerCommands) {
+      problems.push(...agentCommandPreflight(command, "reviewer", home));
+    }
   }
   const coderModel = cfg.coder ? commandModel(cfg.coder) : undefined;
-  const reviewerModel = cfg.reviewer ? commandModel(cfg.reviewer) : undefined;
+  const reviewerModels = reviewerCommands.map((command) => commandModel(command));
   if (
     cfg.coder &&
-    cfg.reviewer &&
+    reviewerCommands.length &&
     coderModel &&
-    reviewerModel &&
-    modelFamily(coderModel) === modelFamily(reviewerModel)
+    reviewerModels.every((model) => model !== undefined) &&
+    reviewerModels.every((model) => modelFamily(coderModel) === modelFamily(model!))
   ) {
+    const reviewerModel = reviewerModels[0]!;
     problems.push(
-      `reviewer model '${reviewerModel}' is in the same model family as coder model '${coderModel}' — set run.reviewer to a different model family; the daemon refuses same-family reviews`,
+      reviewerCommands.length === 1
+        ? `reviewer model '${reviewerModel}' is in the same model family as coder model '${coderModel}' — set run.reviewer to a different model family; the daemon refuses same-family reviews`
+        : `every reviewer model is in the same model family as coder model '${coderModel}' — keep at least one run.reviewer entry in a different model family; the daemon refuses same-family reviews`,
     );
   }
-  if (cfg.reviewer && ws.review_models) {
+  if (reviewerCommands.length && ws.review_models) {
     const allowed = [ws.review_models.deep, ws.review_models.quick].filter((model): model is string =>
       Boolean(model),
     );
-    if (!reviewerModel) {
-      problems.push(
-        "the reviewer command declares no model but workspace review_models is set — add --model to run.reviewer",
-      );
-    } else if (allowed.length && !allowed.includes(reviewerModel)) {
-      problems.push(
-        `reviewer model '${reviewerModel}' is not one of workspace review_models (${allowed.join(", ")}) — fix run.reviewer or review_models`,
-      );
-    }
+    reviewerCommands.forEach((command, index) => {
+      const model = commandModel(command);
+      if (!model) {
+        problems.push(
+          "the reviewer command declares no model but workspace review_models is set — add --model to run.reviewer",
+        );
+      } else if (allowed.length && !allowed.includes(model)) {
+        const prefix = reviewerCommands.length > 1 ? `reviewer ${index + 1} ` : "reviewer ";
+        problems.push(
+          `${prefix}model '${model}' is not one of workspace review_models (${allowed.join(", ")}) — fix run.reviewer or review_models`,
+        );
+      }
+    });
   }
-  const usesDevin = [cfg.coder, cfg.reviewer].some((cmd) => cmd && agentName(cmd) === "devin");
+  const usesDevin = [cfg.coder, ...reviewerCommands].some((cmd) => cmd && agentName(cmd) === "devin");
   if (usesDevin && workspaceValid) problems.push(...devinScopeProblems(ws, home));
   return { problems, notes, workspaceValid, ...(taskFiles !== undefined ? { taskFiles } : {}) };
 }
@@ -454,6 +466,7 @@ function printDryRunReadiness(opts: {
   filter?: DispatchFilter;
   filterExpr: string;
   admission: AdmissionContext;
+  actorCommands?: WeakMap<object, string>;
   logDir: string;
   maxTasks: number;
   home?: string;
@@ -464,8 +477,11 @@ function printDryRunReadiness(opts: {
   const coder = cfg.coder
     ? `${agentName(cfg.coder)} (model ${commandModel(cfg.coder) ?? "undeclared"})`
     : "not configured";
-  const reviewer = cfg.reviewer
-    ? `${agentName(cfg.reviewer)} (model ${commandModel(cfg.reviewer) ?? "undeclared"}) — automatic review`
+  const reviewerCommands = runReviewerCommands(cfg);
+  const reviewer = reviewerCommands.length
+    ? `${reviewerCommands
+        .map((command) => `${agentName(command)} (model ${commandModel(command) ?? "undeclared"})`)
+        .join(" → ")} — automatic review`
     : "you — manual review";
   const lines = [
     `readiness for ${ws.name} on ${ws.machine}`,
@@ -504,13 +520,15 @@ function printDryRunReadiness(opts: {
     for (const pick of picks) {
       const pickRow = items.find((i) => i.id === pick.id);
       const pickRole = pick.mode === REVIEW_MODE ? "reviewer" : "coder";
-      const pickCommand = pickRole === "reviewer" ? cfg.reviewer : cfg.coder;
+      const fallbackCommand = pickRole === "reviewer" ? runReviewerCommands(cfg)[0] : cfg.coder;
+      const pickCommand = (pick.actor ? opts.actorCommands?.get(pick.actor) : undefined) ?? fallbackCommand;
       const pickAgent = pick.actor?.session ?? (pickCommand ? agentName(pickCommand) : "—");
       lines.push(`would ${pick.mode} ${pick.id} "${pickRow?.title ?? pick.id}" with ${pickAgent}`);
     }
     const row = items.find((i) => i.id === first.id);
     const role = first.mode === REVIEW_MODE ? "reviewer" : "coder";
-    const command = role === "reviewer" ? cfg.reviewer : cfg.coder;
+    const fallbackCommand = role === "reviewer" ? runReviewerCommands(cfg)[0] : cfg.coder;
+    const command = (first.actor ? opts.actorCommands?.get(first.actor) : undefined) ?? fallbackCommand;
     const agent = first.actor?.session ?? (command ? agentName(command) : "—");
     lines.push(`first runnable: ${first.id} "${row?.title ?? first.id}"`);
     lines.push(`  mode: ${first.mode} · role: ${role} · agent: ${agent}`);
@@ -584,6 +602,8 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     return 0;
   }
   const cfg = loadRunConfig(home);
+  const reviewerCommands = runReviewerCommands(cfg);
+  const actorCommands = new WeakMap<object, string>();
   const dry = flag(args, "--dry-run");
   if (!cfg.coder && !cfg.reviewer && !dry) {
     process.stderr.write("te run: no agents configured for this machine\n\n");
@@ -667,7 +687,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
       say(`stopping — waiting for ${children.size} agent(s) to finish (Ctrl-C again to kill them)`);
       if (!children.size) process.exit(130);
     });
-    say(`te run on ${ws.machine} · ${ws.name} · coder: ${cfg.coder ? agentName(cfg.coder) : "—"} · reviewer: ${cfg.reviewer ? agentName(cfg.reviewer) : "you"}`);
+    say(`te run on ${ws.machine} · ${ws.name} · coder: ${cfg.coder ? agentName(cfg.coder) : "—"} · reviewer: ${reviewerCommands.length ? reviewerCommands.map(agentName).join(" → ") : "you"}`);
   }
 
   const done: Array<Pick & { code: number | null; log: string }> = [];
@@ -717,7 +737,8 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
 
   const start = async (p: Pick, items: RunItem[]) => {
     const role: "coder" | "reviewer" = p.mode === REVIEW_MODE ? "reviewer" : "coder";
-    const cmd = p.mode === REVIEW_MODE ? cfg.reviewer! : cfg.coder!;
+    const fallback = role === "reviewer" ? reviewerCommands[0] : cfg.coder;
+    const cmd = (p.actor ? actorCommands.get(p.actor) : undefined) ?? fallback!;
     const name = agentName(cmd);
     const title = items.find((i) => i.id === p.id)?.title ?? "";
     if (dry) {
@@ -805,10 +826,16 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     // rebuilt per tick so attempts, blocks, liveness and minted sessions
     // stay fresh. Each configured command is an Actor — admission reads it,
     // never the command string
-    const actors = [
-      ...(cfg.coder ? [actorOfCommand(cfg.coder, { machine: ws.machine, role: "coder" })] : []),
-      ...(cfg.reviewer ? [actorOfCommand(cfg.reviewer, { machine: ws.machine, role: "reviewer" })] : []),
-    ];
+    const coderActors = cfg.coder
+      ? [actorOfCommand(cfg.coder, { machine: ws.machine, role: "coder" })]
+      : [];
+    for (const actor of coderActors) actorCommands.set(actor, cfg.coder!);
+    const reviewerActors = reviewerCommands.map((command) => {
+      const actor = actorOfCommand(command, { machine: ws.machine, role: "reviewer" });
+      actorCommands.set(actor, command);
+      return actor;
+    });
+    const actors = [...coderActors, ...reviewerActors];
     if (cfg.exclude_domains?.length) {
       for (const a of actors) a.exclude_domains = cfg.exclude_domains;
     }
@@ -833,6 +860,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
         filter,
         filterExpr,
         admission,
+        actorCommands,
         logDir,
         maxTasks,
         home,

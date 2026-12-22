@@ -32,7 +32,7 @@ import {
 import { loadMachineConfig, niceCommandAvailable, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
 import { parseTargetRef } from "../../core/address/refs.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
-import { RunConfig, parseDuration, type DispatchAgent } from "../../core/model/workspace.js";
+import { RunConfig, parseDuration, runReviewerCommands, type DispatchAgent } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
 import {
   actorOfCommand,
@@ -291,6 +291,15 @@ interface DispatchPersistedState {
     string,
     { cause?: string; since?: string; retries?: number; next_retry_at?: string }
   >;
+  /** TE-0872: reviewer command → automatic down state; the role is down only when every command is */
+  command_downs?: Record<
+    string,
+    { cause?: string; since?: string; retries?: number; next_retry_at?: string }
+  >;
+}
+
+interface CommandDown extends RoleDown {
+  command: string;
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -303,6 +312,8 @@ interface ActiveChild extends RunningDispatch {
   logStream?: WriteStream;
   /** the spawned command — the conversation probe picks the agent's method from it */
   command?: string;
+  /** TE-0872: the configured command whose down state this run feeds — a mail resume keeps the original */
+  downCommand?: string;
   /** TE-0289: tick probes so far — capped so a quiet agent is not polled forever */
   conversationTries?: number;
   /** TE-0219: item meta.attempts when an orphan was reattached — the reap baseline */
@@ -330,6 +341,8 @@ interface ActiveChild extends RunningDispatch {
   outTail?: string;
   /** TE-0707: this run is the down role's one backoff probe */
   probe?: boolean;
+  /** TE-0872: the down subject this probe locks — the coder role or one reviewer command */
+  probeKey?: string;
 }
 
 interface ResolvedCommand {
@@ -717,10 +730,14 @@ export class Dispatcher {
   /** TE-0707: role → automatic down state — three failed runs in a row mark
    *  the role down; dispatch itself stays enabled and healthy roles keep working */
   private roleDowns = new Map<string, RoleDown>();
-  /** TE-0707: role → items whose failures fed the current consecutive streak */
+  /** TE-0872: reviewer command → automatic down state; one backup can stay up while the default is down */
+  private commandDowns = new Map<string, CommandDown>();
+  /** TE-0872: reviewer command → consecutive failure count */
+  private commandFailures = new Map<string, number>();
+  /** TE-0707: down subject → items whose failures fed the current consecutive streak */
   private roleStreakItems = new Map<string, Set<string>>();
-  /** TE-0707: roles whose one backoff probe run is in flight */
-  private roleProbing = new Set<string>();
+  /** TE-0707: down subjects whose one backoff probe run is in flight */
+  private downProbing = new Set<string>();
   /** TE-0825: the opener-skill author — ticks with dispatch, stops with stopAll */
   private readonly openerAuthor: OpenerAuthorRunner;
   /** TE-0707: retry cadence for a down role — [15, 30, 60] minutes in production */
@@ -810,6 +827,24 @@ export class Dispatcher {
           retries: typeof down.retries === "number" && Number.isFinite(down.retries) ? down.retries : 0,
           next_retry_at: typeof down.next_retry_at === "string" ? down.next_retry_at : down.since,
         });
+      }
+      for (const [command, down] of Object.entries(saved.command_downs ?? {})) {
+        if (!command || !down || typeof down !== "object" || Array.isArray(down)) continue;
+        if (typeof down.cause !== "string" || typeof down.since !== "string") continue;
+        this.commandDowns.set(command, {
+          role: "reviewer",
+          command,
+          cause: down.cause,
+          since: down.since,
+          retries: typeof down.retries === "number" && Number.isFinite(down.retries) ? down.retries : 0,
+          next_retry_at: typeof down.next_retry_at === "string" ? down.next_retry_at : down.since,
+        });
+      }
+      const legacyReviewerDown = this.roleDowns.get("reviewer");
+      if (legacyReviewerDown && this.commandDowns.size === 0) {
+        for (const entry of this.resolveCommands().reviewers) {
+          this.commandDowns.set(entry.command, { ...legacyReviewerDown, command: entry.command });
+        }
       }
       // TE-0711: restored memory for an item the workspace no longer has —
       // or one that closed while the daemon was down — is stale at birth
@@ -901,6 +936,12 @@ export class Dispatcher {
           { cause: down.cause, since: down.since, retries: down.retries, next_retry_at: down.next_retry_at },
         ]),
       ),
+      command_downs: Object.fromEntries(
+        [...this.commandDowns].map(([command, down]) => [
+          command,
+          { cause: down.cause, since: down.since, retries: down.retries, next_retry_at: down.next_retry_at },
+        ]),
+      ),
     };
     try {
       writeFileAtomicSync(this.stateFile(), `${JSON.stringify(state, null, 2)}\n`);
@@ -963,7 +1004,7 @@ export class Dispatcher {
     }
     this.children.clear();
     // TE-0707: every probe run stopped — the backoff window reopens at once
-    this.roleProbing.clear();
+    this.downProbing.clear();
     // TE-0594: steward runs are short decision calls — they stop with the team
     for (const run of this.stewardRuns.values()) {
       // TE-0684: a deliberate kill is neutral — no retry backoff, no
@@ -1154,7 +1195,7 @@ export class Dispatcher {
     // leaves the child alive and the work untouched for a retry
     await this.commitStoppedWork(id, ops);
     this.children.delete(id);
-    if (active.probe) this.roleProbing.delete(active.role);
+    if (active.probeKey) this.downProbing.delete(active.probeKey);
     if (this.pendingClaim === id) this.pendingClaim = undefined;
     this.killMarkedTree(id, active);
     const it = ops.index.get(id);
@@ -1282,12 +1323,14 @@ export class Dispatcher {
     if (!coders.length && runCfg.coder) {
       coders.push({ command: runCfg.coder, source: "run", actor: toActor(runCfg.coder, "coder") });
     }
-    if (!reviewers.length && runCfg.reviewer) {
-      reviewers.push({
-        command: runCfg.reviewer,
-        source: "run",
-        actor: toActor(runCfg.reviewer, "reviewer"),
-      });
+    if (!reviewers.length) {
+      for (const command of runReviewerCommands(runCfg)) {
+        reviewers.push({
+          command,
+          source: "run",
+          actor: toActor(command, "reviewer"),
+        });
+      }
     }
     return {
       coders,
@@ -1410,7 +1453,7 @@ export class Dispatcher {
     for (const entry of [...this.children.values()]) {
       if (entry.child !== undefined || entry.pid <= 0 || pidAlive(entry.pid)) continue;
       this.children.delete(entry.id);
-      if (entry.probe) this.roleProbing.delete(entry.role);
+      if (entry.probeKey) this.downProbing.delete(entry.probeKey);
       if (this.pendingClaim === entry.id) this.pendingClaim = undefined;
       const baseline = entry.baselineAttempts ?? 0;
       const cleanup =
@@ -1601,9 +1644,14 @@ export class Dispatcher {
    * `resolved`; the view adds dispatcher state, liveness and bounds.
    */
   private admissionCtx(resolved: ResolvedCommands, ops: WorkspaceOps): AdmissionContext {
+    const reviewerCommands = new Map(resolved.reviewers.map((entry) => [entry.actor, entry.command]));
     return {
       machine: this.wsr.store.machine,
       actors: [...resolved.coders, ...resolved.reviewers].map((entry) => entry.actor),
+      actorDown: (actor) => {
+        const command = reviewerCommands.get(actor);
+        return command ? this.reviewerCommandDownReason(command) : undefined;
+      },
       clock: this.clock,
       maxAttempts: this.wsr.ws.config.max_attempts,
       fixRounds: resolved.fixRounds,
@@ -1665,6 +1713,7 @@ export class Dispatcher {
               this.filter,
               admission,
             ),
+            resolved,
           ).map((candidate) => {
             const claim = itemById.get(candidate.id)?.claim;
             return {
@@ -1932,7 +1981,7 @@ export class Dispatcher {
     // not either) — the claim lands seconds later and frees the next pick
     while (next.length < 3 && simOnline.size < this.maxIssues) {
       // TE-0707: the simulated pick sees the same down-role gate tick() does
-      const gated = this.gateDownRoleItems(items, ready);
+      const gated = this.gateDownRoleItems(items, ready, resolved);
       const pick = pickNext(
         runCfg,
         state,
@@ -1969,7 +2018,7 @@ export class Dispatcher {
         const candidate = byId.get(id);
         if (!candidate || (candidate.admission && !candidate.admission.ok)) continue;
         // TE-0707: a down role's pushed run is refused on the real tick too
-        if (this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder")) continue;
+        if (this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder", resolved)) continue;
         const pick: Pick = {
           id: candidate.id,
           mode: candidate.mode,
@@ -2028,6 +2077,7 @@ export class Dispatcher {
               this.filter,
               admission,
             ),
+            resolved,
           )
         : [];
     let whyIdle: string | null = null;
@@ -2328,7 +2378,7 @@ export class Dispatcher {
     while (this.enabled && onlineIds.size < this.maxIssues) {
       // TE-0707: a down role's items stay out of the pick — recomputed each
       // pass so a probe just started locks the role's other items again
-      const gated = this.gateDownRoleItems(items, ready);
+      const gated = this.gateDownRoleItems(items, ready, resolved);
       const pick = pickNext(
         runCfg,
         state,
@@ -2414,7 +2464,7 @@ export class Dispatcher {
         : `'${id}' has no dispatch pick in its current state`;
     }
     // TE-0707: a down role refuses its pushes too, until the backoff probe
-    const downReason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder");
+    const downReason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder", resolved);
     if (downReason) return downReason;
     if (candidate.admission && !candidate.admission.ok) {
       return candidate.admission.reasons.join("; ");
@@ -2475,7 +2525,7 @@ export class Dispatcher {
       }
       // TE-0707: a down role refuses its pushes too — checked live so a
       // probe started earlier in this loop locks the next push again
-      const downReason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder");
+      const downReason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder", resolved);
       if (downReason) {
         drop(downReason);
         continue;
@@ -3077,14 +3127,19 @@ export class Dispatcher {
       run: this.runTag,
       // TE-0590: the report names the agent and model without re-parsing argv
       agent: agentName(cmdSpec.command),
+      downCommand: cmdSpec.command,
       ...(model ? { model } : {}),
       ...(now ? { now: true } : {}),
     };
-    // TE-0707: a run started for a down role is its one backoff probe —
-    // the gate refuses the role's other items until this one exits
-    if (this.roleDowns.has(role)) {
+    // TE-0707/TE-0872: a run started for a down subject is its one backoff
+    // probe — the gate refuses that coder role or reviewer command until it exits
+    const probeKey = this.downSubjectKey(role, cmdSpec.command);
+    const probeSubjectDown =
+      role === "reviewer" ? this.commandDowns.has(cmdSpec.command) : this.roleDowns.has(role);
+    if (probeSubjectDown) {
       activeEntry.probe = true;
-      this.roleProbing.add(role);
+      activeEntry.probeKey = probeKey;
+      this.downProbing.add(probeKey);
     }
     this.children.set(pick.id, activeEntry);
 
@@ -3116,9 +3171,9 @@ export class Dispatcher {
       })
       .catch((err: Error) => {
         this.children.delete(pick.id);
-        if (activeEntry.probe) this.roleProbing.delete(role);
+        if (activeEntry.probeKey) this.downProbing.delete(activeEntry.probeKey);
         if (this.pendingClaim === pick.id) this.pendingClaim = undefined;
-        this.recordFailure(role, pick.id, err.message);
+        this.recordFailure(role, pick.id, err.message, undefined, activeEntry.downCommand ?? cmdSpec.command);
       });
   }
 
@@ -3203,10 +3258,10 @@ export class Dispatcher {
     } catch (e) {
       out.close();
       this.children.delete(pick.id);
-      if (activeEntry.probe) this.roleProbing.delete(role);
+      if (activeEntry.probeKey) this.downProbing.delete(activeEntry.probeKey);
       if (this.pendingClaim === pick.id) this.pendingClaim = undefined;
       if (token && this.baseUrl) void this.closeRemoteSession(this.baseUrl, token);
-      this.recordFailure(role, pick.id, `spawn failed: ${(e as Error).message}`);
+      this.recordFailure(role, pick.id, `spawn failed: ${(e as Error).message}`, undefined, activeEntry.downCommand ?? cmdSpec.command);
       return;
     }
 
@@ -3257,7 +3312,7 @@ export class Dispatcher {
     const finalizeExit = (errOrCode: Error | number | null) => {
       if (!this.children.has(pick.id)) return;
       this.children.delete(pick.id);
-      if (activeEntry.probe) this.roleProbing.delete(role);
+      if (activeEntry.probeKey) this.downProbing.delete(activeEntry.probeKey);
       if (this.pendingClaim === pick.id) this.pendingClaim = undefined;
       const cleanup =
         token && this.baseUrl ? this.closeRemoteSession(this.baseUrl, token) : Promise.resolve();
@@ -3265,10 +3320,12 @@ export class Dispatcher {
         void (async () => {
           try {
             if (errOrCode instanceof Error) {
-              this.recordFailure(role, pick.id, errOrCode.message);
-              // TE-0707: a down role's run failure is the role's fault —
+              const downCommand = activeEntry.downCommand ?? cmdSpec.command;
+              this.recordFailure(role, pick.id, errOrCode.message, undefined, downCommand);
+              // TE-0707/TE-0872: a down subject's run failure is its fault —
               // it never feeds the per-item breaker
-              if (!this.roleDowns.has(role)) this.recordItemFailure(pick.id, errOrCode.message);
+              const subjectDown = role === "reviewer" ? this.commandDowns.has(downCommand) : this.roleDowns.has(role);
+              if (!subjectDown) this.recordItemFailure(pick.id, errOrCode.message);
               return;
             }
             const exitOps = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
@@ -3293,10 +3350,12 @@ export class Dispatcher {
               activeEntry.agent ?? agentName(cmdSpec.command),
             );
             if (errOrCode === 0) {
-              this.failures.set(role, 0);
-              // TE-0707: a working run clears the streak — and a probe's
-              // clean exit puts a down role back in service
-              this.recoverRole(role);
+              const downCommand = activeEntry.downCommand ?? cmdSpec.command;
+              if (role === "reviewer") this.commandFailures.set(downCommand, 0);
+              else this.failures.set(role, 0);
+              // TE-0707/TE-0872: a working run clears the streak — and a probe's
+              // clean exit puts its down role or reviewer command back in service
+              this.recoverRole(role, downCommand);
               // TE-0245: the outcome decides, not the version — a run that
               // claimed, wrote logs and released bumps the version yet ends
               // ready with no submission, and counts as a failed run. A
@@ -3328,10 +3387,12 @@ export class Dispatcher {
               // role's fault, never the item's
               const cause = this.failureCause(activeEntry, log);
               const why = cause ? `exit ${errOrCode}: ${cause}` : `exit ${errOrCode}`;
-              this.recordFailure(role, pick.id, why, cause);
-              // TE-0707: a down role's run failure is the role's fault —
+              const downCommand = activeEntry.downCommand ?? cmdSpec.command;
+              this.recordFailure(role, pick.id, why, cause, downCommand);
+              // TE-0707/TE-0872: a down subject's run failure is its fault —
               // it never feeds the per-item breaker
-              if (!heldByLiveOther && !askedDuringRun && !this.roleDowns.has(role))
+              const subjectDown = role === "reviewer" ? this.commandDowns.has(downCommand) : this.roleDowns.has(role);
+              if (!heldByLiveOther && !askedDuringRun && !subjectDown)
                 this.recordItemFailure(pick.id, why);
             }
           } finally {
@@ -4082,16 +4143,50 @@ export class Dispatcher {
     return cause ? cause.slice(0, ROLE_CAUSE_MAX) : undefined;
   }
 
+  private downSubjectKey(role: "coder" | "reviewer", command?: string): string {
+    return role === "reviewer" && command ? `reviewer:${command}` : role;
+  }
+
+  private reviewerCommandLabel(command: string): string {
+    const model = commandModel(command);
+    return `${agentName(command)}${model ? ` --model ${model}` : ""}`;
+  }
+
   /**
-   * TE-0707: while a role is down, picks for its items refuse with this
-   * reason — except when the backoff has elapsed and no probe run is in
-   * flight, when one run may start to retest the role.
+   * TE-0872: one reviewer command's down answer. A due backoff window with
+   * no probe in flight answers undefined — that command may run once.
    */
-  private roleDownReason(role: "coder" | "reviewer"): string | undefined {
+  private reviewerCommandDownReason(command: string): string | undefined {
+    const down = this.commandDowns.get(command);
+    if (!down) return undefined;
+    const retryAt = Date.parse(down.next_retry_at);
+    const probeKey = this.downSubjectKey("reviewer", command);
+    if (!this.downProbing.has(probeKey) && Number.isFinite(retryAt) && this.clock.now() >= retryAt) {
+      return undefined;
+    }
+    return `reviewer command ${this.reviewerCommandLabel(command)} down: ${down.cause}`;
+  }
+
+  /**
+   * TE-0707/TE-0872: while a role is down, picks for its items refuse with
+   * this reason. For reviewers the role answer exists only when every
+   * configured command is down; one due command probe still lifts the gate.
+   */
+  private roleDownReason(role: "coder" | "reviewer", resolved?: ResolvedCommands): string | undefined {
+    if (role === "reviewer") {
+      const reviewers = (resolved ?? this.resolveCommands()).reviewers;
+      if (!reviewers.length) return undefined;
+      if (!reviewers.every((entry) => this.commandDowns.has(entry.command))) return undefined;
+      if (reviewers.some((entry) => this.reviewerCommandDownReason(entry.command) === undefined)) {
+        return undefined;
+      }
+      const down = this.roleDowns.get("reviewer");
+      return down ? `role reviewer down: ${down.cause}` : "role reviewer down: every reviewer command is down";
+    }
     const down = this.roleDowns.get(role);
     if (!down) return undefined;
     const retryAt = Date.parse(down.next_retry_at);
-    if (!this.roleProbing.has(role) && Number.isFinite(retryAt) && this.clock.now() >= retryAt) {
+    if (!this.downProbing.has(role) && Number.isFinite(retryAt) && this.clock.now() >= retryAt) {
       return undefined;
     }
     return `role ${role} down: ${down.cause}`;
@@ -4106,11 +4201,15 @@ export class Dispatcher {
    * TE-0707: the board view pickNext sees — a down role's items are filtered
    * out so nothing starts for it, except when the backoff lets one probe run.
    */
-  private gateDownRoleItems(items: RunItem[], ready: string[]): { items: RunItem[]; ready: string[] } {
-    if (!this.roleDowns.size) return { items, ready };
+  private gateDownRoleItems(
+    items: RunItem[],
+    ready: string[],
+    resolved: ResolvedCommands,
+  ): { items: RunItem[]; ready: string[] } {
+    if (!this.roleDowns.size && !this.commandDowns.size) return { items, ready };
     const itemsById = new Map(items.map((entry) => [entry.id, entry]));
     const gated = (entry: RunItem | undefined) =>
-      !!entry && this.roleDownReason(this.itemPickRole(entry)) !== undefined;
+      !!entry && this.roleDownReason(this.itemPickRole(entry), resolved) !== undefined;
     return {
       items: items.filter((entry) => !gated(entry)),
       ready: ready.filter((id) => !gated(itemsById.get(id))),
@@ -4123,10 +4222,11 @@ export class Dispatcher {
    */
   private applyRoleDownGate<T extends { mode?: string; admission?: { ok: boolean; reasons: string[] } }>(
     candidates: T[],
+    resolved: ResolvedCommands,
   ): T[] {
-    if (!this.roleDowns.size) return candidates;
+    if (!this.roleDowns.size && !this.commandDowns.size) return candidates;
     return candidates.map((candidate) => {
-      const reason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder");
+      const reason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder", resolved);
       if (!reason) return candidate;
       return {
         ...candidate,
@@ -4141,7 +4241,7 @@ export class Dispatcher {
    * role's fault: their per-item counts clear and an automatic breaker block
    * on one of them lifts with a Log line naming the fault.
    */
-  private roleDown(role: "coder" | "reviewer", count: number, cause: string): void {
+  private roleDown(role: "coder" | "reviewer", count: number, cause: string, offReason?: string): void {
     const nextRetryAt = new Date(this.clock.now() + this.roleDownBackoffMs[0]).toISOString();
     this.roleDowns.set(role, {
       role,
@@ -4153,10 +4253,50 @@ export class Dispatcher {
     this.emit("dispatch_role_down", { role, cause, retries: 0, next_retry_at: nextRetryAt });
     this.emit("dispatch_off", {
       role,
-      reason: `${role} command failed ${count} times in a row — ${cause}`,
+      reason: offReason ?? `${role} command failed ${count} times in a row — ${cause}`,
       cause,
     });
-    this.clearStreakItems(role, cause);
+    this.clearStreakItems(role, cause, `role ${role}`);
+  }
+
+  private allReviewerCommandsDown(): boolean {
+    const reviewers = this.resolveCommands().reviewers;
+    return reviewers.length > 0 && reviewers.every((entry) => this.commandDowns.has(entry.command));
+  }
+
+  /**
+   * TE-0872: one reviewer command goes down on its own failure streak. The
+   * role-down marker appears only when every configured reviewer command is down.
+   */
+  private reviewerCommandDown(command: string, count: number, cause: string): void {
+    const nextRetryAt = new Date(this.clock.now() + this.roleDownBackoffMs[0]).toISOString();
+    this.commandDowns.set(command, {
+      role: "reviewer",
+      command,
+      cause,
+      since: this.clock.iso(),
+      retries: 0,
+      next_retry_at: nextRetryAt,
+    });
+    const label = this.reviewerCommandLabel(command);
+    this.emit("dispatch_command_down", {
+      role: "reviewer",
+      command: label,
+      cause,
+      retries: 0,
+      next_retry_at: nextRetryAt,
+    });
+    this.clearStreakItems(this.downSubjectKey("reviewer", command), cause, `reviewer command ${label}`);
+    if (this.allReviewerCommandsDown() && !this.roleDowns.has("reviewer")) {
+      const reviewerCount = this.resolveCommands().reviewers.length;
+      const total = [...this.commandFailures.values()].reduce((sum, n) => sum + n, 0);
+      this.roleDown(
+        "reviewer",
+        Math.max(count, total),
+        cause,
+        reviewerCount === 1 ? undefined : `every reviewer command is down — ${cause}`,
+      );
+    }
   }
 
   /**
@@ -4165,9 +4305,9 @@ export class Dispatcher {
    * block one of them earned lifts with a Log line naming the fault. A
    * block the human or an agent set by hand stays.
    */
-  private clearStreakItems(role: "coder" | "reviewer", cause: string): void {
-    const streak = this.roleStreakItems.get(role);
-    this.roleStreakItems.delete(role);
+  private clearStreakItems(subjectKey: string, cause: string, label: string): void {
+    const streak = this.roleStreakItems.get(subjectKey);
+    this.roleStreakItems.delete(subjectKey);
     if (!streak?.size) return;
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const AUTO_BLOCK = "two failed dispatch runs";
@@ -4210,7 +4350,7 @@ export class Dispatcher {
           try {
             await this.wsr.store.annotate(itemId, {
               heading: "Log",
-              lines: [`- ${this.clock.iso()} daemon unblocked — role ${role} down: ${cause}`],
+              lines: [`- ${this.clock.iso()} daemon unblocked — ${label} down: ${cause}`],
             });
             return;
           } catch {
@@ -4221,8 +4361,18 @@ export class Dispatcher {
     }
   }
 
-  /** TE-0707: a successful run clears the role's down state and its streak memory. */
-  private recoverRole(role: "coder" | "reviewer"): void {
+  /** TE-0707/TE-0872: a successful run clears its down state and its streak memory. */
+  private recoverRole(role: "coder" | "reviewer", command?: string): void {
+    if (role === "reviewer" && command) {
+      this.roleStreakItems.delete(this.downSubjectKey(role, command));
+      this.commandFailures.set(command, 0);
+      const commandDown = this.commandDowns.delete(command);
+      if (!commandDown) return;
+      this.emit("dispatch_command_up", { role, command: this.reviewerCommandLabel(command) });
+      if (this.roleDowns.delete(role)) this.emit("dispatch_role_up", { role });
+      this.persist();
+      return;
+    }
     this.roleStreakItems.delete(role);
     if (!this.roleDowns.delete(role)) return;
     this.persist();
@@ -4239,9 +4389,30 @@ export class Dispatcher {
       throw new ValidationError("role must be 'coder' or 'reviewer'");
     }
     const down = this.roleDowns.get(normalized);
+    if (normalized === "reviewer") {
+      const commandDowns = [...this.commandDowns.values()];
+      if (!down && !commandDowns.length) throw new NotFoundError(`role '${normalized}' is not down`);
+      this.roleDowns.delete(normalized);
+      this.commandDowns.clear();
+      for (const key of [...this.downProbing]) {
+        if (key.startsWith("reviewer:")) this.downProbing.delete(key);
+      }
+      for (const key of [...this.roleStreakItems.keys()]) {
+        if (key.startsWith("reviewer:")) this.roleStreakItems.delete(key);
+      }
+      this.commandFailures.clear();
+      this.failures.set(normalized, 0);
+      this.persist();
+      this.emit("dispatch_role_reset", { role: normalized });
+      this.persistLever(
+        "dispatch_role_reset",
+        `role ${normalized} reset — was down: ${down?.cause ?? commandDowns[0]?.cause ?? "command down"}`,
+      );
+      return;
+    }
     if (!down) throw new NotFoundError(`role '${normalized}' is not down`);
     this.roleDowns.delete(normalized);
-    this.roleProbing.delete(normalized);
+    this.downProbing.delete(normalized);
     this.roleStreakItems.delete(normalized);
     this.failures.set(normalized, 0);
     this.persist();
@@ -4254,9 +4425,66 @@ export class Dispatcher {
     return [...this.roleDowns.values()].map((down) => ({ ...down }));
   }
 
-  private recordFailure(role: string, itemId: string, why: string, cause?: string): void {
+  private recordFailure(role: string, itemId: string, why: string, cause?: string, command?: string): void {
     const fault = (cause ?? why).slice(0, ROLE_CAUSE_MAX);
     const roleName = role === "reviewer" ? "reviewer" : "coder";
+    if (roleName === "reviewer" && command) {
+      const streakKey = this.downSubjectKey("reviewer", command);
+      const commandDown = this.commandDowns.get(command);
+      if (commandDown) {
+        // a probe run failed — the command is still broken; push its retry out
+        commandDown.retries += 1;
+        commandDown.cause = fault;
+        commandDown.next_retry_at = new Date(
+          this.clock.now() +
+            this.roleDownBackoffMs[Math.min(commandDown.retries, this.roleDownBackoffMs.length - 1)],
+        ).toISOString();
+        this.emit("dispatch_fail", {
+          id: itemId,
+          role: roleName,
+          failures: (this.commandFailures.get(command) ?? 0) + 1,
+          error: why,
+        });
+        this.emit("dispatch_command_down", {
+          role: roleName,
+          command: this.reviewerCommandLabel(command),
+          cause: fault,
+          retries: commandDown.retries,
+          next_retry_at: commandDown.next_retry_at,
+        });
+        const aggregate = this.roleDowns.get("reviewer");
+        if (aggregate && this.allReviewerCommandsDown()) {
+          aggregate.retries += 1;
+          aggregate.cause = fault;
+          const retryTimes = this.resolveCommands().reviewers
+            .map((entry) => this.commandDowns.get(entry.command))
+            .filter((down): down is CommandDown => !!down)
+            .map((down) => Date.parse(down.next_retry_at))
+            .filter(Number.isFinite);
+          if (retryTimes.length) aggregate.next_retry_at = new Date(Math.min(...retryTimes)).toISOString();
+          this.emit("dispatch_role_down", {
+            role: roleName,
+            cause: fault,
+            retries: aggregate.retries,
+            next_retry_at: aggregate.next_retry_at,
+          });
+        }
+        this.persist();
+        return;
+      }
+      const count = (this.commandFailures.get(command) ?? 0) + 1;
+      this.commandFailures.set(command, count);
+      this.failures.set("reviewer", Math.max(0, ...this.commandFailures.values()));
+      const streak = this.roleStreakItems.get(streakKey) ?? new Set<string>();
+      streak.add(itemId);
+      this.roleStreakItems.set(streakKey, streak);
+      this.emit("dispatch_fail", { id: itemId, role: roleName, failures: count, error: why });
+      // TE-0872: the third consecutive failure marks this command down;
+      // other reviewer commands stay available in their configured order
+      if (count >= 3) this.reviewerCommandDown(command, count, fault);
+      this.persist();
+      return;
+    }
     if (this.roleDowns.has(roleName)) {
       // a probe run failed — the role is still broken; push the retry out
       const down = this.roleDowns.get(roleName)!;

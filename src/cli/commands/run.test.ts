@@ -398,6 +398,78 @@ describe("first-task readiness", () => {
     }
   }, 30_000);
 
+  it("selects the same ordered reviewer as the dispatcher for the same item", async () => {
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-reviewer-order-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(join(wsRoot, ".teamengage"), { recursive: true });
+    writeFileSync(join(wsRoot, ".teamengage", "workspace.yaml"), "name: ws\nprefix: WS\nmode: overlay\n");
+    const script = (name: string) => {
+      const path = join(tempHome, name);
+      writeFileSync(path, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+      return path;
+    };
+    const coder = `${script("coder-agent")} --model gemini-3-pro`;
+    const sonnet = `${script("sonnet-review")} --model claude-sonnet-5-6`;
+    const swe = `${script("swe-review")} --model swe-2-1-high`;
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(tempHome, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder: ${JSON.stringify(coder)}\n  reviewer:\n    - ${JSON.stringify(sonnet)}\n    - ${JSON.stringify(swe)}\n`,
+    );
+
+    let submittedModel = "swe-2-flash-medium";
+    const reviewItem = () => ({
+      id: "RUN-0002",
+      status: "in_review",
+      title: "review me",
+      submitted_model: submittedModel,
+      claim: { holder: "author@test#aa11", machine: "test" },
+    });
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (body: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method === "GET" && url.pathname === "/api/workspace") {
+        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "strict" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/items") return json([reviewItem()]);
+      if (req.method === "GET" && url.pathname === "/api/next") return json([]);
+      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
+      return json({ error: "not_found", message: url.pathname }, 404);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => ({
+      pid: process.pid,
+      port,
+      token: "tok-api",
+      started: new Date().toISOString(),
+    });
+    try {
+      const sweWork = await captureStdout(() => runCmd(["--dry-run", "--filter", "RUN-0002"], tempHome));
+      expect(sweWork.code).toBe(0);
+      expect(sweWork.text).toContain('would review RUN-0002 "review me" with sonnet-review');
+
+      submittedModel = "claude-sonnet-5-6";
+      const sonnetWork = await captureStdout(() => runCmd(["--dry-run", "--filter", "RUN-0002"], tempHome));
+      expect(sonnetWork.code).toBe(0);
+      expect(sonnetWork.text).toContain('would review RUN-0002 "review me" with swe-review');
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      server.close();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("reads a registered workspace without starting the daemon", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -765,4 +837,107 @@ describe("runCmd hello model", () => {
     });
     expect(body).not.toHaveProperty("model");
   });
+
+  it("opens the live review with the first permitted backup reviewer's command and model (TE-0872)", async () => {
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-reviewer-backup-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(wsRoot, { recursive: true });
+    const script = (name: string) => {
+      const path = join(tempHome, name);
+      writeFileSync(path, `#!/usr/bin/env bash\necho ${name} >> ${join(tempHome, "started.txt")}\nexit 0\n`, {
+        mode: 0o755,
+      });
+      return path;
+    };
+    const coder = `${script("coder-agent")} --model gemini-3-pro`;
+    const sonnet = `${script("sonnet-review")} --model claude-sonnet-5-6`;
+    const swe = `${script("swe-review")} --model swe-2-1-high`;
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(tempHome, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder: ${JSON.stringify(coder)}\n  reviewer:\n    - ${JSON.stringify(sonnet)}\n    - ${JSON.stringify(swe)}\n`,
+    );
+
+    let reviewed = false;
+    const item = () => ({
+      id: "RUN-0002",
+      status: "in_review",
+      title: "review me",
+      submitted_model: "claude-sonnet-5-6",
+      claim: { holder: "author@test#aa11", machine: "test" },
+      ...(reviewed
+        ? {
+            ai_review: {
+              verdict: "ok",
+              summary: "ok",
+              reviewed_by: "rev@test#bbbb",
+              reviewed_at: "2026-11-23T00:00:00.000Z",
+            },
+          }
+        : {}),
+    });
+    let body: Record<string, unknown> | undefined;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (response: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(response));
+      };
+      if (req.method === "GET" && url.pathname === "/api/workspace") {
+        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "strict" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/handoff") return json({ behind: 0 });
+      if (req.method === "GET" && url.pathname === "/api/items") return json([item()]);
+      if (req.method === "GET" && url.pathname === "/api/next") return json([]);
+      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
+      if (req.method === "POST" && url.pathname === "/agent/hello") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(chunk as Buffer));
+        req.on("end", () => {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, unknown>;
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("token tok-run\nsession s-run\n");
+        });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/agent/pid") {
+        reviewed = true;
+        return json({});
+      }
+      if (req.method === "POST" && url.pathname === "/agent/bye") return json({});
+      return json({ error: "not_found", message: url.pathname }, 404);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => ({
+      pid: process.pid,
+      port,
+      token: "tok-api",
+      started: new Date().toISOString(),
+    });
+    try {
+      const code = await runCmd([], tempHome);
+      expect(code).toBe(0);
+      expect(body).toMatchObject({
+        agent: "swe-review-review",
+        role: "reviewer",
+        label: "RUN-0002",
+        model: "swe-2-1-high",
+      });
+      const started = join(tempHome, "started.txt");
+      expect(existsSync(started)).toBe(true);
+      expect(readFileSync(started, "utf8")).toBe("swe-review\n");
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      server.close();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

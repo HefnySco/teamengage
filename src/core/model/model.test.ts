@@ -13,6 +13,7 @@ import {
   turnOf,
   isStale,
   parseDuration,
+  RunConfig,
   ConflictError,
   ForbiddenError,
   InvalidTransitionError,
@@ -212,6 +213,42 @@ describe("Actor (TE-0385 / K4)", () => {
     clock.advance(60_000);
     expect(actorLiveness({ value: false, observed_at: clock.iso() }, 60_000, clock)).toBe("dead");
     expect(actorLiveness(undefined, 60_000, clock)).toBe("dead");
+  });
+});
+
+describe("RunConfig reviewer entries (TE-0872)", () => {
+  it("accepts run.reviewer as a string and keeps the old single-command shape", () => {
+    const parsed = RunConfig.parse({ reviewer: "claude -p --model sonnet" });
+    expect(parsed.reviewer).toBe("claude -p --model sonnet");
+    expect(parsed.reviewer_backups).toEqual([]);
+  });
+
+  it("accepts run.reviewer as an ordered list: first is the default, the rest are backups", () => {
+    const parsed = RunConfig.parse({
+      reviewer: [
+        "claude -p --model claude-sonnet-5-6",
+        "devin -p --model swe-2-1-high",
+        "devin -p --model swe-2-1-max",
+      ],
+    });
+    expect(parsed.reviewer).toBe("claude -p --model claude-sonnet-5-6");
+    expect(parsed.reviewer_backups).toEqual([
+      "devin -p --model swe-2-1-high",
+      "devin -p --model swe-2-1-max",
+    ]);
+  });
+
+  it("keeps the ordered entries when machine.yaml's parsed run block is parsed again", () => {
+    const once = RunConfig.parse({
+      reviewer: ["claude -p --model claude-sonnet-5-6", "devin -p --model swe-2-1-high"],
+    });
+    const twice = RunConfig.parse(once);
+    expect(twice.reviewer).toBe("claude -p --model claude-sonnet-5-6");
+    expect(twice.reviewer_backups).toEqual(["devin -p --model swe-2-1-high"]);
+  });
+
+  it("refuses an empty reviewer list", () => {
+    expect(() => RunConfig.parse({ reviewer: [] })).toThrow();
   });
 });
 
