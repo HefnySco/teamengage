@@ -39,12 +39,20 @@ function appDoc(
   );
 }
 
+function skillDoc(name: string): string {
+  return (
+    `---\nid: ${name}\nname: ${name}\ndescription: ${name} skill\nstatus: done\n` +
+    `---\n\n## Steps\n\n${name}\n`
+  );
+}
+
 async function makeWorkspace(
   name: string,
   prefix: string,
   packs: string,
   apps: Record<string, string>,
   extraYaml = "",
+  files: Record<string, string> = {},
 ): Promise<Fixture> {
   const root = join(home, name);
   const plans = join(root, ".teamengage");
@@ -56,6 +64,11 @@ async function makeWorkspace(
   );
   for (const [file, text] of Object.entries(apps)) {
     const abs = join(root, "apps", file);
+    mkdirSync(join(abs, ".."), { recursive: true });
+    writeFileSync(abs, text);
+  }
+  for (const [file, text] of Object.entries(files)) {
+    const abs = join(root, file);
     mkdirSync(join(abs, ".."), { recursive: true });
     writeFileSync(abs, text);
   }
@@ -199,6 +212,68 @@ describe("rename, alias, removal and reload (TE-0859)", () => {
     // alpha's Apps are untouched by beta's reload
     expect(dir.get("alpha:sim")).toBeDefined();
     expect(dir.get("alpha:solo")).toBeDefined();
+  });
+
+  it("a single-file reload drops a removed App that lost its id to a skill", async () => {
+    const delta = await makeWorkspace(
+      "delta",
+      "D",
+      "apps, teamengage",
+      { "database.app.md": appDoc("database", { aliases: ["db"] }) },
+      "",
+      { "skills/database/SKILL.md": skillDoc("database") },
+    );
+    fixtures.delete("delta");
+    const dir = new AppDirectory([{ workspace: delta.name, index: () => delta.store.idx }]);
+    const appFile = join(delta.root, "apps", "database.app.md");
+    const skillFile = join(delta.root, "skills", "database", "SKILL.md");
+    expect(dir.get("delta:database")).toBeDefined();
+    expect(delta.store.idx.get("database")!.path).toContain("SKILL.md");
+    await delta.store.reloadDocument(skillFile);
+    rmSync(appFile);
+    await delta.store.reloadDocument(appFile);
+    expect(dir.get("delta:database")).toBeUndefined();
+    expect(dir.entries().some((e) => e.workspace === "delta")).toBe(false);
+  });
+
+  it("reloadDocument applies edits, renames and removals without a full reindex", async () => {
+    const eps = await makeWorkspace(
+      "epsilon",
+      "E",
+      "apps, teamengage",
+      {
+        "database.app.md": appDoc("database"),
+        "solo.app.md": appDoc("solo", { aliases: ["solo-old"] }),
+      },
+      "",
+      { "skills/database/SKILL.md": skillDoc("database") },
+    );
+    fixtures.delete("epsilon");
+    const dir = new AppDirectory([{ workspace: eps.name, index: () => eps.store.idx }]);
+    const soloFile = join(eps.root, "apps", "solo.app.md");
+    const dbFile = join(eps.root, "apps", "database.app.md");
+    const skillFile = join(eps.root, "skills", "database", "SKILL.md");
+    expect(eps.store.idx.get("database")!.path).toContain("SKILL.md");
+
+    writeFileSync(soloFile, appDoc("solo", { title: "Solo edited", aliases: ["solo-new"] }));
+    await eps.store.reloadDocument(soloFile);
+    expect(dir.get("epsilon:solo")?.aliases).toEqual(["solo-new"]);
+
+    writeFileSync(soloFile, appDoc("solo-two", { aliases: ["solo-two-alias"] }));
+    await eps.store.reloadDocument(soloFile);
+    expect(dir.get("epsilon:solo")).toBeUndefined();
+    expect(dir.get("epsilon:solo-two")?.aliases).toEqual(["solo-two-alias"]);
+
+    await eps.store.reloadDocument(skillFile);
+    writeFileSync(dbFile, appDoc("datastore", { aliases: ["db2"] }));
+    await eps.store.reloadDocument(dbFile);
+    expect(dir.get("epsilon:database")).toBeUndefined();
+    expect(dir.get("epsilon:datastore")?.aliases).toEqual(["db2"]);
+
+    rmSync(dbFile);
+    await eps.store.reloadDocument(dbFile);
+    expect(dir.get("epsilon:datastore")).toBeUndefined();
+    expect(dir.entries().map((e) => e.qualified)).toEqual(["epsilon:solo-two"]);
   });
 });
 

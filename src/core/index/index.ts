@@ -1183,6 +1183,7 @@ export class Index {
       }
       const existing = this.items.get(id);
       if (existing && existing.path !== rel) this.recordNodeCollision(existing, meta, p);
+      this.dropDuplicateNodes(rel);
       this.items.set(id, {
         meta: meta as ItemMeta,
         pack: packName,
@@ -1577,6 +1578,7 @@ export class Index {
         break;
       }
     }
+    this.dropDuplicateNodes(rel);
     this.invalidFiles.delete(path);
     this.derive();
   }
@@ -2354,6 +2356,10 @@ export class Index {
       if (st !== undefined && FLIGHT_PHASES.has(phaseOf(PACK, st) ?? "")) return true;
     }
     return false;
+  }
+
+  private dropDuplicateNodes(path: string): void {
+    this.duplicateNodes = this.duplicateNodes.filter((item) => item.path !== path);
   }
 
   /**
