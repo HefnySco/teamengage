@@ -234,10 +234,10 @@ export const WorkspaceConfig = z
     /**
      * GL-0361: which model may review which work. `deep`/`quick` are model
      * ids a session declares at hello. Three rules apply when set: the
-     * reviewer must declare a model; its model must differ from the
+     * reviewer must declare a model; its model family must differ from the
      * submitter's (always required anyway); an item at or above
      * deep_from_tier needs the deep model, a lower item the quick or the
-     * deep model. Unset = the different-model rule only.
+     * deep model. Unset = the different-family rule only.
      */
     review_models: z
       .object({

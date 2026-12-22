@@ -5,6 +5,7 @@ import { KERNEL_PHASES } from "../pack/schema.js";
 import { phaseStatus, deliveryType } from "../pack/load.js";
 import { planPauseReason } from "../index/pause.js";
 import { normalizeAgentName, sessionIdMatches } from "../model/session.js";
+import { modelFamily } from "../model/model-family.js";
 import type { Actor, Capability } from "../model/actor.js";
 import type { RunConfig } from "../model/workspace.js";
 import type { AutonomyLevel, ReviewDepth } from "../policy/policy.js";
@@ -228,8 +229,8 @@ export function actorOfCommand(
 
 /**
  * TE-0225: may a reviewer actor with this model review the item?
- * Two gates, same order as the state machine: the DE-0161 different-model
- * rule refuses only a proven same-model clash (either side unknown → the
+ * Two gates, same order as the state machine: the DE-0161 different-family
+ * rule refuses only a proven same-family clash (either side unknown → the
  * review stands), then GL-0361 review_models — a declared model, deep at or
  * above deep_from_tier, quick or deep below.
  */
@@ -238,7 +239,13 @@ export function reviewerModelAllowed(
   item: RunItem,
   reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier },
 ): boolean {
-  if (item.submitted_model !== undefined && model === item.submitted_model) return false;
+  if (
+    item.submitted_model !== undefined &&
+    model !== undefined &&
+    modelFamily(model) === modelFamily(item.submitted_model)
+  ) {
+    return false;
+  }
   if (!reviewModels) return true;
   if (!model) return false;
   // TE-0799: an effective review:deep policy forces the deep model at any
@@ -404,7 +411,7 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
     }
     case REVIEW_MODE: {
       // TE-0225 → TE-0386: the reviewer actor's own model answers — a
-      // proven same-model clash or a review_models miss refuses
+      // proven same-family clash or a review_models miss refuses
       if (reviewerModelAllowed(actor.model, item, ctx.reviewModels)) {
         passed.push(`reviewer model ${actor.model ?? "undeclared"} allowed`);
       } else {

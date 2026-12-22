@@ -6,6 +6,7 @@ export * from "./claim.js";
 export * from "./decision.js";
 export * from "./event.js";
 export * from "./session.js";
+export * from "./model-family.js";
 export * from "./workspace.js";
 // ActorKind is exported explicitly — claim.js already exports its own
 // narrower (agent|human) ActorKind, and a `export *` would make both

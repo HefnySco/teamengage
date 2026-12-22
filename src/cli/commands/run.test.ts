@@ -240,8 +240,16 @@ describe("first-task readiness", () => {
       RunConfig.parse({ coder: "echo --model same-model", reviewer: "echo --model same-model" }),
       ws,
     );
-    expect(conflict.problems.join("\n")).toContain("matches the coder model");
-    expect(conflict.problems.join("\n")).toContain("different model");
+    expect(conflict.problems.join("\n")).toContain("same model family");
+    expect(conflict.problems.join("\n")).toContain("different model family");
+
+    const familyConflict = runSetupCheck(
+      RunConfig.parse({ coder: "echo --model swe-2-flash-medium", reviewer: "echo --model swe-2-high" }),
+      ws,
+    );
+    expect(familyConflict.problems.join("\n")).toContain("same model family");
+    expect(familyConflict.problems.join("\n")).toContain("swe-2-flash-medium");
+    expect(familyConflict.problems.join("\n")).toContain("swe-2-high");
 
     const constrained = { ...ws, review_models: { deep: "deep-model", quick: "quick-model" } };
     const mismatch = runSetupCheck(

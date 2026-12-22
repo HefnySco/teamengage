@@ -17,6 +17,7 @@ import {
 } from "../../core/config/config.js";
 import { RunConfig, parseDuration, type WorkspaceRegistryEntry } from "../../core/model/workspace.js";
 import { PACK, type Tier } from "../../core/model/item.js";
+import { modelFamily } from "../../core/model/model-family.js";
 import { Index, type IndexedItem } from "../../core/index/index.js";
 import { parseTouches, touchesOverlap, type Touch } from "../../core/index/overlap.js";
 import { targetsOverlap } from "../../core/claims/claims.js";
@@ -413,9 +414,15 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
   }
   const coderModel = cfg.coder ? commandModel(cfg.coder) : undefined;
   const reviewerModel = cfg.reviewer ? commandModel(cfg.reviewer) : undefined;
-  if (cfg.coder && cfg.reviewer && coderModel && reviewerModel && coderModel === reviewerModel) {
+  if (
+    cfg.coder &&
+    cfg.reviewer &&
+    coderModel &&
+    reviewerModel &&
+    modelFamily(coderModel) === modelFamily(reviewerModel)
+  ) {
     problems.push(
-      `reviewer model '${reviewerModel}' matches the coder model — set run.reviewer to a different model; the daemon refuses same-model reviews`,
+      `reviewer model '${reviewerModel}' is in the same model family as coder model '${coderModel}' — set run.reviewer to a different model family; the daemon refuses same-family reviews`,
     );
   }
   if (cfg.reviewer && ws.review_models) {

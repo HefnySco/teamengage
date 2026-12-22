@@ -58,7 +58,7 @@ interface SeedItem {
   uses?: string[];
   capacity?: number;
   targets?: string[];
-  aiReview?: { verdict: "ok" | "issues"; summary: string; note?: string };
+  aiReview?: { verdict: "ok" | "issues"; summary: string; note?: string; reviewerModel?: string };
 }
 
 async function makeWs(
@@ -97,7 +97,7 @@ async function makeWs(
       ? `targets: [${item.targets.map((target) => JSON.stringify(target)).join(", ")}]\n`
       : "";
     const reviewYaml = item.aiReview
-      ? `ai_review:\n  verdict: ${item.aiReview.verdict}\n  summary: "${item.aiReview.summary}"\n${item.aiReview.note ? `  note: "${item.aiReview.note}"\n` : ""}  reviewed_by: rev@test#1111\n  reviewed_at: "2026-11-23T00:00:00.000Z"\n`
+      ? `ai_review:\n  verdict: ${item.aiReview.verdict}\n  summary: "${item.aiReview.summary}"\n${item.aiReview.note ? `  note: "${item.aiReview.note}"\n` : ""}  reviewed_by: rev@test#1111\n  reviewed_at: "2026-11-23T00:00:00.000Z"\n${item.aiReview.reviewerModel ? `  reviewer_model: ${item.aiReview.reviewerModel}\n` : ""}`
       : "";
     writeFileSync(
       join(plans, "items", prefix, `${item.id}.md`),
@@ -4343,6 +4343,62 @@ describe("coder and reviewer commands picked per item (TE-0225)", () => {
       "true --model deep-model",
     );
     expect(starts.every((s) => s.data.role === "reviewer")).toBe(true);
+  });
+});
+
+describe("model family review rule (TE-0871)", () => {
+  it("the reviewer queue hides submissions from the reviewer's model family", async () => {
+    const wsr = await makeWs(``, [
+      { id: "WS-0001", status: "in_review", submittedModel: "swe-2-flash-medium" },
+      { id: "WS-0002", status: "in_review", submittedModel: "swe-2-high" },
+      { id: "WS-0003", status: "in_review", submittedModel: "claude-sonnet-5-6" },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const reviewer = sessions.hello("fam-reviewer", { role: "reviewer", model: "swe-2-max" });
+    const ids = ops.next(50, undefined, reviewer).map((i) => i.meta.id);
+    expect(ids).toContain("WS-0003");
+    expect(ids).not.toContain("WS-0001");
+    expect(ids).not.toContain("WS-0002");
+  });
+
+  it("auto-accept does not use a review from the submitter's model family", async () => {
+    const wsr = await makeWs(
+      `autonomy: solo\nauto_accept_after: 1m\nreview_models:\n  deep: claude-sonnet-5-6\n  quick: swe-2-high\n  deep_from_tier: heavy\n`,
+      [
+        {
+          id: "WS-0001",
+          status: "in_review",
+          tier: "standard",
+          submittedModel: "swe-2-flash-medium",
+          aiReview: { verdict: "ok", summary: "ok", reviewerModel: "swe-2-high" },
+        },
+        {
+          id: "WS-0002",
+          status: "in_review",
+          tier: "standard",
+          submittedModel: "swe-2-flash-medium",
+          aiReview: { verdict: "ok", summary: "ok", reviewerModel: "claude-sonnet-5-6" },
+        },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const sameFamily = ops.index.get("WS-0001")!;
+    const otherFamily = ops.index.get("WS-0002")!;
+    expect(ops.modelRuleOk(sameFamily)).toBe(false);
+    expect(ops.modelRuleOk(otherFamily)).toBe(true);
+    const reviewModels = wsr.ws.config.review_models;
+    wsr.ws.config.review_models = undefined;
+    expect(ops.modelRuleOk(sameFamily)).toBe(false);
+    expect(ops.modelRuleOk(otherFamily)).toBe(true);
+    wsr.ws.config.review_models = reviewModels;
+    expect(ops.autoAcceptAt(sameFamily)).toBeUndefined();
+    expect(ops.autoAcceptAt(otherFamily)).toBeTruthy();
+    expect(ops.autoAcceptDue(Date.now())).toContain("WS-0002");
+    expect(ops.autoAcceptDue(Date.now())).not.toContain("WS-0001");
+
+    const res = await ops.batch("accept", { ids: ["WS-0001", "WS-0002"] });
+    expect(res.done).toEqual(["WS-0002"]);
+    expect(res.skipped).toEqual([{ id: "WS-0001", reason: "no review by a different model" }]);
   });
 });
 

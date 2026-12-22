@@ -24,20 +24,20 @@ run:
   fix_rounds: 1    # an "issues" review goes back to the coder this many times
 ```
 
-Use a different model for the reviewer than for the coder: the point is a
-second opinion. Three models are in play: the **coder** model (the `coder:`
-command in `machine.yaml`), and two **reviewer** models named in
+Use a different model family for the reviewer than for the coder: the point
+is a second opinion. Three models are in play: the **coder** model (the
+`coder:` command in `machine.yaml`), and two **reviewer** models named in
 `review_models` in the workspace's `workspace.yaml` — `deep` for items at or
 above `deep_from_tier` (default heavy), `quick` for lower items. The coder
-model must differ from both reviewer models — the daemon refuses a review
-from the submitter's model. The two reviewers run as the `lens-deep` and
-`lens-quick` agent files (`model:` line in each), or as two `reviewer`
-commands routed by item tier — `scout` sends a heavy item to `lens-deep`
-and a lighter item to `lens-quick`. With `review_models` unset only the
-different-model rule applies and one reviewer is enough. The advisor
-follows the same different-model rule — it may not advise on an item its
-own model submitted. Each command gets its prompt as the last argument, or
-wherever you write `"$TE_PROMPT"`. Use `"$TE_PROMPT"` when a flag takes a
+model family must differ from both reviewer model families — the daemon
+refuses a review from the submitter's model family. The two reviewers run as
+the `lens-deep` and `lens-quick` agent files (`model:` line in each), or as
+two `reviewer` commands routed by item tier — `scout` sends a heavy item to
+`lens-deep` and a lighter item to `lens-quick`. With `review_models` unset
+only the different-family rule applies and one reviewer is enough. The
+advisor keeps the existing different-model rule — it may not advise on an
+item its own model submitted. Each command gets its prompt as the last
+argument, or wherever you write `"$TE_PROMPT"`. Use `"$TE_PROMPT"` when a flag takes a
 list of values, like Claude's `--allowedTools`, or the prompt ends up in
 that list. Any CLI that takes a prompt and can run
 `curl` and `git` works.
@@ -84,7 +84,7 @@ also separates setup gaps from task-selection gaps:
 - no `run.coder` — set it in `~/.teamengage/machine.yaml`;
 - the coder or reviewer executable is missing — install it or fix the command;
 - no reviewer — the submission waits for your manual review;
-- the reviewer model matches the coder model — choose a different reviewer model;
+- the reviewer model family matches the coder model family — choose a different reviewer model;
 - a skill link or Devin write scope is missing — run the install command the
   check names.
 

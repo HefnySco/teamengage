@@ -11,6 +11,7 @@ import type {
   Tier,
 } from "../model/item.js";
 import { nextTier, tierRank } from "../model/item.js";
+import { modelFamily } from "../model/model-family.js";
 import type { Event } from "../model/event.js";
 import type { SessionProtocolUsage } from "../metrics/protocol.js";
 import {
@@ -613,8 +614,8 @@ function requireHumanOrDaemon(actor: Actor, action: string): void {
 
 /**
  * Peer review of a submission is a *second opinion*: agent-only, never
- * the holder, and never the same model (DE-0161) — a model reviewing its
- * own output would just manufacture a trust marker. The reviewer key is
+ * the holder, and never the same model family (DE-0161) — a model reviewing
+ * its own output would just manufacture a trust marker. The reviewer key is
  * its declared model, falling back to its agent name when undeclared;
  * the submitter key is meta.submitted_model, falling back to the holder's
  * agent name. Either side unknown → the review stands.
@@ -629,9 +630,9 @@ function requireReviewer(actor: Actor, ctx: TransitionCtx, action: string, meta:
   const nameOf = (session: string) => session.split("@")[0];
   const submitter = meta.submitted_model ?? (ctx.claim ? nameOf(ctx.claim.holder) : undefined);
   const reviewer = actor.model ?? nameOf(actor.session);
-  if (submitter && reviewer === submitter) {
+  if (submitter && reviewer && modelFamily(reviewer) === modelFamily(submitter)) {
     throw new ForbiddenError(
-      `${action}: the reviewer must be a different model — ${reviewer} submitted this work`,
+      `${action}: the reviewer must be a different model family — reviewer ${reviewer}, submitter ${submitter}`,
     );
   }
   // GL-0361: review_models — a declared model, gated by the item's tier

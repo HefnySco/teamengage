@@ -14,7 +14,7 @@ exports[`context-gated paths > a review with findings replaces the findings chec
 
 exports[`context-gated paths > a reviewer with a different declared model may review 1`] = `"→ in_review | sw:Review | Δai_review={"verdict":"ok","reviewed_by":"agent-two@desktop#b2b2","r..."`;
 
-exports[`context-gated paths > a reviewer with the same declared model is refused 1`] = `"✗ ForbiddenError: review: the reviewer must be a different model — swe-2-high submitted this work"`;
+exports[`context-gated paths > a reviewer with the same declared model is refused 1`] = `"✗ ForbiddenError: review: the reviewer must be a different model family — reviewer swe-2-high, submitter swe-2-high"`;
 
 exports[`context-gated paths > a same-tier session may not vet a light-authored draft 1`] = `"✗ ForbiddenError: vet needs a session above light tier (declare tier at hello)"`;
 

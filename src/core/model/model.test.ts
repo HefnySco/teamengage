@@ -23,6 +23,7 @@ import {
   Actor,
   actorLiveness,
   actorOfSession,
+  modelFamily,
 } from "./index.js";
 import { FakeClock } from "../clock/clock.js";
 
@@ -289,6 +290,30 @@ describe("parseDuration", () => {
   it("rejects garbage", () => {
     expect(() => parseDuration("soon")).toThrow();
     expect(() => parseDuration("24")).toThrow();
+  });
+});
+
+describe("modelFamily", () => {
+  it.each([
+    ["swe-2-flash-medium", "swe"],
+    ["swe-2-high", "swe"],
+    ["swe-2-max", "swe"],
+    ["swe-2-1-high", "swe"],
+    ["claude-sonnet-5-6", "sonnet"],
+    ["claude-sonnet-5.6", "sonnet"],
+    ["claude-sonnet-5-6-medium", "sonnet"],
+    ["sonnet", "sonnet"],
+    ["claude-opus-5-6", "opus"],
+    ["claude-haiku-4-5", "haiku"],
+    ["gemini-2.5-pro", "gemini"],
+  ])("%s → %s", (model, family) => {
+    expect(modelFamily(model)).toBe(family);
+  });
+
+  it("keeps an unknown id's full normalized name", () => {
+    expect(modelFamily("model-x")).toBe("model-x");
+    expect(modelFamily("model.x")).toBe("model-x");
+    expect(modelFamily("model-x")).not.toBe(modelFamily("model-y"));
   });
 });
 

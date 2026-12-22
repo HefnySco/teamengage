@@ -12,6 +12,7 @@ import {
   parseDispatchFilter,
   pickNext,
   promptFor,
+  reviewerModelAllowed,
   type AdmissionContext,
   type Mode,
   type RunItem,
@@ -582,6 +583,29 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
       claim: { holder: "a@box#1", machine: "box" },
     });
     expect(admitAny(unmarked, "review", { ...ctx, actors: [makeActor(), reviewer()] }).ok).toBe(true);
+  });
+
+  it("reviewerModelAllowed compares model families, not full model ids", () => {
+    const sweItem = makeItem("WS-0001", "in_review", { submitted_model: "swe-2-flash-medium" });
+    expect(reviewerModelAllowed("swe-2-high", sweItem)).toBe(false);
+    expect(reviewerModelAllowed("swe-2-max", { ...sweItem, submitted_model: "swe-2-high" })).toBe(false);
+    expect(reviewerModelAllowed("claude-sonnet-5-6", sweItem)).toBe(true);
+    expect(
+      reviewerModelAllowed("swe-2-1-high", { ...sweItem, submitted_model: "claude-sonnet-5-6" }),
+    ).toBe(true);
+    expect(
+      reviewerModelAllowed("claude-sonnet-5-6", { ...sweItem, submitted_model: "claude-opus-5-6" }),
+    ).toBe(true);
+  });
+
+  it("reviewerModelAllowed keeps unknown and undeclared models on the old rule", () => {
+    const unknown = makeItem("WS-0001", "in_review", { submitted_model: "model-x" });
+    expect(reviewerModelAllowed("model-x", unknown)).toBe(false);
+    expect(reviewerModelAllowed("model.x", unknown)).toBe(false);
+    expect(reviewerModelAllowed("model-y", unknown)).toBe(true);
+    expect(reviewerModelAllowed(undefined, unknown)).toBe(true);
+    const undeclared = makeItem("WS-0002", "in_review");
+    expect(reviewerModelAllowed("swe-2-high", undeclared)).toBe(true);
   });
 
   it("resume matches a dead claim held by any configured coder name (TE-0225)", () => {

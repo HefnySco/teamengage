@@ -1413,6 +1413,20 @@ describe("review must come from a different model (DE-0161)", () => {
     ).toThrow(/different model/);
   });
 
+  it("a review by the same model family is refused and names both models", () => {
+    const sub = submittedBy({ ...agent, model: "swe-2-flash-medium" });
+    const sameFamily: Actor = { ...agent2, model: "swe-2-high" };
+    let message = "";
+    try {
+      transition(sub.meta, { type: "review", verdict: "ok" }, sameFamily, ctx({ claim: claimOf() }));
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain("different model family");
+    expect(message).toContain("swe-2-high");
+    expect(message).toContain("swe-2-flash-medium");
+  });
+
   it("a different declared model reviews fine", () => {
     const sub = submittedBy({ ...agent, model: "swe-2" });
     const r = transition(

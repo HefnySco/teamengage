@@ -214,6 +214,7 @@ import {
   type ReviewDepth,
 } from "../../core/policy/policy.js";
 import type { Claim } from "../../core/model/claim.js";
+import { modelFamily } from "../../core/model/model-family.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
 import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
 import {
@@ -1858,15 +1859,16 @@ export class WorkspaceOps {
     // widens this one call
     const focusApps = this.focusAppIdSet(session, scope);
     if (session?.role === "reviewer") {
-      // DE-0161: the reviewer must be a different model — hide submissions
-      // the same model produced (model id, or agent name as the fallback)
+      // DE-0161: the reviewer must be a different model family — hide
+      // submissions the same family produced (model id, or agent name as
+      // the fallback)
       const mine = session.model ?? session.agent;
       return [...this.index.items.values()]
         .filter((i) => i.meta.status === REVIEW_STATUS && !i.meta.archived)
         .filter((i) => i.claim?.holder !== session.id) // never your own submission
         .filter((i) => {
           const submitter = i.meta.submitted_model ?? i.claim?.holder.split("@")[0];
-          return !submitter || submitter !== mine;
+          return !submitter || modelFamily(submitter) !== modelFamily(mine);
         })
         // GL-0361: review_models — only items this model may review
         .filter((i) => {
@@ -10808,19 +10810,25 @@ export class WorkspaceOps {
   }
 
   /**
-   * GL-0362: when review_models is set, an ok review only counts toward
-   * auto-accept (and batch accept) when it names a reviewer_model that
-   * differs from submitted_model and is the right class for the item's
-   * tier. A review from before the rule existed has no reviewer_model and
-   * never qualifies.
+   * GL-0362: an ok review counts toward auto-accept (and batch accept) only
+   * when its reviewer_model is not the submitter's family. When review_models
+   * is set, the review must also name a reviewer_model of the right class
+   * for the item's tier; a review from before the rule existed has no
+   * reviewer_model and never qualifies.
    */
   modelRuleOk(it: IndexedItem): boolean {
-    const rm = this.wsr.ws.config.review_models;
-    if (!rm) return true;
     const m = it.meta;
     const rv = m.ai_review;
+    if (
+      m.submitted_model &&
+      rv?.reviewer_model &&
+      modelFamily(rv.reviewer_model) === modelFamily(m.submitted_model)
+    ) {
+      return false;
+    }
+    const rm = this.wsr.ws.config.review_models;
+    if (!rm) return true;
     if (!rv?.reviewer_model) return false;
-    if (m.submitted_model && rv.reviewer_model === m.submitted_model) return false;
     if (tierRank(m.tier) >= tierRank(rm.deep_from_tier)) {
       return rv.reviewer_model === rm.deep;
     }
