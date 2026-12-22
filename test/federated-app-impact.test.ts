@@ -513,20 +513,30 @@ describe("federated App impact report (TE-0867)", () => {
   });
 
   it("a current grant that omits version prints revision provenance without the version numbers", async () => {
-    const noVersionGrant =
-      `---\nid: sim\ntitle: Simulator\nstatus: active\nkind: module\nversion: 3\n` +
-      `repo: shared-repo\nrun: ./owner-run.sh\n` +
-      `publishes:\n  - to: [consumer]\n    fields: [title, run, repo]\n    sections: [Endpoints]\n` +
-      `---\n\n## Endpoints\nconnect v3\n`;
-    writeFileSync(join(ownerRoot, "apps", "sim.app.md"), noVersionGrant);
-    await ctx.workspaces.get("owner")!.store.reindex();
-    commitAll(ownerRoot, "publish without the version field");
+    // the redaction is the private-workspace grant gate — in an open
+    // workspace the version reads like every other stored field (TE-0875),
+    // so this probe closes the producer workspace for its duration
+    const yamlFile = join(ownerRoot, ".teamengage", "workspace.yaml");
+    const yamlBefore = readFileSync(yamlFile, "utf8");
+    writeFileSync(yamlFile, `${yamlBefore}private: true\n`);
+    try {
+      const noVersionGrant =
+        `---\nid: sim\ntitle: Simulator\nstatus: active\nkind: module\nversion: 3\n` +
+        `repo: shared-repo\nrun: ./owner-run.sh\n` +
+        `publishes:\n  - to: [consumer]\n    fields: [title, run, repo]\n    sections: [Endpoints]\n` +
+        `---\n\n## Endpoints\nconnect v3\n`;
+      writeFileSync(join(ownerRoot, "apps", "sim.app.md"), noVersionGrant);
+      await ctx.workspaces.get("owner")!.store.reindex();
+      commitAll(ownerRoot, "publish without the version field");
 
-    const r = await impact();
-    expect(r.error).toBe(false);
-    expect(r.text).toMatch(/from revision sha256 [0-9a-f]{12}/);
-    expect(r.text).toMatch(/to revision sha256 [0-9a-f]{12}/);
-    expect(r.text).not.toMatch(/from revision 2 \(/);
-    expect(r.text).not.toMatch(/to revision 3 \(/);
+      const r = await impact();
+      expect(r.error).toBe(false);
+      expect(r.text).toMatch(/from revision sha256 [0-9a-f]{12}/);
+      expect(r.text).toMatch(/to revision sha256 [0-9a-f]{12}/);
+      expect(r.text).not.toMatch(/from revision 2 \(/);
+      expect(r.text).not.toMatch(/to revision 3 \(/);
+    } finally {
+      writeFileSync(yamlFile, yamlBefore);
+    }
   });
 });

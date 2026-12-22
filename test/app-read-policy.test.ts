@@ -12,7 +12,10 @@ import type { DaemonCtx, WorkspaceRuntime } from "../src/daemon/server/context.j
 import type { AgentBinding } from "../src/mcp/server/mcp.js";
 import { snapshotWriteContext } from "../src/mcp/server/mcp.js";
 import { appReadAccess, isToolResult, opsFor } from "../src/mcp/tools/read.js";
-import { AppAccess, type AppReadRequestContext } from "../src/daemon/links/app-access.js";
+import { AppAccess, appNode, type AppReadRequestContext } from "../src/daemon/links/app-access.js";
+import { appLinkOverlays, composeAppLink } from "../src/daemon/links/app-overlay.js";
+import { resolveLinkRevisionInput } from "../src/daemon/links/app-revisions.js";
+import { createHash } from "node:crypto";
 import { validate } from "../src/core/validate/validate.js";
 
 /**
@@ -429,6 +432,148 @@ describe("the App read policy separates discovery, projection and denial (TE-086
       writeFileSync(file, before);
     }
     expect(access().read("open:open-app", request).ok).toBe(true);
+  });
+
+  it("a private workspace stays closed when its workspace.yaml cannot be read or validated (TE-0875)", () => {
+    const owner = fixtures.get("owner")!;
+    const file = join(owner.root, ".teamengage", "workspace.yaml");
+    const before = readFileSync(file, "utf8");
+    // the probe: the ungranted read must stay forbidden and the granted read
+    // must not widen — a broken file may carry private: true, so it fails
+    // closed to the grant gate instead of opening every section
+    const probe = () => {
+      const ungranted = access().read("owner:private-app", request);
+      expect(ungranted.ok).toBe(false);
+      if (!ungranted.ok) expect(ungranted.code).toBe("FORBIDDEN");
+      expect(JSON.stringify(ungranted)).not.toContain("private hidden detail");
+      const granted = access().read("owner:contract", request);
+      expect(granted.ok).toBe(true);
+      if (granted.ok) {
+        expect(granted.projection.workspaceOpen).toBeUndefined();
+        const wire = JSON.stringify(granted.projection);
+        expect(wire).toContain("Public purpose text");
+        expect(wire).not.toContain("private producer note");
+        expect(wire).not.toContain("secret-run-command");
+      }
+    };
+    probe();
+    try {
+      writeFileSync(file, "name: [unclosed\n");
+      probe();
+    } finally {
+      writeFileSync(file, before);
+    }
+    try {
+      writeFileSync(file, `${before}memory_from: nope\n`);
+      probe();
+    } finally {
+      writeFileSync(file, before);
+    }
+    probe();
+  });
+
+  it("a broken workspace.yaml closes an open workspace too, and a missing file stays open (TE-0875)", () => {
+    const open = fixtures.get("open")!;
+    const file = join(open.root, ".teamengage", "workspace.yaml");
+    const before = readFileSync(file, "utf8");
+    expect(access().read("open:open-app", request).ok).toBe(true);
+    try {
+      // the open default is a reading of a valid file, not a guess: a file
+      // that exists but cannot be validated may carry private: true
+      writeFileSync(file, `${before}memory_from: nope\n`);
+      const denied = access().read("open:open-app", request);
+      expect(denied.ok).toBe(false);
+      if (!denied.ok) expect(denied.code).toBe("FORBIDDEN");
+    } finally {
+      writeFileSync(file, before);
+    }
+    expect(access().read("open:open-app", request).ok).toBe(true);
+    try {
+      // no file holds no private key — the open default applies
+      rmSync(file);
+      const read = access().read("open:open-app", request);
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(read.projection.workspaceOpen).toBe(true);
+    } finally {
+      writeFileSync(file, before);
+    }
+    expect(access().read("open:open-app", request).ok).toBe(true);
+  });
+
+  it("an open workspace answers a pinned foreign read without a grant (TE-0875)", async () => {
+    // the producer history: revision 1 committed at setup, then revision 2 —
+    // the live document carries no publishes grant at all and the workspace
+    // has no private key. Before TE-0875 the live read succeeded here while
+    // the pinned link answered 'not published'.
+    const v1 =
+      `---\nid: tool\ntitle: Tool\nstatus: active\nkind: module\nversion: 1\n` +
+      `run: pin-run-command\n---\n\n## Endpoints\npin endpoints v1\n\n## Private\npin owner note\n`;
+    const pinOwner = await makeWorkspace("pinowner", "N", "teamengage, apps", {
+      "apps/tool.app.md": v1,
+    });
+    const pinConsumer = await makeWorkspace(
+      "pinconsumer",
+      "J",
+      "teamengage, apps",
+      { "apps/adapter.app.md": `---\nid: adapter\ntitle: Adapter\nstatus: active\nkind: module\n---\n\n## Notes\nlocal\n` },
+    );
+    try {
+      const v1Sha = createHash("sha256").update(v1).digest("hex");
+      const v2 = v1.replace("version: 1", "version: 2").replace("pin endpoints v1", "pin endpoints v2");
+      writeFileSync(join(pinOwner.root, "apps", "tool.app.md"), v2);
+      await pinOwner.store.reindex();
+      execFileSync("git", ["add", "-A"], { cwd: pinOwner.root });
+      execFileSync("git", ["commit", "-m", "revision 2"], { cwd: pinOwner.root });
+      writeFileSync(
+        join(pinConsumer.root, "apps", "adapter.app.md"),
+        `---\nid: adapter\ntitle: Adapter\nstatus: active\nkind: module\n` +
+          `links:\n  - name: sitl\n    target: pinowner:tool\n    pin: {version: 1, sha256: "${v1Sha}"}\n` +
+          `---\n\n## Notes\nlocal\n`,
+      );
+      await pinConsumer.store.reindex();
+
+      const node = appNode(pinConsumer.store.idx, "adapter");
+      if (!node) throw new Error("consumer app missing");
+      const overlay = appLinkOverlays("pinconsumer:adapter", node.meta).find((o) => o.name === "sitl");
+      if (!overlay?.pin) throw new Error("pinned link missing");
+      const pinSources = [...fixtures.values()].map((f) => ({
+        workspace: f.name,
+        index: () => f.store.idx,
+      }));
+      const input = await resolveLinkRevisionInput({
+        target: overlay.target,
+        pin: overlay.pin,
+        consumerWorkspace: "pinconsumer",
+        sources: pinSources,
+      });
+      const pinAccess = new AppAccess(pinSources);
+      const pinRequest: AppReadRequestContext = {
+        consumerWorkspace: "pinconsumer",
+        writeWorkspace: "pinconsumer",
+      };
+      const link = composeAppLink(overlay, (r) => pinAccess.read(r, pinRequest), input);
+      if (link.producer.state !== "current") {
+        throw new Error(`the pinned read must answer in an open workspace: ${JSON.stringify(link.producer)}`);
+      }
+      // every stored part of the pinned bytes except links and publishes
+      expect(link.producer.version).toBe(1);
+      const part = (name: string) => link.producer.state === "current"
+        ? link.producer.parts.find((x) => x.name === name)?.value
+        : undefined;
+      expect(part("Endpoints")).toBe("pin endpoints v1\n");
+      expect(part("Private")).toBe("pin owner note\n");
+      expect(part("run")).toBe("pin-run-command");
+      expect(part("publishes")).toBeUndefined();
+      expect(JSON.stringify(link.producer.parts)).not.toContain('"publishes"');
+      // the revision numbers are visible like every other stored field —
+      // the same gate answers the pinned selection and the latest revision
+      expect(link.revisions.selected).toMatchObject({ version: 1, sha256: v1Sha });
+      expect(link.revisions.latest).toMatchObject({ version: 2 });
+      expect(link.revisions.newer).toBe(true);
+    } finally {
+      fixtures.delete("pinowner");
+      fixtures.delete("pinconsumer");
+    }
   });
 
   it("an App whose id another document wins is still read as the App", async () => {

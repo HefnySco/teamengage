@@ -10,9 +10,11 @@ import {
   appNode,
   grantMatches,
   nameList,
+  producerWorkspaceClosed,
   projection,
   projectionBody,
   publicationGrants,
+  publishedParts,
   selectedFields,
   selectedSections,
   type AppReadFailure,
@@ -32,11 +34,14 @@ import type { AppDirectory, AppDirectoryEntry, AppDirectorySource } from "./app-
  * release (a build record's artifact hash) is a different identity — it
  * never enters this list, and this list never verifies one.
  *
- * A pinned read is a git object read on the producer side. The pinned bytes
- * are filtered through the producer's CURRENT publication grant — a revoked
- * or narrowed grant applies to old revisions too. A pin that no content
- * answers — unknown, removed or inaccessible — is an explicit gap; the
- * latest revision is never silently substituted.
+ * A pinned read is a git object read on the producer side. TE-0875: the
+ * pinned bytes follow the same open/private rule as a live read — an open
+ * workspace exposes every stored part of them except links and publishes,
+ * while a private workspace filters them through the producer's CURRENT
+ * publication grant, so a revoked or narrowed grant applies to old
+ * revisions too. A pin that no content answers — unknown, removed or
+ * inaccessible — is an explicit gap; the latest revision is never silently
+ * substituted.
  */
 
 /** The revision identity of one document content — what a pin names and what a read reports. */
@@ -252,13 +257,19 @@ function currentMetaOf(item: IndexedItem): Record<string, unknown> {
 const grantsIncludeVersion = (grants: ReturnType<typeof publicationGrants>): boolean =>
   grants.flatMap((g) => nameList(g.fields)).some((f) => f.toLowerCase() === "version");
 
-/** The producer owner sees every stored field; a foreign consumer sees only the granted ones. */
+/**
+ * The producer owner sees every stored field. TE-0875: a foreign consumer in
+ * an open workspace sees `version` like every other stored field; only a
+ * private workspace narrows the answer to what a matching grant names.
+ */
 function versionPublishedToConsumer(
   item: IndexedItem,
+  index: Index,
   producerWorkspace: string,
   consumerWorkspace: string,
 ): boolean {
   if (sameWorkspaceName(producerWorkspace, consumerWorkspace)) return true;
+  if (!producerWorkspaceClosed(index)) return true;
   const grants = publicationGrants(currentMetaOf(item)).filter((g) =>
     grantMatches(g, consumerWorkspace),
   );
@@ -269,9 +280,11 @@ function versionPublishedToConsumer(
  * Read one App document at its pinned revision. The pin resolves against the
  * derived revision list of the producer's own file; the bytes come from the
  * working tree or from a git object, never from the consumer's tree. The
- * pinned projection is filtered through the producer's CURRENT grant — the
- * live indexed metadata decides what is published at all, exactly as a live
- * read does, so a revoked or narrowed grant applies to old revisions too.
+ * pinned projection follows the live read's open/private rule: an open
+ * producer workspace exposes every stored part of the pinned bytes except
+ * links and publishes, and a private one filters them through the producer's
+ * CURRENT grant — the live indexed metadata decides what is published at
+ * all, so a revoked or narrowed grant applies to old revisions too.
  */
 export async function readPinnedAppRevision(args: {
   pin: AppRevisionPin;
@@ -369,10 +382,29 @@ export async function readPinnedAppRevision(args: {
     return { ok: true, projection: full, revision: revisionOf(matched) };
   }
 
-  // foreign read: the producer's CURRENT grant decides — permission first,
-  // then the same field and section selection a live read would apply
+  // foreign read: TE-0875 applies the same open/private rule a live read
+  // follows. In an open workspace the pinned projection holds every stored
+  // part of the pinned bytes except links and publishes, and the CURRENT
+  // grants only mark the stable parts — a grant is never the gate there.
   const liveMeta = currentMetaOf(item);
   const grants = publicationGrants(liveMeta).filter((g) => grantMatches(g, consumerWorkspace));
+  if (!producerWorkspaceClosed(index)) {
+    const open = projection(
+      entry,
+      selectedFields(
+        meta,
+        Object.keys(meta).filter((k) => !["links", "publishes"].includes(k.toLowerCase())),
+      ),
+      sections.map((s) => ({ heading: s.heading, body: projectionBody(s.body) })),
+    );
+    open.workspaceOpen = true;
+    const published = publishedParts(meta, { sections }, grants);
+    if (published) open.published = published;
+    return { ok: true, projection: open, revision: revisionOf(matched) };
+  }
+
+  // a private workspace: the producer's CURRENT grant decides — permission
+  // first, then the same field and section selection a live read would apply
   if (!grants.length) {
     return fail(
       "FORBIDDEN",
@@ -468,7 +500,7 @@ export async function resolveLinkRevisionInput(args: {
   };
   const latest = indexedRevisionOf(
     item,
-    versionPublishedToConsumer(item, entry.workspace, args.consumerWorkspace),
+    versionPublishedToConsumer(item, index, entry.workspace, args.consumerWorkspace),
   );
   if (!args.pin) return { latest };
   const pinned = await readPinnedAppRevision({

@@ -243,11 +243,17 @@ old bytes come from the producer, never from the consumer's tree. The
 producer's revision list maps each `(version, sha256)` to the commit
 that holds it; a pinned read resolves `apps/<id>.app.md` at that
 commit — a git object read on the producer side — and composes the
-same published projection from that revision's bytes. If the producer
-can no longer produce that revision — the file was rewritten outside
-the recorded commits, history was rewritten, or the publication
-dropped the revision — the read returns an explicit "pinned revision
-unavailable" gap naming the pin. It never silently substitutes the
+projection from that revision's bytes. The pinned read follows the
+same open/private rule as the live read: an open producer workspace
+exposes every stored part of the pinned bytes except `links` and
+`publishes`; a private workspace filters them through the producer's
+CURRENT publication grant, so a narrowed or revoked grant applies to
+old revisions too, and the revision version number crosses only where
+the same rule publishes it. If the producer can no longer produce
+that revision — the file was rewritten outside the recorded commits,
+history was rewritten, or the publication dropped the revision — the
+read returns an explicit "pinned revision unavailable" gap naming the
+pin. It never silently substitutes the
 latest revision, and the gap does not block reads of the App's other
 facts; E6-10 counts it in the impact report.
 

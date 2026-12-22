@@ -9,6 +9,7 @@ import { APPS_PACK } from "../../core/pack/load.js";
 import { appDocumentTypeIds } from "../../core/ops/apps.js";
 import type { Index, IndexedItem } from "../../core/index/index.js";
 import { loadWorkspaceConfig, sameWorkspaceName } from "../../core/config/config.js";
+import { NotFoundError } from "../../core/model/errors.js";
 import { AppDirectory, type AppDirectoryEntry, type AppDirectorySource } from "./app-directory.js";
 
 /**
@@ -314,8 +315,8 @@ export class AppAccess {
     // TE-0875: an open workspace answers with every stored part except links
     // (the producer's own consumer notes) and publishes (the owner's policy).
     // The grants no longer narrow the read — they mark the stable parts. A
-    // missing or unreadable workspace.yaml holds no private key, so the
-    // workspace is open; only a present value can close it.
+    // missing workspace.yaml holds no private key, so the workspace is open;
+    // a present file that cannot be read or validated fails closed.
     if (!producerWorkspaceClosed(index)) {
       const fields = selectedFields(
         meta,
@@ -368,15 +369,17 @@ export class AppAccess {
 
 /**
  * TE-0875: the producer workspace's privacy, re-read on every foreign read so
- * a changed flag takes effect like a changed grant. A missing or unreadable
- * workspace.yaml holds no private key — the open default applies. A present
+ * a changed flag takes effect like a changed grant. A missing workspace.yaml
+ * holds no private key — the open default applies. A file that exists but
+ * cannot be read or validated fails closed: it may carry `private: true`,
+ * and a broken file must never open what the owner closed. A present
  * non-boolean value fails closed.
  */
-function producerWorkspaceClosed(index: Index): boolean {
+export function producerWorkspaceClosed(index: Index): boolean {
   try {
     return workspacePrivacy(loadWorkspaceConfig(index.plansDir).private).closed;
-  } catch {
-    return false;
+  } catch (error) {
+    return !(error instanceof NotFoundError);
   }
 }
 
@@ -385,9 +388,9 @@ function producerWorkspaceClosed(index: Index): boolean {
  * stability marks of an open read. Only parts the document really holds can
  * be marked; a grant that names a missing part marks nothing there.
  */
-function publishedParts(
+export function publishedParts(
   meta: Record<string, unknown>,
-  item: IndexedItem,
+  item: Pick<IndexedItem, "sections">,
   grants: AppPublicationGrant[],
 ): AppPublishedParts | undefined {
   if (!grants.length) return undefined;
