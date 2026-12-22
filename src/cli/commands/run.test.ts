@@ -591,6 +591,92 @@ describe("first-task readiness", () => {
     }
   }, 30_000);
 
+  it("selects the dispatcher's reviewer command for the same workspace item", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+    const { resolveWorkspace } = await import("../../core/config/config.js");
+    const { commandModel } = await import("../../core/dispatch/selector.js");
+    const { Dispatcher } = await import("../../daemon/dispatch/dispatch.js");
+    const { SessionRegistry } = await import("../../daemon/sessions/sessions.js");
+    const { PlansStore } = await import("../../daemon/store/store.js");
+
+    const comparePick = async (submittedModel: string, backupWins: boolean) => {
+      const tempHome = mkdtempSync(join(tmpdir(), "te-run-dispatch-compare-"));
+      try {
+        const wsRoot = join(tempHome, "wsroot");
+        const plans = join(wsRoot, ".teamengage");
+        mkdirSync(join(plans, "items", "WS"), { recursive: true });
+        const script = (name: string) => {
+          const path = join(tempHome, name);
+          writeFileSync(path, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+          return path;
+        };
+        const coder = `${script("coder-agent")} --model gemini-3-pro`;
+        const workspaceFirst = `${script("workspace-first-review")} --model claude-sonnet-5-6`;
+        const workspaceBackup = `${script("workspace-backup-review")} --model swe-2-1-high`;
+        const machineReviewer = `${script("machine-fallback-review")} --model gemini-3-flash`;
+        const expectedCommand = backupWins ? workspaceBackup : workspaceFirst;
+        const configured = [workspaceFirst, workspaceBackup, machineReviewer];
+        mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+        writeFileSync(
+          join(tempHome, ".teamengage", "machine.yaml"),
+          `name: test\nrun:\n  coder: ${JSON.stringify(coder)}\n  reviewer: ${JSON.stringify(machineReviewer)}\n`,
+        );
+        writeFileSync(join(tempHome, ".teamengage", "workspaces.yaml"), `workspaces:\n  ws:\n    root: ${wsRoot}\n`);
+        writeFileSync(
+          join(plans, "workspace.yaml"),
+          `name: ws\nprefix: WS\nresources:\n  self: { kind: git, path: ., worktree: false }\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: reviewer, command: ${JSON.stringify(workspaceFirst)} }\n    - { role: reviewer, command: ${JSON.stringify(workspaceBackup)} }\n`,
+        );
+        writeFileSync(
+          join(plans, "items", "WS", "WS-0001.md"),
+          `---\nid: WS-0001\ntype: task\ntitle: compare reviewer pick\nstatus: in_review\nsubmitted_model: ${submittedModel}\nversion: 1\n---\n\n## Summary\nx\n`,
+        );
+        mkdirSync(join(plans, "claims"), { recursive: true });
+        writeFileSync(
+          join(plans, "claims", "WS-0001.yaml"),
+          `item: WS-0001\nholder: author@test#aa11\nactor: agent\nmachine: test\ntargets: []\nclaimed_at: ${new Date().toISOString()}\nlast_seen: ${new Date().toISOString()}\n`,
+        );
+        execFileSync("git", ["init", "-b", "main"], { cwd: plans });
+        execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
+        execFileSync("git", ["config", "user.name", "t"], { cwd: plans });
+        execFileSync("git", ["add", "-A"], { cwd: plans });
+        execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
+
+        const loaded = resolveWorkspace(wsRoot, { home: tempHome });
+        const store = new PlansStore(loaded, "test");
+        await store.init();
+        const runtime = { ws: loaded, store };
+        const sessions = new SessionRegistry("test");
+        const dispatcher = new Dispatcher(runtime, sessions, tempHome);
+        const dispatchPick = dispatcher.report().next.find((pick) => pick.id === "WS-0001");
+        const dispatchCommand = configured.find(
+          (command) => agentName(command) === dispatchPick?.agent && commandModel(command) === dispatchPick?.model,
+        );
+        expect(dispatchCommand).toBe(expectedCommand);
+
+        const oldRunning = ensureDaemonDeps.runningDaemon;
+        ensureDaemonDeps.runningDaemon = async () => undefined;
+        try {
+          const out = await captureStdout(() => runCmd(["--dry-run", "--filter", "WS-0001"], tempHome));
+          expect(out.code).toBe(0);
+          const runCommand = configured.find((command) => out.text.includes(`with ${agentName(command)}`));
+          expect(runCommand).toBe(expectedCommand);
+          expect(runCommand).toBe(dispatchCommand);
+        } finally {
+          ensureDaemonDeps.runningDaemon = oldRunning;
+        }
+      } finally {
+        rmSync(tempHome, { recursive: true, force: true });
+      }
+    };
+
+    await comparePick("gemini-3-pro", false);
+    await comparePick("claude-sonnet-5-6", true);
+  }, 30_000);
+
   it("reads a registered workspace without starting the daemon", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
