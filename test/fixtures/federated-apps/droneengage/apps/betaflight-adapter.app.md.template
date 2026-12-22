@@ -1,0 +1,35 @@
+---
+id: betaflight-adapter
+title: DroneEngage Betaflight adapter
+status: active
+kind: module
+version: 1
+repo: droneengage-mavlink-fixture
+aliases: [de_betaflight, bf_adapter]
+domains: [betaflight, mavlink, adapter]
+uses: [sitl]
+links:
+  - name: sitl
+    target: betaflight:be-sitl
+    pin: {version: 1, sha256: "__SITL_V1_SHA256__"}
+    purpose: studio integration tests use one stock Betaflight adapter contract
+    domains: [simulation]
+    rules: [never use simulator truth as production feedback]
+    tests: [Contract stock telemetry conversion suite, run virtual UART and hardware UART parity suite]
+    deployment: {interface: versioned-betaflight-contract-v1}
+    compatibility: adapter contract v1 covers stock hardware and SITL
+    endpoints: MSP_SET_RAW_RC, GLOBAL_POSITION_INT, ATTITUDE
+---
+# DroneEngage Betaflight adapter
+
+## Integration specification
+
+The adapter is the one Betaflight interface for DroneEngage. Studio uses this adapter for stock hardware and for SITL. The adapter sends MSP_SET_RAW_RC for pilot input. It reads GLOBAL_POSITION_INT and ATTITUDE for production feedback. It treats host, port and UART wiring as environment settings.
+
+## Production feedback
+
+Only stock firmware messages feed control and status. SITL truth pose, fault controls and MSP2_POSITION_ESTIMATE (0x3013) are diagnostics. Tests may assert on them. The production adapter must not consume them as feedback.
+
+## Contract comparison
+
+The consumer contract is versioned-betaflight-contract-v1. It matches the owner contract when the owner uses stock messages only and keeps the same behavior on stock hardware and SITL.

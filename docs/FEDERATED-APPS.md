@@ -313,7 +313,100 @@ the pin and the read; it does not run releases.
 - The machine overlay stays what it is — a two-party merge for machine
   documents — and is not generalized into the App federation path.
 
-## 9. Decisions for the human
+## 9. E6-12 pilot walkthrough
+
+`test/federated-app-pilot.test.ts` is the repeatable E6-12 walkthrough.
+Its input lives in `test/fixtures/federated-apps/`. The fixture models
+`betaflight:BE-0002` and `betaflight:BE-0013`, but it is synthetic. It
+uses no live Betaflight or DroneEngage checkout, no aircraft hardware,
+no paid agent and no network service.
+
+The test copies the fixture into a temporary home. It moves each
+fixture `workspace.yaml` into `.teamengage/workspace.yaml`, writes the
+pin hash into the consumer App, and registers four workspaces in one
+real daemon:
+
+- `betaflight` — the open producer. It owns `be-sitl`, the standalone
+  SITL App. The test creates two git revisions of `apps/be-sitl.app.md`.
+- `droneengage` — the consumer. It owns `studio` and
+  `betaflight-adapter`. The adapter declares `uses: [sitl]`, and its
+  `sitl` link points at `betaflight:be-sitl` with a pin on revision 1.
+- `other` — a second open workspace with another `flight sim` alias.
+- `closed` — a private workspace with no grant to the consumer.
+
+The MCP session then runs the walkthrough through the real read tools:
+
+1. `hello` binds the session to `droneengage`. `focus` locks the local
+   `betaflight-adapter` and `studio` Apps.
+2. `route {app:"sitl"}` resolves the consumer's declared link. The JSON
+   answer is `status: resolved`, `ref: betaflight:be-sitl`,
+   `via: link`. No manual workspace switch occurs.
+3. `brief droneengage:betaflight-adapter` and `brief droneengage:studio`
+   read the two local specifications. The adapter brief prints
+   `link sitl → betaflight:be-sitl — pinned to revision 1`, the pinned
+   producer selection, and `latest visible revision 2 — newer than the
+   pinned revision`. The same line says that the pin, the local
+   selection and every deployment are unchanged.
+4. `brief betaflight:be-sitl` reads the foreign live revision. The head
+   names `source workspace betaflight, revision 2` and
+   `foreign App: open read, information only`. The stable parts print
+   as `## Contract [betaflight:be-sitl] (published)` and
+   `## Simulation diagnostics [betaflight:be-sitl] (published)`.
+5. The test compares the two sides by content. `MSP_SET_RAW_RC`,
+   `GLOBAL_POSITION_INT` and `ATTITUDE` appear in the adapter contract
+   and in the published owner contract. Both sides state that one stock
+   message contract applies to stock hardware and SITL.
+6. The diagnostic boundary is explicit. The owner says that
+   `MSP2_POSITION_ESTIMATE (0x3013)` is a private diagnostic command,
+   not a stock firmware capability and not ground truth. The consumer
+   says that truth pose, fault controls and 0x3013 are diagnostics only.
+   The production adapter must not consume them as feedback.
+7. `search {text:"MSP_SET_RAW_RC", workspaces:["betaflight","droneengage"]}`
+   returns source-qualified rows for `betaflight:be-sitl` and
+   `droneengage:betaflight-adapter`.
+8. `brief betaflight:be-sitl more=impact` compares revision 1 with
+   revision 2. The report names the changed `run` field and the changed
+   `Contract` section. It names `droneengage:betaflight-adapter` as a
+   pinned consumer, reads the exact pinned bytes, and joins the link
+   assumptions, tests, integration result proof and counted deployment.
+   In the fixture the proof covers both changed surfaces at revision 2,
+   so the upgrade impact is ruled out. The read moves no pin, file,
+   dependency or deployment.
+9. `route {app:"flight sim"}` returns `status: ambiguous` with the
+   qualified choices `betaflight:be-sitl` and `other:flight-sim`.
+10. `brief closed:firmware-internals` fails with `FORBIDDEN` and prints
+    none of the closed document.
+11. The test renames the `betaflight` root away. The next qualified
+    brief fails with `UNAVAILABLE` and prints none of the producer
+    contract. The test then restores the root.
+12. A `note` write to `BE-0002` from the consumer session fails with
+    `CONFLICT`: the item routes to `betaflight`, while the session is
+    bound to `droneengage`. After every read and the failed write, the
+    producer file, the consumer file, the local `DE-0001`/`DE-0002`
+    dependency snapshot, the session workspace and the locked local
+    focus are unchanged.
+
+Run the walkthrough and the gate:
+
+```bash
+npx vitest run test/federated-app-pilot.test.ts
+npm run parity:fast
+```
+
+Expected source-qualified output rules:
+
+- Local consumer text belongs to `[droneengage:<app>]` and is not
+  quoted.
+- Foreign producer body lines start with `> `. Section headings carry
+  `[betaflight:be-sitl]`; stable published parts carry `(published)`.
+- Consumer-side evidence locates `apps/betaflight-adapter.app.md` and
+  `machines/testbench.machine.md` in `droneengage`.
+- Producer-side revision evidence locates `apps/be-sitl.app.md` in
+  `betaflight`.
+- An ambiguity names qualified choices. A denial is `FORBIDDEN`. A
+  missing source is `UNAVAILABLE`. None of them prints hidden content.
+
+## 10. Decisions for the human
 
 1. **Publication granularity** — per-section grants vs per-field grants
    vs whole-document publish. This document assumes per-section as the

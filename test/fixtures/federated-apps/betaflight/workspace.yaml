@@ -1,0 +1,5 @@
+name: betaflight
+prefix: BE
+mode: overlay
+commit: false
+packs: [teamengage, apps]

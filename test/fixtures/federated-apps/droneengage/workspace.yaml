@@ -1,0 +1,7 @@
+name: droneengage
+prefix: DE
+mode: overlay
+commit: false
+packs: [teamengage, ops, apps]
+links:
+  betaflight: __BETAFLIGHT_ROOT__
