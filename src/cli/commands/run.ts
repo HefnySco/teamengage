@@ -15,7 +15,8 @@ import {
   teHome,
   type LoadedWorkspace,
 } from "../../core/config/config.js";
-import { RunConfig, parseDuration, runReviewerCommands, type WorkspaceRegistryEntry } from "../../core/model/workspace.js";
+import { RunConfig, parseDuration, runCoderCommands, runReviewerCommands, type WorkspaceRegistryEntry } from "../../core/model/workspace.js";
+import type { Actor } from "../../core/model/actor.js";
 import { PACK, type Tier } from "../../core/model/item.js";
 import { modelFamily } from "../../core/model/model-family.js";
 import { Index, type IndexedItem } from "../../core/index/index.js";
@@ -83,7 +84,13 @@ const RUN_HELP = `te run — start agents on ready tasks until only you can move
 Configure the agents for this machine in ~/.teamengage/machine.yaml:
 
   run:
-    coder: devin -p --model swe-2-high --permission-mode accept-edits --
+    coder:      # one command, or ordered entries — first is the default
+      - command: claude -p "$TE_PROMPT" --model claude-opus-5-6 --permission-mode acceptEdits
+        tier: heavy
+      - command: devin -p --model swe-2-1-high --permission-mode accept-edits --
+        tier: heavy
+      - command: devin -p --model swe-2-flash-medium --permission-mode accept-edits --
+        tier: standard
     reviewer:   # one command, or an ordered list — first is the default
       - claude -p "$TE_PROMPT" --model claude-sonnet-5-6 --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
       - devin -p --model swe-2-1-high --permission-mode accept-edits --
@@ -380,6 +387,37 @@ export function devinScopeProblems(ws: { name: string; root: string }, home?: st
 }
 
 /**
+ * TEO-0005: the ordered actor pool `te run` admits from, with the command
+ * behind every actor. The dispatcher builds the same actor shape from the
+ * same ordered entries, so one item picks the same coder in both paths.
+ */
+export function runCommandActors(
+  cfg: RunConfig,
+  machine: string,
+  actorCommands = new WeakMap<object, string>(),
+): { actors: Actor[]; actorCommands: WeakMap<object, string> } {
+  const coderActors = runCoderCommands(cfg).map((entry) => {
+    const actor = actorOfCommand(entry.command, {
+      machine,
+      role: "coder",
+      ...(entry.tier ? { tier: entry.tier } : {}),
+    });
+    actorCommands.set(actor, entry.command);
+    return actor;
+  });
+  const reviewerActors = runReviewerCommands(cfg).map((command) => {
+    const actor = actorOfCommand(command, { machine, role: "reviewer" });
+    actorCommands.set(actor, command);
+    return actor;
+  });
+  const actors = [...coderActors, ...reviewerActors];
+  if (cfg.exclude_domains?.length) {
+    for (const actor of actors) actor.exclude_domains = cfg.exclude_domains;
+  }
+  return { actors, actorCommands };
+}
+
+/**
  * The local first-run check. It inspects machine.yaml, PATH, skill links and
  * the generated Devin scope. It never starts an agent and never writes setup.
  */
@@ -404,10 +442,13 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
     }
     taskFiles = markdownTaskFileCount(ws.root, ignore);
   }
-  if (!cfg.coder) {
+  const coderCommands = runCoderCommands(cfg);
+  if (!coderCommands.length) {
     problems.push("coder is not configured — set run.coder in ~/.teamengage/machine.yaml");
   } else {
-    problems.push(...agentCommandPreflight(cfg.coder, "coder", home));
+    for (const entry of coderCommands) {
+      problems.push(...agentCommandPreflight(entry.command, "coder", home));
+    }
   }
   const reviewerCommands = runReviewerCommands(cfg);
   if (!reviewerCommands.length) {
@@ -451,7 +492,9 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
       }
     });
   }
-  const usesDevin = [cfg.coder, ...reviewerCommands].some((cmd) => cmd && agentName(cmd) === "devin");
+  const usesDevin = [...coderCommands.map((entry) => entry.command), ...reviewerCommands].some(
+    (cmd) => agentName(cmd) === "devin",
+  );
   if (usesDevin && workspaceValid) problems.push(...devinScopeProblems(ws, home));
   return { problems, notes, workspaceValid, ...(taskFiles !== undefined ? { taskFiles } : {}) };
 }
@@ -474,8 +517,14 @@ function printDryRunReadiness(opts: {
 }): number {
   const { cfg, ws, items, ready, filter, filterExpr, admission, logDir, maxTasks } = opts;
   const setup = runSetupCheck(cfg, ws, opts.home);
-  const coder = cfg.coder
-    ? `${agentName(cfg.coder)} (model ${commandModel(cfg.coder) ?? "undeclared"})`
+  const coderCommands = runCoderCommands(cfg);
+  const coder = coderCommands.length
+    ? coderCommands
+        .map(
+          (entry) =>
+            `${agentName(entry.command)} (model ${commandModel(entry.command) ?? "undeclared"}${entry.tier ? ` · tier ${entry.tier}` : ""})`,
+        )
+        .join(" → ")
     : "not configured";
   const reviewerCommands = runReviewerCommands(cfg);
   const reviewer = reviewerCommands.length
@@ -520,14 +569,14 @@ function printDryRunReadiness(opts: {
     for (const pick of picks) {
       const pickRow = items.find((i) => i.id === pick.id);
       const pickRole = pick.mode === REVIEW_MODE ? "reviewer" : "coder";
-      const fallbackCommand = pickRole === "reviewer" ? runReviewerCommands(cfg)[0] : cfg.coder;
+      const fallbackCommand = pickRole === "reviewer" ? runReviewerCommands(cfg)[0] : coderCommands[0]?.command;
       const pickCommand = (pick.actor ? opts.actorCommands?.get(pick.actor) : undefined) ?? fallbackCommand;
       const pickAgent = pick.actor?.session ?? (pickCommand ? agentName(pickCommand) : "—");
       lines.push(`would ${pick.mode} ${pick.id} "${pickRow?.title ?? pick.id}" with ${pickAgent}`);
     }
     const row = items.find((i) => i.id === first.id);
     const role = first.mode === REVIEW_MODE ? "reviewer" : "coder";
-    const fallbackCommand = role === "reviewer" ? runReviewerCommands(cfg)[0] : cfg.coder;
+    const fallbackCommand = role === "reviewer" ? runReviewerCommands(cfg)[0] : coderCommands[0]?.command;
     const command = (first.actor ? opts.actorCommands?.get(first.actor) : undefined) ?? fallbackCommand;
     const agent = first.actor?.session ?? (command ? agentName(command) : "—");
     lines.push(`first runnable: ${first.id} "${row?.title ?? first.id}"`);
@@ -602,6 +651,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     return 0;
   }
   const cfg = loadRunConfig(home);
+  const coderCommands = runCoderCommands(cfg);
   const reviewerCommands = runReviewerCommands(cfg);
   const actorCommands = new WeakMap<object, string>();
   const dry = flag(args, "--dry-run");
@@ -687,7 +737,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
       say(`stopping — waiting for ${children.size} agent(s) to finish (Ctrl-C again to kill them)`);
       if (!children.size) process.exit(130);
     });
-    say(`te run on ${ws.machine} · ${ws.name} · coder: ${cfg.coder ? agentName(cfg.coder) : "—"} · reviewer: ${reviewerCommands.length ? reviewerCommands.map(agentName).join(" → ") : "you"}`);
+    say(`te run on ${ws.machine} · ${ws.name} · coder: ${coderCommands.length ? coderCommands.map((entry) => agentName(entry.command)).join(" → ") : "—"} · reviewer: ${reviewerCommands.length ? reviewerCommands.map(agentName).join(" → ") : "you"}`);
   }
 
   const done: Array<Pick & { code: number | null; log: string }> = [];
@@ -737,7 +787,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
 
   const start = async (p: Pick, items: RunItem[]) => {
     const role: "coder" | "reviewer" = p.mode === REVIEW_MODE ? "reviewer" : "coder";
-    const fallback = role === "reviewer" ? reviewerCommands[0] : cfg.coder;
+    const fallback = role === "reviewer" ? reviewerCommands[0] : coderCommands[0]?.command;
     const cmd = (p.actor ? actorCommands.get(p.actor) : undefined) ?? fallback!;
     const name = agentName(cmd);
     const title = items.find((i) => i.id === p.id)?.title ?? "";
@@ -826,19 +876,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     // rebuilt per tick so attempts, blocks, liveness and minted sessions
     // stay fresh. Each configured command is an Actor — admission reads it,
     // never the command string
-    const coderActors = cfg.coder
-      ? [actorOfCommand(cfg.coder, { machine: ws.machine, role: "coder" })]
-      : [];
-    for (const actor of coderActors) actorCommands.set(actor, cfg.coder!);
-    const reviewerActors = reviewerCommands.map((command) => {
-      const actor = actorOfCommand(command, { machine: ws.machine, role: "reviewer" });
-      actorCommands.set(actor, command);
-      return actor;
-    });
-    const actors = [...coderActors, ...reviewerActors];
-    if (cfg.exclude_domains?.length) {
-      for (const a of actors) a.exclude_domains = cfg.exclude_domains;
-    }
+    const { actors } = runCommandActors(cfg, ws.machine, actorCommands);
     const admission: AdmissionContext = {
       machine: ws.machine,
       actors,

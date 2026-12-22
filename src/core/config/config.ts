@@ -69,7 +69,13 @@ function loadYamlFile<T>(path: string, schema: { parse(x: unknown): T }): T {
 /** Commented `te run` block for a new machine.yaml — uncomment the agents you have. */
 export const MACHINE_RUN_TEMPLATE = `# te run: the agent CLIs this machine starts on ready tasks
 # run:
-#   coder: devin -p --model swe-2-high --permission-mode accept-edits --
+#   coder:      # one command, or ordered entries with optional tier: first is the default, the rest are backups
+#     - command: claude -p "$TE_PROMPT" --model claude-opus-5-6 --permission-mode acceptEdits
+#       tier: heavy
+#     - command: devin -p --model swe-2-1-high --permission-mode accept-edits --
+#       tier: heavy
+#     - command: devin -p --model swe-2-flash-medium --permission-mode accept-edits --
+#       tier: standard
 #   reviewer:   # one command, or an ordered list: first is the default, the rest are backups
 #     - claude -p "$TE_PROMPT" --model claude-sonnet-5-6 --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
 #     - devin -p --model swe-2-1-high --permission-mode accept-edits --

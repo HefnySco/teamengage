@@ -6,6 +6,7 @@ import {
   inboxEntries,
   parseDispatchFilter,
   runCmd,
+  runCommandActors,
   runSetupCheck,
   devinScopeProblems,
   markdownTaskFileCount,
@@ -189,6 +190,48 @@ describe("pickNext", () => {
       id: "A-6",
       mode: "review",
     });
+  });
+
+  it("selects the same ordered tiered coder command the dispatcher selects for the item", () => {
+    const config = RunConfig.parse({
+      coder: [
+        { command: "opus -p", tier: "heavy" },
+        { command: "swe -p", tier: "heavy" },
+        { command: "flash -p", tier: "standard" },
+      ],
+      reviewer: "claude -p",
+    });
+    const { actors, actorCommands } = runCommandActors(config, "work");
+    const admission: AdmissionContext = {
+      machine: "work",
+      actors,
+      clock: SYSTEM_CLOCK,
+      maxAttempts: 5,
+      fixRounds: 1,
+      fixes: new Map(),
+      mintedSessions: new Set(),
+      isLive: () => false,
+      takeoverGraceMs: 15 * 60_000,
+    };
+    const pickFor = (id: string, tier: string) =>
+      pickNext(
+        config,
+        st(),
+        [item(id, "ready", { tier })],
+        [id],
+        "work",
+        Infinity,
+        undefined,
+        undefined,
+        admission,
+      );
+
+    const heavy = pickFor("A-7", "heavy");
+    const standard = pickFor("A-8", "standard");
+    expect(heavy?.actor).toBeTruthy();
+    expect(standard?.actor).toBeTruthy();
+    expect(actorCommands.get(heavy!.actor!)).toBe("opus -p");
+    expect(actorCommands.get(standard!.actor!)).toBe("flash -p");
   });
 
   it("runCmd rejects invalid --filter syntax with exit code 2", async () => {

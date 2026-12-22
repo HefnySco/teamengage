@@ -550,14 +550,25 @@ export const WorkspaceConfig = z
   .passthrough();
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfig>;
 
+/** One `run.coder` list entry — a command and the highest work tier it should take. */
+export const RunCoderEntry = z.object({
+  command: z.string().min(1),
+  tier: Tier.optional(),
+});
+export type RunCoderEntry = z.infer<typeof RunCoderEntry>;
+
 /**
  * `te run` on this machine: which agent CLIs code and review. Machine-local
  * because each machine has its own agents installed. A command gets the
  * prompt as its last argument, or wherever it says `$TE_PROMPT`.
  */
 const RunConfigObject = z.object({
-  /** e.g. `devin -p --model swe-2-high --permission-mode accept-edits --` */
-  coder: z.string().min(1).optional(),
+  /** string, or ordered list of `{command, tier?}` — the first entry is the default and the rest are backups */
+  coder: z.union([z.string().min(1), z.array(RunCoderEntry).min(1)]).optional(),
+  /** normalized first-entry tier — accepted as input so an already parsed run block can parse again */
+  coder_tier: Tier.optional(),
+  /** normalized backups — accepted as input so an already parsed run block can parse again */
+  coder_backups: z.array(RunCoderEntry).optional(),
   /** string, or ordered list — the first command is the default and the rest are backups */
   reviewer: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
   /** normalized backups — accepted as input so an already parsed run block can parse again */
@@ -626,11 +637,36 @@ const RunConfigObject = z.object({
   exclude_domains: z.array(z.string()).optional(),
 });
 export const RunConfig = RunConfigObject.transform((run) => {
+  const coderListed = Array.isArray(run.coder)
+    ? run.coder
+    : run.coder
+      ? [{ command: run.coder, ...(run.coder_tier ? { tier: run.coder_tier } : {}) }]
+      : [];
+  const coderEntries = [...coderListed, ...(run.coder_backups ?? [])];
   const listed = Array.isArray(run.reviewer) ? run.reviewer : run.reviewer ? [run.reviewer] : [];
   const entries = [...listed, ...(run.reviewer_backups ?? [])];
-  return { ...run, reviewer: entries[0], reviewer_backups: entries.slice(1) };
+  return {
+    ...run,
+    coder: coderEntries[0]?.command,
+    coder_tier: coderEntries[0]?.tier,
+    coder_backups: coderEntries.slice(1),
+    reviewer: entries[0],
+    reviewer_backups: entries.slice(1),
+  };
 });
 export type RunConfig = z.infer<typeof RunConfig>;
+
+/** Ordered coder entries: `coder` first, then each backup. */
+export function runCoderCommands(
+  cfg: Pick<RunConfig, "coder" | "coder_tier" | "coder_backups">,
+): RunCoderEntry[] {
+  const entries: RunCoderEntry[] = [];
+  if (cfg.coder) {
+    entries.push({ command: cfg.coder, ...(cfg.coder_tier ? { tier: cfg.coder_tier } : {}) });
+  }
+  entries.push(...(cfg.coder_backups ?? []));
+  return entries;
+}
 
 /** Ordered reviewer commands: `reviewer` first, then each backup. */
 export function runReviewerCommands(cfg: Pick<RunConfig, "reviewer" | "reviewer_backups">): string[] {

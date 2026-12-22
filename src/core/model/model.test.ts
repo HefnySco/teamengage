@@ -14,6 +14,7 @@ import {
   isStale,
   parseDuration,
   RunConfig,
+  runCoderCommands,
   ConflictError,
   ForbiddenError,
   InvalidTransitionError,
@@ -249,6 +250,54 @@ describe("RunConfig reviewer entries (TE-0872)", () => {
 
   it("refuses an empty reviewer list", () => {
     expect(() => RunConfig.parse({ reviewer: [] })).toThrow();
+  });
+});
+
+describe("RunConfig coder entries (TEO-0005)", () => {
+  it("accepts run.coder as a string and keeps the old single-command shape", () => {
+    const parsed = RunConfig.parse({ coder: "devin -p --model swe-2-high" });
+    expect(parsed.coder).toBe("devin -p --model swe-2-high");
+    expect(parsed.coder_tier).toBeUndefined();
+    expect(parsed.coder_backups).toEqual([]);
+    expect(runCoderCommands(parsed)).toEqual([{ command: "devin -p --model swe-2-high" }]);
+  });
+
+  it("accepts run.coder as an ordered list of entries with command and optional tier", () => {
+    const parsed = RunConfig.parse({
+      coder: [
+        { command: "claude -p --model claude-opus-5-6", tier: "heavy" },
+        { command: "devin -p --model swe-2-1-high", tier: "heavy" },
+        { command: "devin -p --model swe-2-flash-medium" },
+      ],
+    });
+    expect(parsed.coder).toBe("claude -p --model claude-opus-5-6");
+    expect(parsed.coder_tier).toBe("heavy");
+    expect(parsed.coder_backups).toEqual([
+      { command: "devin -p --model swe-2-1-high", tier: "heavy" },
+      { command: "devin -p --model swe-2-flash-medium" },
+    ]);
+    expect(runCoderCommands(parsed)).toEqual([
+      { command: "claude -p --model claude-opus-5-6", tier: "heavy" },
+      { command: "devin -p --model swe-2-1-high", tier: "heavy" },
+      { command: "devin -p --model swe-2-flash-medium" },
+    ]);
+  });
+
+  it("keeps the ordered entries when machine.yaml's parsed run block is parsed again", () => {
+    const once = RunConfig.parse({
+      coder: [
+        { command: "claude -p --model claude-opus-5-6", tier: "heavy" },
+        { command: "devin -p --model swe-2-1-high", tier: "heavy" },
+      ],
+    });
+    const twice = RunConfig.parse(once);
+    expect(twice.coder).toBe("claude -p --model claude-opus-5-6");
+    expect(twice.coder_tier).toBe("heavy");
+    expect(twice.coder_backups).toEqual([{ command: "devin -p --model swe-2-1-high", tier: "heavy" }]);
+  });
+
+  it("refuses an empty coder list", () => {
+    expect(() => RunConfig.parse({ coder: [] })).toThrow();
   });
 });
 

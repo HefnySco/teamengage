@@ -32,7 +32,7 @@ import {
 import { loadMachineConfig, niceCommandAvailable, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
 import { parseTargetRef } from "../../core/address/refs.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
-import { RunConfig, parseDuration, runReviewerCommands, type DispatchAgent } from "../../core/model/workspace.js";
+import { RunConfig, parseDuration, runCoderCommands, runReviewerCommands, type DispatchAgent } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
 import {
   actorOfCommand,
@@ -348,7 +348,7 @@ interface ActiveChild extends RunningDispatch {
 interface ResolvedCommand {
   command: string;
   source: "dispatch" | "run";
-  /** dispatch.agents tier — a run.* fallback carries none (untiered = every tier) */
+  /** dispatch.agents or run.coder entry tier — absent means untiered (every tier) */
   tier?: Tier;
   /** TE-0386 / K4: the command as an Actor — admission reads it, never the command */
   actor: Actor;
@@ -359,6 +359,7 @@ interface ResolvedCommands {
   reviewers: ResolvedCommand[];
   fixRounds: number;
   defaultConcurrency: number;
+  coderConfigValid: boolean;
   reviewerConfigValid: boolean;
   /** machine.yaml run.coder_resume_command / reviewer_resume_command (TE-0289) */
   coderResume?: string;
@@ -829,11 +830,14 @@ export class Dispatcher {
           next_retry_at: typeof down.next_retry_at === "string" ? down.next_retry_at : down.since,
         });
       }
-      for (const [command, down] of Object.entries(saved.command_downs ?? {})) {
-        if (!command || !down || typeof down !== "object" || Array.isArray(down)) continue;
+      for (const [key, down] of Object.entries(saved.command_downs ?? {})) {
+        if (!key || !down || typeof down !== "object" || Array.isArray(down)) continue;
         if (typeof down.cause !== "string" || typeof down.since !== "string") continue;
-        this.commandDowns.set(command, {
-          role: "reviewer",
+        const coderKey = key.startsWith("coder:");
+        const command = coderKey ? key.slice("coder:".length) : key;
+        if (!command) continue;
+        this.commandDowns.set(key, {
+          role: coderKey ? "coder" : "reviewer",
           command,
           cause: down.cause,
           since: down.since,
@@ -848,8 +852,25 @@ export class Dispatcher {
           this.commandDowns.set(entry.command, { ...legacyReviewerDown, command: entry.command });
         }
       }
+      // TEO-0005: coder role markers written before per-command state existed
+      // become a down mark on every configured coder command — conservative,
+      // and the empty command_downs object cannot mean a coder prune there
+      const legacyCoderDown = this.roleDowns.get("coder");
+      const hasCoderCommandDowns = [...this.commandDowns.values()].some((down) => down.role === "coder");
+      if (legacyCoderDown && !hasCoderCommandDowns) {
+        for (const entry of initialCommands.coders) {
+          this.commandDowns.set(this.commandStateKey("coder", entry.command), {
+            ...legacyCoderDown,
+            role: "coder",
+            command: entry.command,
+          });
+        }
+      }
+      if (initialCommands.coderConfigValid) {
+        this.pruneCommandState("coder", initialCommands.coders);
+      }
       if (initialCommands.reviewerConfigValid) {
-        this.pruneReviewerCommandState(initialCommands.reviewers);
+        this.pruneCommandState("reviewer", initialCommands.reviewers);
       }
       // TE-0711: restored memory for an item the workspace no longer has —
       // or one that closed while the daemon was down — is stale at birth
@@ -1327,8 +1348,16 @@ export class Dispatcher {
         tier: agent.tier,
         actor: toActor(agent.command, "reviewer", agent.tier),
       }));
-    if (!coders.length && runCfg.coder) {
-      coders.push({ command: runCfg.coder, source: "run", actor: toActor(runCfg.coder, "coder") });
+    const workspaceCodersConfigured = coders.length > 0;
+    if (!coders.length) {
+      for (const entry of runCoderCommands(runCfg)) {
+        coders.push({
+          command: entry.command,
+          source: "run",
+          ...(entry.tier ? { tier: entry.tier } : {}),
+          actor: toActor(entry.command, "coder", entry.tier),
+        });
+      }
     }
     const workspaceReviewersConfigured = reviewers.length > 0;
     if (!reviewers.length) {
@@ -1345,6 +1374,7 @@ export class Dispatcher {
       reviewers,
       fixRounds: runCfg.fix_rounds,
       defaultConcurrency: defaultDispatchConcurrency(this.home),
+      coderConfigValid: workspaceCodersConfigured || machineRunValid,
       reviewerConfigValid: workspaceReviewersConfigured || machineRunValid,
       ...(runCfg.coder_resume_command ? { coderResume: runCfg.coder_resume_command } : {}),
       ...(runCfg.reviewer_resume_command ? { reviewerResume: runCfg.reviewer_resume_command } : {}),
@@ -1653,13 +1683,15 @@ export class Dispatcher {
    * `resolved`; the view adds dispatcher state, liveness and bounds.
    */
   private admissionCtx(resolved: ResolvedCommands, ops: WorkspaceOps): AdmissionContext {
-    const reviewerCommands = new Map(resolved.reviewers.map((entry) => [entry.actor, entry.command]));
+    const commandByActor = new Map(
+      [...resolved.coders.map((entry) => [entry.actor, entry] as const), ...resolved.reviewers.map((entry) => [entry.actor, entry] as const)],
+    );
     return {
       machine: this.wsr.store.machine,
       actors: [...resolved.coders, ...resolved.reviewers].map((entry) => entry.actor),
       actorDown: (actor) => {
-        const command = reviewerCommands.get(actor);
-        return command ? this.reviewerCommandDownReason(command) : undefined;
+        const entry = commandByActor.get(actor);
+        return entry ? this.commandDownReason(entry.actor.role === "reviewer" ? "reviewer" : "coder", entry.command) : undefined;
       },
       clock: this.clock,
       maxAttempts: this.wsr.ws.config.max_attempts,
@@ -2347,7 +2379,8 @@ export class Dispatcher {
     void this.mailSweep();
     if (!this.enabled || this.pausedReason !== undefined) return;
     const resolved = this.resolveCommands();
-    if (resolved.reviewerConfigValid) this.pruneReviewerCommandState(resolved.reviewers);
+    if (resolved.coderConfigValid) this.pruneCommandState("coder", resolved.coders);
+    if (resolved.reviewerConfigValid) this.pruneCommandState("reviewer", resolved.reviewers);
     // TE-0594: a steward-only machine still sweeps decision points — the
     // pick loop below breaks on the first empty command pool
     if (!resolved.coders.length && !resolved.reviewers.length && !resolved.steward) return;
@@ -3141,11 +3174,10 @@ export class Dispatcher {
       ...(model ? { model } : {}),
       ...(now ? { now: true } : {}),
     };
-    // TE-0707/TE-0872: a run started for a down subject is its one backoff
-    // probe — the gate refuses that coder role or reviewer command until it exits
+    // TE-0707/TE-0872/TEO-0005: a run started for a down command is its one
+    // backoff probe — the gate refuses that command again until it exits
     const probeKey = this.downSubjectKey(role, cmdSpec.command);
-    const probeSubjectDown =
-      role === "reviewer" ? this.commandDowns.has(cmdSpec.command) : this.roleDowns.has(role);
+    const probeSubjectDown = this.commandDowns.has(this.commandStateKey(role, cmdSpec.command));
     if (probeSubjectDown) {
       activeEntry.probe = true;
       activeEntry.probeKey = probeKey;
@@ -3334,7 +3366,7 @@ export class Dispatcher {
               this.recordFailure(role, pick.id, errOrCode.message, undefined, downCommand);
               // TE-0707/TE-0872: a down subject's run failure is its fault —
               // it never feeds the per-item breaker
-              const subjectDown = role === "reviewer" ? this.commandDowns.has(downCommand) : this.roleDowns.has(role);
+              const subjectDown = this.commandDowns.has(this.commandStateKey(role, downCommand));
               if (!subjectDown) this.recordItemFailure(pick.id, errOrCode.message);
               return;
             }
@@ -3361,8 +3393,7 @@ export class Dispatcher {
             );
             if (errOrCode === 0) {
               const downCommand = activeEntry.downCommand ?? cmdSpec.command;
-              if (role === "reviewer") this.commandFailures.set(downCommand, 0);
-              else this.failures.set(role, 0);
+              this.commandFailures.set(this.commandStateKey(role, downCommand), 0);
               // TE-0707/TE-0872: a working run clears the streak — and a probe's
               // clean exit puts its down role or reviewer command back in service
               this.recoverRole(role, downCommand);
@@ -3401,7 +3432,7 @@ export class Dispatcher {
               this.recordFailure(role, pick.id, why, cause, downCommand);
               // TE-0707/TE-0872: a down subject's run failure is its fault —
               // it never feeds the per-item breaker
-              const subjectDown = role === "reviewer" ? this.commandDowns.has(downCommand) : this.roleDowns.has(role);
+              const subjectDown = this.commandDowns.has(this.commandStateKey(role, downCommand));
               if (!heldByLiveOther && !askedDuringRun && !subjectDown)
                 this.recordItemFailure(pick.id, why);
             }
@@ -4153,53 +4184,60 @@ export class Dispatcher {
     return cause ? cause.slice(0, ROLE_CAUSE_MAX) : undefined;
   }
 
-  private downSubjectKey(role: "coder" | "reviewer", command?: string): string {
-    return role === "reviewer" && command ? `reviewer:${command}` : role;
+  /**
+   * TEO-0005: the command-down map key. Reviewer keys keep the TE-0872
+   * shape (the command itself) for state and API compatibility; coder keys
+   * carry their role so the same command can serve both pools.
+   */
+  private commandStateKey(role: "coder" | "reviewer", command: string): string {
+    return role === "coder" ? `coder:${command}` : command;
   }
 
-  private reviewerCommandLabel(command: string): string {
+  private downSubjectKey(role: "coder" | "reviewer", command?: string): string {
+    return command ? `${role}:${command}` : role;
+  }
+
+  private commandLabel(command: string): string {
     const model = commandModel(command);
     return `${agentName(command)}${model ? ` --model ${model}` : ""}`;
   }
 
   /**
-   * TE-0872: one reviewer command's down answer. A due backoff window with
+   * TE-0872/TEO-0005: one command's down answer. A due backoff window with
    * no probe in flight answers undefined — that command may run once.
    */
-  private reviewerCommandDownReason(command: string): string | undefined {
-    const down = this.commandDowns.get(command);
+  private commandDownReason(role: "coder" | "reviewer", command: string): string | undefined {
+    const down = this.commandDowns.get(this.commandStateKey(role, command));
     if (!down) return undefined;
     const retryAt = Date.parse(down.next_retry_at);
-    const probeKey = this.downSubjectKey("reviewer", command);
+    const probeKey = this.downSubjectKey(role, command);
     if (!this.downProbing.has(probeKey) && Number.isFinite(retryAt) && this.clock.now() >= retryAt) {
       return undefined;
     }
-    return `reviewer command ${this.reviewerCommandLabel(command)} down: ${down.cause}`;
+    return `${role} command ${this.commandLabel(command)} down: ${down.cause}`;
   }
 
   /**
-   * TE-0707/TE-0872: while a role is down, picks for its items refuse with
-   * this reason. For reviewers the role answer exists only when every
-   * configured command is down; one due command probe still lifts the gate.
+   * TE-0707/TE-0872/TEO-0005: while a role is down, picks for its items
+   * refuse with this reason. The role answer exists only when every
+   * configured command of the role is down; one due command probe still
+   * lifts the gate.
    */
   private roleDownReason(role: "coder" | "reviewer", resolved?: ResolvedCommands): string | undefined {
-    if (role === "reviewer") {
-      const reviewers = (resolved ?? this.resolveCommands()).reviewers;
-      if (!reviewers.length) return undefined;
-      if (!reviewers.every((entry) => this.commandDowns.has(entry.command))) return undefined;
-      if (reviewers.some((entry) => this.reviewerCommandDownReason(entry.command) === undefined)) {
-        return undefined;
-      }
-      const down = this.roleDowns.get("reviewer");
-      return down ? `role reviewer down: ${down.cause}` : "role reviewer down: every reviewer command is down";
-    }
-    const down = this.roleDowns.get(role);
-    if (!down) return undefined;
-    const retryAt = Date.parse(down.next_retry_at);
-    if (!this.downProbing.has(role) && Number.isFinite(retryAt) && this.clock.now() >= retryAt) {
+    const commands = role === "reviewer"
+      ? (resolved ?? this.resolveCommands()).reviewers
+      : (resolved ?? this.resolveCommands()).coders;
+    if (!commands.length) return undefined;
+    if (!commands.every((entry) => this.commandDowns.has(this.commandStateKey(role, entry.command)))) {
       return undefined;
     }
-    return `role ${role} down: ${down.cause}`;
+    if (commands.some((entry) => this.commandDownReason(role, entry.command) === undefined)) {
+      return undefined;
+    }
+    const down = this.roleDowns.get(role);
+    return down
+      ? `role ${role} down: ${down.cause}`
+      : `role ${role} down: every ${role} command is down`;
   }
 
   /** TE-0707: which role a fresh pick on this item would spawn — only a review pick is a reviewer. */
@@ -4269,42 +4307,60 @@ export class Dispatcher {
     this.clearStreakItems(role, cause, `role ${role}`);
   }
 
-  private allReviewerCommandsDown(): boolean {
-    const reviewers = this.resolveCommands().reviewers;
-    return reviewers.length > 0 && reviewers.every((entry) => this.commandDowns.has(entry.command));
+  private roleCommandPool(role: "coder" | "reviewer", resolved = this.resolveCommands()): ResolvedCommand[] {
+    return role === "reviewer" ? resolved.reviewers : resolved.coders;
+  }
+
+  private allCommandsDown(role: "coder" | "reviewer"): boolean {
+    const commands = this.roleCommandPool(role);
+    return (
+      commands.length > 0 &&
+      commands.every((entry) => this.commandDowns.has(this.commandStateKey(role, entry.command)))
+    );
+  }
+
+  private commandFailureCounts(role: "coder" | "reviewer"): number[] {
+    const prefix = `${role}:`;
+    return [...this.commandFailures]
+      .filter(([key]) => (role === "coder" ? key.startsWith(prefix) : !key.startsWith("coder:")))
+      .map(([, count]) => count);
   }
 
   /**
-   * TE-0872: one reviewer command goes down on its own failure streak. The
-   * role-down marker appears only when every configured reviewer command is down.
+   * TE-0872/TEO-0005: one command goes down on its own failure streak. The
+   * role-down marker appears only when every configured command of that
+   * role is down.
    */
-  private reviewerCommandDown(command: string, count: number, cause: string): void {
+  private commandDown(role: "coder" | "reviewer", command: string, count: number, cause: string): void {
     const nextRetryAt = new Date(this.clock.now() + this.roleDownBackoffMs[0]).toISOString();
-    this.commandDowns.set(command, {
-      role: "reviewer",
+    this.commandDowns.set(this.commandStateKey(role, command), {
+      role,
       command,
       cause,
       since: this.clock.iso(),
       retries: 0,
       next_retry_at: nextRetryAt,
     });
-    const label = this.reviewerCommandLabel(command);
+    const label = this.commandLabel(command);
     this.emit("dispatch_command_down", {
-      role: "reviewer",
+      role,
       command: label,
       cause,
       retries: 0,
       next_retry_at: nextRetryAt,
     });
-    this.clearStreakItems(this.downSubjectKey("reviewer", command), cause, `reviewer command ${label}`);
-    if (this.allReviewerCommandsDown() && !this.roleDowns.has("reviewer")) {
-      const reviewerCount = this.resolveCommands().reviewers.length;
-      const total = [...this.commandFailures.values()].reduce((sum, n) => sum + n, 0);
+    const commandCount = this.roleCommandPool(role).length;
+    // TE-0707 compatibility: a single coder command was the role before
+    // per-command state existed — its breaker Log line keeps the role label
+    const streakLabel = role === "coder" && commandCount === 1 ? `role ${role}` : `${role} command ${label}`;
+    this.clearStreakItems(this.downSubjectKey(role, command), cause, streakLabel);
+    if (this.allCommandsDown(role) && !this.roleDowns.has(role)) {
+      const total = this.commandFailureCounts(role).reduce((sum, n) => sum + n, 0);
       this.roleDown(
-        "reviewer",
+        role,
         Math.max(count, total),
         cause,
-        reviewerCount === 1 ? undefined : `every reviewer command is down — ${cause}`,
+        commandCount === 1 ? undefined : `every ${role} command is down — ${cause}`,
       );
     }
   }
@@ -4371,20 +4427,20 @@ export class Dispatcher {
     }
   }
 
-  private syncReviewerFailureCount(): void {
-    this.failures.set("reviewer", Math.max(0, ...this.commandFailures.values()));
+  private syncCommandFailureCount(role: "coder" | "reviewer"): void {
+    this.failures.set(role, Math.max(0, ...this.commandFailureCounts(role)));
   }
 
-  private setReviewerRoleDown(reviewers: ResolvedCommand[]): void {
-    const downs = reviewers
-      .map((entry) => this.commandDowns.get(entry.command))
+  private setRoleDownFromCommands(role: "coder" | "reviewer", commands: ResolvedCommand[]): void {
+    const downs = commands
+      .map((entry) => this.commandDowns.get(this.commandStateKey(role, entry.command)))
       .filter((down): down is CommandDown => !!down);
     const latest = downs.reduce<CommandDown | undefined>(
       (newest, down) =>
         newest === undefined || Date.parse(down.since) > Date.parse(newest.since) ? down : newest,
       undefined,
     );
-    const cause = latest?.cause ?? "every reviewer command is down";
+    const cause = latest?.cause ?? `every ${role} command is down`;
     const retryTimes = downs
       .map((down) => Date.parse(down.next_retry_at))
       .filter(Number.isFinite);
@@ -4392,77 +4448,81 @@ export class Dispatcher {
       ? new Date(Math.min(...retryTimes)).toISOString()
       : new Date(this.clock.now() + this.roleDownBackoffMs[0]).toISOString();
     const since = latest?.since ?? this.clock.iso();
-    this.roleDowns.set("reviewer", {
-      role: "reviewer",
+    this.roleDowns.set(role, {
+      role,
       cause,
       since,
       retries: 0,
       next_retry_at: nextRetryAt,
     });
     this.emit("dispatch_role_down", {
-      role: "reviewer",
+      role,
       cause,
       retries: 0,
       next_retry_at: nextRetryAt,
     });
     this.emit("dispatch_off", {
-      role: "reviewer",
+      role,
       reason:
-        reviewers.length === 1
-          ? `reviewer command failed — ${cause}`
-          : `every reviewer command is down — ${cause}`,
+        commands.length === 1
+          ? `${role} command failed — ${cause}`
+          : `every ${role} command is down — ${cause}`,
       cause,
     });
   }
 
-  private clearReviewerRoleDown(): boolean {
-    if (!this.roleDowns.delete("reviewer")) return false;
-    this.emit("dispatch_role_up", { role: "reviewer" });
+  private clearRoleDownMarker(role: "coder" | "reviewer"): boolean {
+    if (!this.roleDowns.delete(role)) return false;
+    this.emit("dispatch_role_up", { role });
     return true;
   }
 
-  private reconcileReviewerRoleDown(reviewers: ResolvedCommand[]): boolean {
+  private reconcileRoleDown(role: "coder" | "reviewer", commands: ResolvedCommand[]): boolean {
     const allDown =
-      reviewers.length > 0 && reviewers.every((entry) => this.commandDowns.has(entry.command));
-    if (!allDown) return this.clearReviewerRoleDown();
-    if (this.roleDowns.has("reviewer")) return false;
-    this.setReviewerRoleDown(reviewers);
+      commands.length > 0 &&
+      commands.every((entry) => this.commandDowns.has(this.commandStateKey(role, entry.command)));
+    if (!allDown) return this.clearRoleDownMarker(role);
+    if (this.roleDowns.has(role)) return false;
+    this.setRoleDownFromCommands(role, commands);
     return true;
   }
 
-  private pruneReviewerCommandState(reviewers: ResolvedCommand[]): void {
-    const configured = new Set(reviewers.map((entry) => entry.command));
+  private pruneCommandState(role: "coder" | "reviewer", commands: ResolvedCommand[]): void {
+    const configured = new Set(commands.map((entry) => this.commandStateKey(role, entry.command)));
+    const belongsToRole = (key: string) =>
+      role === "coder" ? key.startsWith("coder:") : !key.startsWith("coder:");
     let changed = false;
-    for (const command of [...this.commandDowns.keys()]) {
-      if (configured.has(command)) continue;
-      this.commandDowns.delete(command);
-      const subjectKey = this.downSubjectKey("reviewer", command);
+    for (const [key, down] of [...this.commandDowns]) {
+      if (down.role !== role || configured.has(key)) continue;
+      this.commandDowns.delete(key);
+      const subjectKey = this.downSubjectKey(role, down.command);
       this.downProbing.delete(subjectKey);
       this.roleStreakItems.delete(subjectKey);
       changed = true;
     }
-    for (const command of [...this.commandFailures.keys()]) {
-      if (configured.has(command)) continue;
-      this.commandFailures.delete(command);
+    for (const key of [...this.commandFailures.keys()]) {
+      if (!belongsToRole(key) || configured.has(key)) continue;
+      this.commandFailures.delete(key);
       changed = true;
     }
-    if (this.reconcileReviewerRoleDown(reviewers)) changed = true;
+    if (this.reconcileRoleDown(role, commands)) changed = true;
     if (!changed) return;
-    this.syncReviewerFailureCount();
+    this.syncCommandFailureCount(role);
     this.persist();
   }
 
-  /** TE-0707/TE-0872: a successful run clears its down state and its streak memory. */
+  /** TE-0707/TE-0872/TEO-0005: a successful run clears its command's down state and its streak memory. */
   private recoverRole(role: "coder" | "reviewer", command?: string): void {
-    if (role === "reviewer" && command) {
+    if (command) {
+      const stateKey = this.commandStateKey(role, command);
       this.roleStreakItems.delete(this.downSubjectKey(role, command));
-      this.commandFailures.set(command, 0);
-      this.syncReviewerFailureCount();
-      const commandDown = this.commandDowns.delete(command);
+      this.commandFailures.set(stateKey, 0);
+      this.syncCommandFailureCount(role);
+      const commandDown = this.commandDowns.delete(stateKey);
       const roleDown = this.roleDowns.delete(role);
       if (!commandDown && !roleDown) return;
       if (commandDown) {
-        this.emit("dispatch_command_up", { role, command: this.reviewerCommandLabel(command) });
+        this.emit("dispatch_command_up", { role, command: this.commandLabel(command) });
       }
       if (roleDown) this.emit("dispatch_role_up", { role });
       this.persist();
@@ -4484,35 +4544,29 @@ export class Dispatcher {
       throw new ValidationError("role must be 'coder' or 'reviewer'");
     }
     const down = this.roleDowns.get(normalized);
-    if (normalized === "reviewer") {
-      const commandDowns = [...this.commandDowns.values()];
-      if (!down && !commandDowns.length) throw new NotFoundError(`role '${normalized}' is not down`);
-      this.roleDowns.delete(normalized);
-      this.commandDowns.clear();
-      for (const key of [...this.downProbing]) {
-        if (key.startsWith("reviewer:")) this.downProbing.delete(key);
-      }
-      for (const key of [...this.roleStreakItems.keys()]) {
-        if (key.startsWith("reviewer:")) this.roleStreakItems.delete(key);
-      }
-      this.commandFailures.clear();
-      this.failures.set(normalized, 0);
-      this.persist();
-      this.emit("dispatch_role_reset", { role: normalized });
-      this.persistLever(
-        "dispatch_role_reset",
-        `role ${normalized} reset — was down: ${down?.cause ?? commandDowns[0]?.cause ?? "command down"}`,
-      );
-      return;
-    }
-    if (!down) throw new NotFoundError(`role '${normalized}' is not down`);
+    const commandDowns = [...this.commandDowns.values()].filter((entry) => entry.role === normalized);
+    if (!down && !commandDowns.length) throw new NotFoundError(`role '${normalized}' is not down`);
     this.roleDowns.delete(normalized);
-    this.downProbing.delete(normalized);
-    this.roleStreakItems.delete(normalized);
+    for (const [key, entry] of [...this.commandDowns]) {
+      if (entry.role === normalized) this.commandDowns.delete(key);
+    }
+    for (const key of [...this.downProbing]) {
+      if (key === normalized || key.startsWith(`${normalized}:`)) this.downProbing.delete(key);
+    }
+    for (const key of [...this.roleStreakItems.keys()]) {
+      if (key === normalized || key.startsWith(`${normalized}:`)) this.roleStreakItems.delete(key);
+    }
+    for (const key of [...this.commandFailures.keys()]) {
+      const belongs = normalized === "coder" ? key.startsWith("coder:") : !key.startsWith("coder:");
+      if (belongs) this.commandFailures.delete(key);
+    }
     this.failures.set(normalized, 0);
     this.persist();
     this.emit("dispatch_role_reset", { role: normalized });
-    this.persistLever("dispatch_role_reset", `role ${normalized} reset — was down: ${down.cause}`);
+    this.persistLever(
+      "dispatch_role_reset",
+      `role ${normalized} reset — was down: ${down?.cause ?? commandDowns[0]?.cause ?? "command down"}`,
+    );
   }
 
   /** TE-0707: the down roles for status, report and the inbox payload. */
@@ -4523,9 +4577,10 @@ export class Dispatcher {
   private recordFailure(role: string, itemId: string, why: string, cause?: string, command?: string): void {
     const fault = (cause ?? why).slice(0, ROLE_CAUSE_MAX);
     const roleName = role === "reviewer" ? "reviewer" : "coder";
-    if (roleName === "reviewer" && command) {
-      const streakKey = this.downSubjectKey("reviewer", command);
-      const commandDown = this.commandDowns.get(command);
+    if (command) {
+      const stateKey = this.commandStateKey(roleName, command);
+      const streakKey = this.downSubjectKey(roleName, command);
+      const commandDown = this.commandDowns.get(stateKey);
       if (commandDown) {
         // a probe run failed — the command is still broken; push its retry out
         commandDown.retries += 1;
@@ -4537,22 +4592,22 @@ export class Dispatcher {
         this.emit("dispatch_fail", {
           id: itemId,
           role: roleName,
-          failures: (this.commandFailures.get(command) ?? 0) + 1,
+          failures: (this.commandFailures.get(stateKey) ?? 0) + 1,
           error: why,
         });
         this.emit("dispatch_command_down", {
           role: roleName,
-          command: this.reviewerCommandLabel(command),
+          command: this.commandLabel(command),
           cause: fault,
           retries: commandDown.retries,
           next_retry_at: commandDown.next_retry_at,
         });
-        const aggregate = this.roleDowns.get("reviewer");
-        if (aggregate && this.allReviewerCommandsDown()) {
+        const aggregate = this.roleDowns.get(roleName);
+        if (aggregate && this.allCommandsDown(roleName)) {
           aggregate.retries += 1;
           aggregate.cause = fault;
-          const retryTimes = this.resolveCommands().reviewers
-            .map((entry) => this.commandDowns.get(entry.command))
+          const retryTimes = this.roleCommandPool(roleName)
+            .map((entry) => this.commandDowns.get(this.commandStateKey(roleName, entry.command)))
             .filter((down): down is CommandDown => !!down)
             .map((down) => Date.parse(down.next_retry_at))
             .filter(Number.isFinite);
@@ -4567,16 +4622,16 @@ export class Dispatcher {
         this.persist();
         return;
       }
-      const count = (this.commandFailures.get(command) ?? 0) + 1;
-      this.commandFailures.set(command, count);
-      this.syncReviewerFailureCount();
+      const count = (this.commandFailures.get(stateKey) ?? 0) + 1;
+      this.commandFailures.set(stateKey, count);
+      this.syncCommandFailureCount(roleName);
       const streak = this.roleStreakItems.get(streakKey) ?? new Set<string>();
       streak.add(itemId);
       this.roleStreakItems.set(streakKey, streak);
       this.emit("dispatch_fail", { id: itemId, role: roleName, failures: count, error: why });
-      // TE-0872: the third consecutive failure marks this command down;
-      // other reviewer commands stay available in their configured order
-      if (count >= 3) this.reviewerCommandDown(command, count, fault);
+      // TE-0872/TEO-0005: the third consecutive failure marks this command
+      // down; other commands of the role stay available in their order
+      if (count >= 3) this.commandDown(roleName, command, count, fault);
       this.persist();
       return;
     }

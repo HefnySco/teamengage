@@ -16,7 +16,13 @@
 ```yaml
 name: work-pc
 run:
-  coder: devin -p --model swe-2-high --permission-mode accept-edits --
+  coder:      # ordered entries: the first command of a sufficient tier is the default
+    - command: claude -p "$TE_PROMPT" --model claude-opus-5-6 --permission-mode acceptEdits
+      tier: heavy
+    - command: devin -p --model swe-2-1-high --permission-mode accept-edits --
+      tier: heavy
+    - command: devin -p --model swe-2-flash-medium --permission-mode accept-edits --
+      tier: standard
   reviewer:   # ordered: the first command is the default, the rest are backups
     - claude -p "$TE_PROMPT" --model claude-sonnet-5-6 --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
     - devin -p --model swe-2-1-high --permission-mode accept-edits --
@@ -25,6 +31,16 @@ run:
   concurrency: 1   # agents at once
   fix_rounds: 1    # an "issues" review goes back to the coder this many times
 ```
+
+`coder` accepts one command or an ordered list of entries. Each entry has a
+`command` and can have a `tier`. `te run` and dispatch put the lowest
+sufficient tier first. Entries of the same tier keep the file order. When one
+coder command fails repeatedly, only that command goes down. A backup of the
+same sufficient tier can start instead. A weaker coder never starts a
+higher-tier task as a backup. The coder role is down only when every entry is
+down. Coder entries in `workspace.yaml` under `dispatch.agents` take priority
+over this `machine.yaml` list in the daemon dispatcher. They do not apply to
+`te run`; `te run` reads the `machine.yaml` list.
 
 `reviewer` accepts one command or an ordered list. `te run` and dispatch use
 the first entry that the model-family rule and `review_models` permit for the

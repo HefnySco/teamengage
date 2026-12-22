@@ -442,6 +442,15 @@ function coderNamesOf(actors: Actor[]): string[] {
   return actors.filter((a) => a.role !== "reviewer").map((a) => a.session);
 }
 
+/**
+ * TEO-0005: the coder names that can resume a minted dead claim now. A down
+ * default is not one of them, so its dead claim becomes a takeover pick for
+ * a backup instead of a resume the backup's hello can never adopt.
+ */
+function resumableCoderNames(actors: Actor[], admission?: AdmissionContext): string[] {
+  return coderNamesOf(actors.filter((actor) => !admission?.actorDown?.(actor)));
+}
+
 /** The preference order a coder actor spawns in (was pickCoder): the
  *  lowest declared tier that reaches the item's, an untiered actor
  *  counting as an exact-tier match; under-tier actors sort last —
@@ -894,18 +903,14 @@ export function listDispatchCandidates(
     }
   }
 
-  // TE-0225 → TE-0386: a claim by any configured coder actor's name counts
-  // as ours — several coder commands may mint sessions under different names
-  const ours = (entry: RunItem) => {
-    if (entry.claim == null) return false;
-    const names = admission
-      ? coderNamesOf(admission.actors)
-      : [coderName];
-    return names.some((name) => sessionIdMatches(entry.claim!.holder, name, machine));
-  };
+  // TE-0225 → TEO-0005: a minted dead claim is a resume only when a coder
+  // that can adopt its holder name is available now; a down default's claim
+  // falls through to takeover for its backup
+  const resumableNames = admission ? resumableCoderNames(admission.actors, admission) : [coderName];
   const canResume = (entry: RunItem) =>
-    ours(entry) &&
-    entry.claim?.dead === true &&
+    entry.claim != null &&
+    entry.claim.dead === true &&
+    resumableNames.some((name) => sessionIdMatches(entry.claim!.holder, name, machine)) &&
     (!admission || admission.mintedSessions.has(entry.claim!.holder));
   for (const entry of items) {
     if (entry.status === PROGRESS_STATUS && canResume(entry) && !st.tried.has(entry.id)) {
@@ -996,16 +1001,14 @@ export function pickNext(
     if (a) return { id: entry.id, mode: "fix", ...(admission ? { reasons: a.reasons, ...(a.actor ? { actor: a.actor } : {}) } : {}) };
   }
 
-  // TE-0225 → TE-0386: a claim by any configured coder actor's name counts
-  // as ours — several coder commands may mint sessions under different names
-  const ours = (entry: RunItem) => {
-    if (entry.claim == null) return false;
-    const names = admission ? coderNamesOf(admission.actors) : [coderName];
-    return names.some((name) => sessionIdMatches(entry.claim!.holder, name, machine));
-  };
+  // TE-0225 → TEO-0005: a minted dead claim is a resume only when a coder
+  // that can adopt its holder name is available now; a down default's claim
+  // falls through to takeover for its backup
+  const resumableNames = admission ? resumableCoderNames(admission.actors, admission) : [coderName];
   const canResume = (entry: RunItem) =>
-    ours(entry) &&
-    entry.claim?.dead === true &&
+    entry.claim != null &&
+    entry.claim.dead === true &&
+    resumableNames.some((name) => sessionIdMatches(entry.claim!.holder, name, machine)) &&
     (!admission || admission.mintedSessions.has(entry.claim!.holder));
   for (const entry of items) {
     if (

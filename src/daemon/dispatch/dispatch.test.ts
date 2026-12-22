@@ -4743,6 +4743,351 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
   });
 });
 
+describe("ordered run.coder backups (TEO-0005)", () => {
+  const writeMachineCoders = (entries: Array<{ command: string; tier?: string }>) => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder:\n${entries
+        .map(
+          (entry) =>
+            `    - command: ${JSON.stringify(entry.command)}${entry.tier ? `\n      tier: ${entry.tier}` : ""}`,
+        )
+        .join("\n")}\n`,
+    );
+  };
+  const writeCoderScript = (dir: string, name: string, lines: string[]): string => {
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, name);
+    writeFileSync(path, `#!/usr/bin/env bash\nset -euo pipefail\n${lines.join("\n")}\n`, { mode: 0o755 });
+    return path;
+  };
+  const scriptDir = () => mkdtempSync(join(home, "coder-bin-"));
+  const dispatchStarts = () => events.filter((entry) => entry.kind === "dispatch_start");
+  const failNextRun = async (d: Dispatcher) => {
+    const before = events.filter((entry) => entry.kind === "dispatch_fail").length;
+    d.tick();
+    await untilEvent("dispatch_fail", before + 1);
+    expect(events.filter((entry) => entry.kind === "dispatch_fail").length).toBeGreaterThanOrEqual(before + 1);
+  };
+  const claimLastStarted = (wsr: WorkspaceRuntime) => {
+    const started = dispatchStarts().at(-1);
+    expect(started).toBeTruthy();
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    ops.index.setClaim({
+      item: String(started?.data.id),
+      holder: sessions.hello("coder").id,
+      machine: "test",
+      claimed_at: new Date().toISOString(),
+      last_seen: new Date().toISOString(),
+      targets: [],
+    });
+  };
+
+  it("starts the lowest sufficient run.coder tier, with same-tier entries in file order", async () => {
+    const bin = scriptDir();
+    const opus = writeCoderScript(bin, "opus", ["sleep 30"]);
+    const swe = writeCoderScript(bin, "swe", ["sleep 30"]);
+    const flash = writeCoderScript(bin, "flash", ["sleep 30"]);
+    writeMachineCoders([
+      { command: opus, tier: "heavy" },
+      { command: swe, tier: "heavy" },
+      { command: flash, tier: "standard" },
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n`,
+      [
+        { id: "WS-0001", status: "ready", tier: "heavy" },
+        { id: "WS-0002", status: "ready", tier: "standard" },
+      ],
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    claimLastStarted(wsr);
+    d.tick();
+    const starts = dispatchStarts();
+    expect(starts).toHaveLength(2);
+    expect(starts.find((start) => start.data.id === "WS-0001")?.data.command).toBe(opus);
+    expect(starts.find((start) => start.data.id === "WS-0002")?.data.command).toBe(flash);
+  });
+
+  it("starts the same-tier backup when the default coder command is down", async () => {
+    const bin = scriptDir();
+    const opus = writeCoderScript(bin, "opus", ["exit 1"]);
+    const swe = writeCoderScript(bin, "swe", ["sleep 30"]);
+    const flash = writeCoderScript(bin, "flash", ["sleep 30"]);
+    writeMachineCoders([
+      { command: opus, tier: "heavy" },
+      { command: swe, tier: "heavy" },
+      { command: flash, tier: "standard" },
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ["WS-0001", "WS-0002", "WS-0003", "WS-0004"].map((id) => ({ id, status: "ready", tier: "heavy" })),
+    );
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "coder")).toBeUndefined();
+
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe(swe);
+    expect(dispatchStarts().at(-1)?.data.command).not.toBe(flash);
+  });
+
+  it("never starts a weaker backup when every heavy coder is down, and the board names why", async () => {
+    const bin = scriptDir();
+    const opus = writeCoderScript(bin, "opus", ["exit 1"]);
+    const swe = writeCoderScript(bin, "swe", ["exit 1"]);
+    const flash = writeCoderScript(bin, "flash", ["sleep 30"]);
+    writeMachineCoders([
+      { command: opus, tier: "heavy" },
+      { command: swe, tier: "heavy" },
+      { command: flash, tier: "standard" },
+    ]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003", "WS-0004", "WS-0005", "WS-0006", "WS-0007"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "ready", tier: "heavy" })),
+    );
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    await sleep(200);
+    expect(dispatchStarts().length).toBe(startsBefore);
+    expect(dispatchStarts().some((start) => start.data.command === flash)).toBe(false);
+    const reasons = d
+      .status()
+      .matched.filter((candidate) => candidate.id === "WS-0007")
+      .flatMap((candidate) => candidate.admission?.reasons ?? [])
+      .join(" ");
+    expect(reasons).toContain("coder command opus down");
+    expect(reasons).toContain("exit 1");
+  });
+
+  it("uses the backup through the takeover path after the default's dead claim, never a second live holder", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+    const bin = scriptDir();
+    const attemptsFile = join(bin, "opus-attempts");
+    const opus = writeCoderScript(bin, "opus", [
+      "count=0",
+      `if [ -f "${attemptsFile}" ]; then count=$(wc -l < "${attemptsFile}" | tr -d ' '); fi`,
+      `echo attempt >> "${attemptsFile}"`,
+      'if [ "$count" -ge 2 ] && [ "$TE_MODE" = "work" ]; then',
+      '  curl -sf -X POST "$TE_URL/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null',
+      "fi",
+      "exit 1",
+    ]);
+    const swe = writeCoderScript(bin, "swe", [
+      'if [ "$TE_MODE" = "takeover" ]; then',
+      '  curl -sf -X POST "$TE_URL/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null',
+      '  curl -sf -X POST "$TE_URL/agent/submit/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" -d \'{"summary":"backup finished","walkthrough":"took over and finished"}\' >/dev/null',
+      "fi",
+    ]);
+    writeMachineCoders([
+      { command: opus, tier: "heavy" },
+      { command: swe, tier: "heavy" },
+    ]);
+    const serverHome = mkdtempSync(join(tmpdir(), "te-coder-takeover-"));
+    const wsr = await makeWs(
+      `takeover_grace_after: "0s"\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [
+        { id: "WS-0001", status: "ready", tier: "heavy" },
+        { id: "WS-0002", status: "ready", tier: "heavy" },
+        { id: "WS-0003", status: "ready", tier: "heavy" },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    const d = dispatcher(wsr);
+    d.setBaseUrl(handle.url);
+    try {
+      for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+      expect(d.status().role_downs.find((down) => down.role === "coder")).toBeUndefined();
+      const target = String(dispatchStarts().at(-1)?.data.id);
+      const current = ops.index.get(target)!.claim!;
+      ops.index.setClaim({
+        ...current,
+        last_seen: new Date(Date.now() - 20 * 60_000).toISOString(),
+      });
+      const defaultClaim = { ...ops.index.get(target)!.claim! };
+      expect(defaultClaim.holder).toContain("opus@test#");
+      expect(d.isMintedSession(defaultClaim.holder)).toBe(true);
+      expect(ops.claimDead(defaultClaim)).toBe(true);
+      const unblockDeadline = Date.now() + 8000;
+      while (ops.index.get(target)?.meta.dispatch_blocked && Date.now() < unblockDeadline) {
+        await sleep(40);
+      }
+      expect(ops.index.get(target)?.meta.dispatch_blocked).toBeUndefined();
+
+      const startsBefore = dispatchStarts().length;
+      d.tick();
+      await untilEvent("dispatch_start", startsBefore + 1);
+      const takeover = dispatchStarts().slice(startsBefore).find((start) => start.data.id === target);
+      expect(takeover?.data.mode).toBe("takeover");
+      expect(takeover?.data.command).toBe(swe);
+      const deadline = Date.now() + 8000;
+      while (ops.index.get(target)?.meta.status !== "in_review" && Date.now() < deadline) {
+        await sleep(40);
+      }
+      expect(ops.index.get(target)?.meta.status).toBe("in_review");
+      const finalClaim = ops.index.get(target)!.claim;
+      expect(finalClaim?.holder).not.toBe(defaultClaim.holder);
+      expect(finalClaim?.holder).toContain("swe@test#");
+      expect(ops.claimDead(defaultClaim)).toBe(true);
+    } finally {
+      d.stopAll();
+      await handle.close();
+      rmSync(serverHome, { recursive: true, force: true });
+    }
+  });
+
+  it("starts the default again when its down backoff ends", async () => {
+    const bin = scriptDir();
+    const gate = join(bin, "opus-ok");
+    const opus = writeCoderScript(bin, "opus", [`if [ -f "${gate}" ]; then exit 0; fi`, "exit 1"]);
+    const swe = writeCoderScript(bin, "swe", ["sleep 30"]);
+    writeMachineCoders([
+      { command: opus, tier: "heavy" },
+      { command: swe, tier: "heavy" },
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ["WS-0001", "WS-0002", "WS-0003", "WS-0004"].map((id) => ({ id, status: "ready", tier: "heavy" })),
+    );
+    const d = dispatcher(wsr, { roleDownBackoffMs: [120, 240] });
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(dispatchStarts().some((start) => start.data.command === swe)).toBe(false);
+
+    writeFileSync(gate, "go");
+    await sleep(140);
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe(opus);
+    await untilEvent("dispatch_command_up", 1);
+    expect(d.status().failures.coder).toBe(0);
+  });
+
+  it("keeps each coder command's down state over a restart", async () => {
+    const bin = scriptDir();
+    const opus = writeCoderScript(bin, "opus", ["exit 1"]);
+    const swe = writeCoderScript(bin, "swe", ["sleep 30"]);
+    writeMachineCoders([
+      { command: opus, tier: "heavy" },
+      { command: swe, tier: "heavy" },
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ["WS-0001", "WS-0002", "WS-0003", "WS-0004"].map((id) => ({ id, status: "ready", tier: "heavy" })),
+    );
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    const saved = JSON.parse(readFileSync(join(home, "dispatch", "ws.json"), "utf8")) as {
+      command_downs?: Record<string, unknown>;
+    };
+    expect(Object.keys(saved.command_downs ?? {})).toContain(`coder:${opus}`);
+
+    d.stopAll();
+    const restarted = dispatcher(wsr);
+    const startsBefore = dispatchStarts().length;
+    restarted.tick();
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe(swe);
+  });
+
+  it("marks the coder role down only when every coder command is down", async () => {
+    const bin = scriptDir();
+    const opus = writeCoderScript(bin, "opus", ["exit 1"]);
+    const swe = writeCoderScript(bin, "swe", ["exit 1"]);
+    writeMachineCoders([
+      { command: opus, tier: "heavy" },
+      { command: swe, tier: "heavy" },
+    ]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003", "WS-0004", "WS-0005", "WS-0006", "WS-0007"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "ready", tier: "heavy" })),
+    );
+    const d = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "coder")).toBeUndefined();
+
+    for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+    expect(d.status().role_downs.find((down) => down.role === "coder")).toBeTruthy();
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    await sleep(200);
+    expect(dispatchStarts().length).toBe(startsBefore);
+  });
+
+  it("does not down a coder command for a submission with an issues verdict", async () => {
+    writeMachineCoders([{ command: "true" }]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 3\n`,
+      ids.map((id) => ({
+        id,
+        status: "in_review",
+        aiReview: { verdict: "issues" as const, summary: "needs changes", note: "fix it" },
+      })),
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    for (const [index, id] of ids.entries()) {
+      ops.index.setClaim({
+        item: id,
+        holder: `author@test#ix${index}`,
+        machine: "test",
+        claimed_at: new Date().toISOString(),
+        last_seen: new Date().toISOString(),
+        targets: [],
+      });
+    }
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 3);
+    expect(dispatchStarts().every((start) => start.data.mode === "fix")).toBe(true);
+    await sleep(300);
+    expect(events.filter((entry) => entry.kind === "dispatch_fail")).toHaveLength(0);
+    expect(d.status().failures.coder ?? 0).toBe(0);
+    expect(d.status().role_downs.find((down) => down.role === "coder")).toBeUndefined();
+  });
+
+  it("keeps workspace dispatch.agents coder entries ahead of run.coder", async () => {
+    const bin = scriptDir();
+    const machineCoder = writeCoderScript(bin, "machine-coder", ["sleep 30"]);
+    writeMachineCoders([{ command: machineCoder, tier: "heavy" }]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, tier: heavy, command: "sleep 30 #workspace-coder" }\n`,
+      [{ id: "WS-0001", status: "ready", tier: "heavy" }],
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    expect(dispatchStarts()[0]?.data.command).toBe("sleep 30 #workspace-coder");
+  });
+});
+
 describe("model family review rule (TE-0871)", () => {
   it("the reviewer queue hides submissions from the reviewer's model family", async () => {
     const wsr = await makeWs(``, [
