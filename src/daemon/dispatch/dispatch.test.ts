@@ -4521,6 +4521,131 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     await sleep(200);
     expect(dispatchStarts().length).toBe(startsBefore);
   });
+
+  it("a legacy reviewer role down still becomes command downs after restart", async () => {
+    writeMachineReviewers(["true --model claude-sonnet-5-6"]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "gemini-3-pro" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      join(home, "dispatch", "ws.json"),
+      JSON.stringify({
+        enabled: true,
+        role_downs: {
+          reviewer: {
+            cause: "reviewer command failed",
+            since: "2026-12-10T00:00:00.000Z",
+            retries: 0,
+            next_retry_at: "2099-01-01T00:00:00.000Z",
+          },
+        },
+      }),
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    await sleep(200);
+    expect(dispatchStarts()).toHaveLength(0);
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeTruthy();
+  });
+
+  it("a restart does not revive pruned command downs from a stale role marker", async () => {
+    writeMachineReviewers(["true --model claude-sonnet-5-6"]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "gemini-3-pro" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      join(home, "dispatch", "ws.json"),
+      JSON.stringify({
+        enabled: true,
+        command_downs: {},
+        role_downs: {
+          reviewer: {
+            cause: "every reviewer command is down",
+            since: "2026-12-10T00:00:00.000Z",
+            retries: 0,
+            next_retry_at: "2099-01-01T00:00:00.000Z",
+          },
+        },
+      }),
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    expect(dispatchStarts()[0]?.data.command).toBe("true --model claude-sonnet-5-6");
+  });
+
+  it("a clean replacement reviewer clears the role marker and stale command downs", async () => {
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      "false --model swe-2-1-high",
+    ]);
+    const ids = [
+      "WS-0001",
+      "WS-0002",
+      "WS-0003",
+      "WS-0004",
+      "WS-0005",
+      "WS-0006",
+      "WS-0007",
+    ];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "in_review", submittedModel: "gemini-3-pro" })),
+    );
+    await claimReviews(wsr, ids);
+    const beforeEdit = dispatcher(wsr);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(beforeEdit);
+    for (let failure = 0; failure < 3; failure++) await failNextRun(beforeEdit);
+    expect(beforeEdit.status().role_downs.find((down) => down.role === "reviewer")).toBeTruthy();
+
+    writeMachineReviewers(["true --model claude-sonnet-5-6"]);
+    beforeEdit.stopAll();
+    const d = dispatcher(wsr);
+    const roleUpsBefore = events.filter((entry) => entry.kind === "dispatch_role_up").length;
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe("true --model claude-sonnet-5-6");
+    await untilEvent("dispatch_role_up", roleUpsBefore + 1);
+    expect(events.filter((entry) => entry.kind === "dispatch_role_up").length).toBeGreaterThanOrEqual(
+      roleUpsBefore + 1,
+    );
+    expect(d.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+    const saved = JSON.parse(readFileSync(join(home, "dispatch", "ws.json"), "utf8")) as {
+      command_downs?: Record<string, unknown>;
+    };
+    expect(saved.command_downs ?? {}).toEqual({});
+
+    d.stopAll();
+    const restarted = dispatcher(wsr);
+    expect(restarted.status().role_downs.find((down) => down.role === "reviewer")).toBeUndefined();
+  });
+
+  it("a clean reviewer run refreshes the reviewer failure count", async () => {
+    const gate = join(home, `gate-${Math.random().toString(36).slice(2, 7)}`);
+    writeMachineReviewers([`test -f ${gate} && true --model claude-sonnet-5-6`]);
+    const ids = ["WS-0001", "WS-0002", "WS-0003"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ids.map((id) => ({ id, status: "in_review", submittedModel: "gemini-3-pro" })),
+    );
+    await claimReviews(wsr, ids);
+    const d = dispatcher(wsr);
+    await failNextRun(d);
+    await failNextRun(d);
+    expect(d.status().failures.reviewer).toBe(2);
+
+    writeFileSync(gate, "go");
+    d.tick();
+    const deadline = Date.now() + 8000;
+    while (d.status().failures.reviewer !== 0 && Date.now() < deadline) await sleep(40);
+    expect(d.status().failures.reviewer).toBe(0);
+  });
 });
 
 describe("model family review rule (TE-0871)", () => {

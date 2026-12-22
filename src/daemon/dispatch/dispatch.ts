@@ -359,6 +359,7 @@ interface ResolvedCommands {
   reviewers: ResolvedCommand[];
   fixRounds: number;
   defaultConcurrency: number;
+  reviewerConfigValid: boolean;
   /** machine.yaml run.coder_resume_command / reviewer_resume_command (TE-0289) */
   coderResume?: string;
   reviewerResume?: string;
@@ -840,11 +841,15 @@ export class Dispatcher {
           next_retry_at: typeof down.next_retry_at === "string" ? down.next_retry_at : down.since,
         });
       }
+      const initialCommands = this.resolveCommands();
       const legacyReviewerDown = this.roleDowns.get("reviewer");
-      if (legacyReviewerDown && this.commandDowns.size === 0) {
-        for (const entry of this.resolveCommands().reviewers) {
+      if (legacyReviewerDown && saved.command_downs === undefined) {
+        for (const entry of initialCommands.reviewers) {
           this.commandDowns.set(entry.command, { ...legacyReviewerDown, command: entry.command });
         }
+      }
+      if (initialCommands.reviewerConfigValid) {
+        this.pruneReviewerCommandState(initialCommands.reviewers);
       }
       // TE-0711: restored memory for an item the workspace no longer has —
       // or one that closed while the daemon was down — is stale at birth
@@ -1282,10 +1287,12 @@ export class Dispatcher {
 
   private resolveCommands(): ResolvedCommands {
     let runCfg = RunConfig.parse({});
+    let machineRunValid = true;
     try {
       const machineCfg = loadMachineConfig(this.home);
       runCfg = RunConfig.parse(machineCfg.run ?? {});
     } catch {
+      machineRunValid = false;
       runCfg = RunConfig.parse({});
     }
     const configuredAgents = (this.wsr.ws.config.dispatch?.agents ?? []).filter(
@@ -1323,6 +1330,7 @@ export class Dispatcher {
     if (!coders.length && runCfg.coder) {
       coders.push({ command: runCfg.coder, source: "run", actor: toActor(runCfg.coder, "coder") });
     }
+    const workspaceReviewersConfigured = reviewers.length > 0;
     if (!reviewers.length) {
       for (const command of runReviewerCommands(runCfg)) {
         reviewers.push({
@@ -1337,6 +1345,7 @@ export class Dispatcher {
       reviewers,
       fixRounds: runCfg.fix_rounds,
       defaultConcurrency: defaultDispatchConcurrency(this.home),
+      reviewerConfigValid: workspaceReviewersConfigured || machineRunValid,
       ...(runCfg.coder_resume_command ? { coderResume: runCfg.coder_resume_command } : {}),
       ...(runCfg.reviewer_resume_command ? { reviewerResume: runCfg.reviewer_resume_command } : {}),
       ...(runCfg.steward ? { steward: runCfg.steward } : {}),
@@ -2338,6 +2347,7 @@ export class Dispatcher {
     void this.mailSweep();
     if (!this.enabled || this.pausedReason !== undefined) return;
     const resolved = this.resolveCommands();
+    if (resolved.reviewerConfigValid) this.pruneReviewerCommandState(resolved.reviewers);
     // TE-0594: a steward-only machine still sweeps decision points — the
     // pick loop below breaks on the first empty command pool
     if (!resolved.coders.length && !resolved.reviewers.length && !resolved.steward) return;
@@ -4361,15 +4371,44 @@ export class Dispatcher {
     }
   }
 
+  private syncReviewerFailureCount(): void {
+    this.failures.set("reviewer", Math.max(0, ...this.commandFailures.values()));
+  }
+
+  private pruneReviewerCommandState(reviewers: ResolvedCommand[]): void {
+    const configured = new Set(reviewers.map((entry) => entry.command));
+    let changed = false;
+    for (const command of [...this.commandDowns.keys()]) {
+      if (configured.has(command)) continue;
+      this.commandDowns.delete(command);
+      const subjectKey = this.downSubjectKey("reviewer", command);
+      this.downProbing.delete(subjectKey);
+      this.roleStreakItems.delete(subjectKey);
+      changed = true;
+    }
+    for (const command of [...this.commandFailures.keys()]) {
+      if (configured.has(command)) continue;
+      this.commandFailures.delete(command);
+      changed = true;
+    }
+    if (!changed) return;
+    this.syncReviewerFailureCount();
+    this.persist();
+  }
+
   /** TE-0707/TE-0872: a successful run clears its down state and its streak memory. */
   private recoverRole(role: "coder" | "reviewer", command?: string): void {
     if (role === "reviewer" && command) {
       this.roleStreakItems.delete(this.downSubjectKey(role, command));
       this.commandFailures.set(command, 0);
+      this.syncReviewerFailureCount();
       const commandDown = this.commandDowns.delete(command);
-      if (!commandDown) return;
-      this.emit("dispatch_command_up", { role, command: this.reviewerCommandLabel(command) });
-      if (this.roleDowns.delete(role)) this.emit("dispatch_role_up", { role });
+      const roleDown = this.roleDowns.delete(role);
+      if (!commandDown && !roleDown) return;
+      if (commandDown) {
+        this.emit("dispatch_command_up", { role, command: this.reviewerCommandLabel(command) });
+      }
+      if (roleDown) this.emit("dispatch_role_up", { role });
       this.persist();
       return;
     }
@@ -4474,7 +4513,7 @@ export class Dispatcher {
       }
       const count = (this.commandFailures.get(command) ?? 0) + 1;
       this.commandFailures.set(command, count);
-      this.failures.set("reviewer", Math.max(0, ...this.commandFailures.values()));
+      this.syncReviewerFailureCount();
       const streak = this.roleStreakItems.get(streakKey) ?? new Set<string>();
       streak.add(itemId);
       this.roleStreakItems.set(streakKey, streak);
