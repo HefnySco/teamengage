@@ -30,12 +30,14 @@ import {
   WorkspaceOps,
 } from "../api/ops.js";
 import { loadMachineConfig, niceCommandAvailable, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
+import { normalizeDomain } from "../../core/domains/domains.js";
 import { parseTargetRef } from "../../core/address/refs.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, runCoderCommands, runReviewerCommands, type DispatchAgent } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
 import {
   actorOfCommand,
+  admit,
   agentName,
   commandModel,
   dispatchFilterNeedsAppScope,
@@ -45,6 +47,7 @@ import {
   parseDispatchFilter,
   pickNext,
   promptFor,
+  reviewerModelAllowed,
   type AdmissionContext,
   type DispatchFilter,
   type MatchedCandidate,
@@ -58,6 +61,7 @@ import {
   type ReviewerConflict,
 } from "../../core/dispatch/reviewer-conflicts.js";
 import type { Actor } from "../../core/model/actor.js";
+import { selectionMatchesCommandActor } from "../../core/model/reviewer-selection.js";
 import { MandateState, type Mandate } from "../../core/mandate/mandate.js";
 import { EventLog } from "../../core/events/log.js";
 import {
@@ -278,6 +282,8 @@ interface DispatchPersistedState {
   fixes?: Record<string, number>;
   tried_versions?: Record<string, number>;
   item_failures?: Record<string, number>;
+  /** TE-0877: item → reviewer command → failed runs on that item */
+  reviewer_item_failures?: Record<string, Record<string, number>>;
   minted_ids?: string[];
   /** TE-0423: item → earliest re-pick ms after a swept claim release */
   retry_until?: Record<string, number>;
@@ -690,6 +696,10 @@ export class Dispatcher {
   private triedVersions = new Map<string, number>();
   /** failed runs per item — two in a row set dispatch_blocked (TE-0208) */
   private itemFailures = new Map<string, number>();
+  /** TE-0877: item → reviewer command → failed runs on that item — a command
+   *  exhausted on one item can still serve another, and the item breaker waits
+   *  while a permitted reviewer is still untried there */
+  private reviewerItemFailures = new Map<string, Map<string, number>>();
   /** session ids this dispatcher opened — resume trusts only these (TE-0208) */
   private mintedIds = new Set<string>();
   /** TE-0423: item → earliest re-pick ms (this clock) — a swept claim's release sets it */
@@ -793,6 +803,14 @@ export class Dispatcher {
         for (const [id, count] of Object.entries(savedCounts ?? {})) {
           if (typeof count === "number" && Number.isFinite(count)) map.set(id, count);
         }
+      }
+      for (const [id, counts] of Object.entries(saved.reviewer_item_failures ?? {})) {
+        if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+        const clean = new Map<string, number>();
+        for (const [command, count] of Object.entries(counts)) {
+          if (command && typeof count === "number" && Number.isFinite(count)) clean.set(command, count);
+        }
+        if (clean.size) this.reviewerItemFailures.set(id, clean);
       }
       for (const id of saved.minted_ids ?? []) {
         if (typeof id === "string") this.mintedIds.add(id);
@@ -948,6 +966,9 @@ export class Dispatcher {
       fixes: Object.fromEntries(this.fixes),
       tried_versions: Object.fromEntries(this.triedVersions),
       item_failures: Object.fromEntries(this.itemFailures),
+      reviewer_item_failures: Object.fromEntries(
+        [...this.reviewerItemFailures].map(([id, counts]) => [id, Object.fromEntries(counts)]),
+      ),
       minted_ids: [...this.mintedIds],
       retry_until: Object.fromEntries(this.retryUntil),
       push_now: [...this.pushNow],
@@ -1296,6 +1317,7 @@ export class Dispatcher {
     this.triedVersions.delete(id);
     this.fixes.delete(id);
     this.itemFailures.delete(id);
+    this.reviewerItemFailures.delete(id);
     this.retryUntil.delete(id);
     this.persist();
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
@@ -1398,6 +1420,112 @@ export class Dispatcher {
     actor: Actor | undefined,
   ): ResolvedCommand | undefined {
     return (actor ? pool.find((entry) => entry.actor === actor) : undefined) ?? pool[0];
+  }
+
+  /** TE-0877: the review-item fields the reviewer permission reads. */
+  private reviewerItemSnapshot(ops: WorkspaceOps, id: string): RunItem | undefined {
+    const indexed = ops.index.get(id);
+    if (!indexed) return undefined;
+    const policy = ops.dispatchPolicy(indexed);
+    return {
+      id: indexed.meta.id,
+      status: indexed.meta.status,
+      title: indexed.meta.title,
+      ...(indexed.meta.domains !== undefined ? { domains: indexed.meta.domains } : {}),
+      ...(policy.tier !== undefined ? { tier: policy.tier } : {}),
+      ...(policy.review_depth !== undefined ? { review_depth: policy.review_depth } : {}),
+      ...(indexed.meta.submitted_model !== undefined ? { submitted_model: indexed.meta.submitted_model } : {}),
+      ...(indexed.meta.reviewer_selection !== undefined
+        ? { reviewer_selection: indexed.meta.reviewer_selection }
+        : {}),
+    };
+  }
+
+  /** TE-0877: the configured reviewers this item permits — down state is availability, not permission. */
+  private permittedReviewerCommands(item: RunItem, resolved: ResolvedCommands): ResolvedCommand[] {
+    if (item.reviewer_selection?.kind === "human") return [];
+    return resolved.reviewers.filter((entry) => {
+      const excluded = new Set((entry.actor.exclude_domains ?? []).map((domain) => normalizeDomain(domain)));
+      const domainHit = (item.domains ?? [])
+        .map((domain) => normalizeDomain(domain))
+        .find((domain) => excluded.has(domain));
+      if (domainHit) return false;
+      return item.reviewer_selection
+        ? selectionMatchesCommandActor(item.reviewer_selection, entry.actor)
+        : reviewerModelAllowed(entry.actor.model, item, this.wsr.ws.config.review_models);
+    });
+  }
+
+  /**
+   * TE-0877: a reviewer failure is not yet the item's fault while a permitted
+   * command has never failed on this item and is available to try it.
+   */
+  private untriedPermittedReviewerExists(itemId: string, ops: WorkspaceOps): boolean {
+    const item = this.reviewerItemSnapshot(ops, itemId);
+    if (!item) return false;
+    const counts = this.reviewerItemFailures.get(itemId);
+    return this.permittedReviewerCommands(item, this.resolveCommands()).some(
+      (entry) =>
+        (counts?.get(entry.command) ?? 0) === 0 &&
+        !this.commandDowns.has(this.commandStateKey("reviewer", entry.command)),
+    );
+  }
+
+  private noteReviewerItemFailure(itemId: string, command: string): void {
+    const counts = this.reviewerItemFailures.get(itemId) ?? new Map<string, number>();
+    counts.set(command, (counts.get(command) ?? 0) + 1);
+    this.reviewerItemFailures.set(itemId, counts);
+  }
+
+  /** TE-0877: count the run against the item, but hold its breaker while a permitted backup is untried. */
+  private recordRunItemFailure(
+    role: "coder" | "reviewer",
+    itemId: string,
+    why: string,
+    command: string,
+    ops: WorkspaceOps,
+  ): void {
+    if (role !== "reviewer") {
+      this.recordItemFailure(itemId, why);
+      return;
+    }
+    this.noteReviewerItemFailure(itemId, command);
+    this.recordItemFailure(itemId, why, this.untriedPermittedReviewerExists(itemId, ops));
+  }
+
+  /**
+   * TE-0877: two failures on one item exhaust a reviewer command for that
+   * item only. The next pick uses the first permitted backup admission
+   * accepts; the command itself stays available for other items and its
+   * global down rule still needs its own three-failure streak.
+   */
+  private reviewerCommandForItem(
+    pick: Pick,
+    item: RunItem | undefined,
+    pool: ResolvedCommand[],
+    admission: AdmissionContext,
+  ): ResolvedCommand | undefined {
+    const chosen = this.commandForActor(pool, pick.actor);
+    if (!chosen || pick.mode !== REVIEW_MODE || !item) return chosen;
+    const counts = this.reviewerItemFailures.get(pick.id);
+    const exhausted = (entry: ResolvedCommand) => (counts?.get(entry.command) ?? 0) >= 2;
+    if (!exhausted(chosen)) return chosen;
+    // a down command whose backoff is due still owns its one probe run
+    if (
+      this.commandDowns.has(this.commandStateKey("reviewer", chosen.command)) &&
+      this.commandDownReason("reviewer", chosen.command) === undefined
+    ) {
+      return chosen;
+    }
+    for (const entry of pool) {
+      if (entry.command === chosen.command || exhausted(entry)) continue;
+      const answer = admit(item, entry.actor, REVIEW_MODE, admission);
+      if (!answer.ok) continue;
+      pick.actor = entry.actor;
+      pick.reasons = answer.reasons;
+      return entry;
+    }
+    return chosen;
   }
 
   private effectiveAgents(resolved: ResolvedCommands): DispatchAgent[] {
@@ -1537,6 +1665,7 @@ export class Dispatcher {
               this.recordItemFailure(entry.id, "discovered agent exited with no submission");
             } else if (!unsubmitted) {
               this.itemFailures.delete(entry.id);
+              this.reviewerItemFailures.delete(entry.id);
             }
           } finally {
             this.persist();
@@ -1564,6 +1693,9 @@ export class Dispatcher {
       for (const id of map.keys()) {
         if (stale(id)) map.delete(id);
       }
+    }
+    for (const id of this.reviewerItemFailures.keys()) {
+      if (stale(id)) this.reviewerItemFailures.delete(id);
     }
     for (const id of [...this.pushNow]) {
       if (stale(id)) this.pushNow.delete(id);
@@ -2006,10 +2138,11 @@ export class Dispatcher {
     const admission = this.admissionCtx(resolved, ops);
     const next: DispatchReportNext[] = [];
     const pushNext = (pick: Pick): boolean => {
-      const cmdSpec = this.commandForActor(
-        pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders,
-        pick.actor,
-      );
+      const pool = pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders;
+      const cmdSpec =
+        pick.mode === REVIEW_MODE
+          ? this.reviewerCommandForItem(pick, itemById.get(pick.id), pool, admission)
+          : this.commandForActor(pool, pick.actor);
       if (!cmdSpec) return false;
       const model = commandModel(cmdSpec.command);
       next.push({
@@ -2441,11 +2574,18 @@ export class Dispatcher {
       );
       if (!pick) break;
       // TE-0386: the pick already carries the actor admission qualified —
-      // the spawn is its command, whatever mode it is
-      const cmdSpec = this.commandForActor(
-        pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders,
-        pick.actor,
-      );
+      // the spawn is its command, whatever mode it is. TE-0877: a reviewer
+      // command exhausted on this item steps aside for a permitted backup.
+      const pool = pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders;
+      const cmdSpec =
+        pick.mode === REVIEW_MODE
+          ? this.reviewerCommandForItem(
+              pick,
+              items.find((entry) => entry.id === pick.id),
+              pool,
+              admission,
+            )
+          : this.commandForActor(pool, pick.actor);
       if (!cmdSpec) break;
       const atStart = ops.index.get(pick.id);
       const startVersion = atStart?.meta.version ?? 0;
@@ -2589,10 +2729,16 @@ export class Dispatcher {
         reasons: candidate.admission?.reasons,
         actor: candidate.admission?.actor,
       };
-      const cmdSpec = this.commandForActor(
-        pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders,
-        pick.actor,
-      );
+      const pool = pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders;
+      const cmdSpec =
+        pick.mode === REVIEW_MODE
+          ? this.reviewerCommandForItem(
+              pick,
+              items.find((entry) => entry.id === pick.id),
+              pool,
+              admission,
+            )
+          : this.commandForActor(pool, pick.actor);
       if (!cmdSpec) {
         drop("no configured command covers this pick");
         continue;
@@ -3373,7 +3519,15 @@ export class Dispatcher {
               // TE-0707/TE-0872: a down subject's run failure is its fault —
               // it never feeds the per-item breaker
               const subjectDown = this.commandDowns.has(this.commandStateKey(role, downCommand));
-              if (!subjectDown) this.recordItemFailure(pick.id, errOrCode.message);
+              if (!subjectDown) {
+                this.recordRunItemFailure(
+                  role,
+                  pick.id,
+                  errOrCode.message,
+                  downCommand,
+                  new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home),
+                );
+              }
               return;
             }
             const exitOps = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
@@ -3383,7 +3537,10 @@ export class Dispatcher {
             // holds the claim (a revived holder, a takeover winner) exits
             // unsubmitted through no fault of the item. Neither the clean-exit
             // nor the nonzero-exit path may feed the per-item breaker then.
+            // A review run never holds the item — the submitter keeps the
+            // claim — so this exception belongs to the claiming modes only.
             const heldByLiveOther =
+              pick.mode !== REVIEW_MODE &&
               current?.claim != null &&
               current.claim.holder !== activeEntry.sessionId &&
               !exitOps.claimDead(current.claim);
@@ -3427,6 +3584,7 @@ export class Dispatcher {
                 this.recordItemFailure(pick.id, "finished with no submission");
               } else if (!unsubmitted) {
                 this.itemFailures.delete(pick.id);
+                this.reviewerItemFailures.delete(pick.id);
               }
             } else {
               // TE-0707: the agent's last line names the cause — never a
@@ -3439,8 +3597,9 @@ export class Dispatcher {
               // TE-0707/TE-0872: a down subject's run failure is its fault —
               // it never feeds the per-item breaker
               const subjectDown = this.commandDowns.has(this.commandStateKey(role, downCommand));
-              if (!heldByLiveOther && !askedDuringRun && !subjectDown)
-                this.recordItemFailure(pick.id, why);
+              if (!heldByLiveOther && !askedDuringRun && !subjectDown) {
+                this.recordRunItemFailure(role, pick.id, why, downCommand, exitOps);
+              }
             }
           } finally {
             this.persist();
@@ -4359,7 +4518,7 @@ export class Dispatcher {
     // TE-0707 compatibility: a single coder command was the role before
     // per-command state existed — its breaker Log line keeps the role label
     const streakLabel = role === "coder" && commandCount === 1 ? `role ${role}` : `${role} command ${label}`;
-    this.clearStreakItems(this.downSubjectKey(role, command), cause, streakLabel);
+    this.clearStreakItems(this.downSubjectKey(role, command), cause, streakLabel, { role, command });
     if (this.allCommandsDown(role) && !this.roleDowns.has(role)) {
       const total = this.commandFailureCounts(role).reduce((sum, n) => sum + n, 0);
       this.roleDown(
@@ -4377,7 +4536,12 @@ export class Dispatcher {
    * block one of them earned lifts with a Log line naming the fault. A
    * block the human or an agent set by hand stays.
    */
-  private clearStreakItems(subjectKey: string, cause: string, label: string): void {
+  private clearStreakItems(
+    subjectKey: string,
+    cause: string,
+    label: string,
+    clearedCommand?: { role: "coder" | "reviewer"; command: string },
+  ): void {
     const streak = this.roleStreakItems.get(subjectKey);
     this.roleStreakItems.delete(subjectKey);
     if (!streak?.size) return;
@@ -4385,6 +4549,11 @@ export class Dispatcher {
     const AUTO_BLOCK = "two failed dispatch runs";
     for (const itemId of streak) {
       this.itemFailures.delete(itemId);
+      if (clearedCommand?.role === "reviewer") {
+        const counts = this.reviewerItemFailures.get(itemId);
+        counts?.delete(clearedCommand.command);
+        if (counts && !counts.size) this.reviewerItemFailures.delete(itemId);
+      }
       const it = ops.index.get(itemId);
       if (!it) continue;
       const block = it.meta.dispatch_blocked;
@@ -4510,6 +4679,17 @@ export class Dispatcher {
       if (!belongsToRole(key) || configured.has(key)) continue;
       this.commandFailures.delete(key);
       changed = true;
+    }
+    if (role === "reviewer") {
+      for (const [itemId, counts] of [...this.reviewerItemFailures]) {
+        for (const command of counts.keys()) {
+          if (!configured.has(command)) {
+            counts.delete(command);
+            changed = true;
+          }
+        }
+        if (!counts.size) this.reviewerItemFailures.delete(itemId);
+      }
     }
     if (this.reconcileRoleDown(role, commands)) changed = true;
     if (!changed) return;
@@ -4744,11 +4924,12 @@ export class Dispatcher {
    * dispatch_blocked on the item — admit refuses it until a human unblocks.
    * The Log line names the last reason.
    */
-  private recordItemFailure(itemId: string, why: string): void {
+  private recordItemFailure(itemId: string, why: string, waitForReviewerBackup = false): void {
     const count = (this.itemFailures.get(itemId) ?? 0) + 1;
     this.itemFailures.set(itemId, count);
-    if (count < 2) return;
+    if (count < 2 || waitForReviewerBackup) return;
     this.itemFailures.delete(itemId);
+    this.reviewerItemFailures.delete(itemId);
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(itemId);
     if (!it || it.meta.dispatch_blocked) return;
