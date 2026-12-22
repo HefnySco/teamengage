@@ -70,7 +70,7 @@ const keyOf = (qualified: string): string => qualified.trim().toLowerCase();
  * an App document type), so no relation literal lives here. For the
  * apps pack that is the uses edge.
  */
-function consumerRelations(pack: Pack | undefined): PackRelation[] {
+export function consumerRelations(pack: Pack | undefined): PackRelation[] {
   if (!pack) return [];
   const appTypes = appDocumentTypeIds(pack);
   if (!appTypes.size) return [];

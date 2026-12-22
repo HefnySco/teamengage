@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { appRefKey, formatAppRef, tryParseAppRef } from "../../core/address/app-ref.js";
 import type { Index, IndexedItem } from "../../core/index/index.js";
+import type { Pack } from "../../core/pack/index.js";
 import { sameWorkspaceName } from "../../core/config/config.js";
 import { loadMachines, sameApp, workspacePack } from "../../core/ops/machine.js";
 import { ObservedStore } from "../../core/observed/observed.js";
@@ -14,7 +15,7 @@ import {
   type AppReadProjection,
   type AppReadRequestContext,
 } from "./app-access.js";
-import { AppConsumers, type AppConsumerEdge } from "./app-consumers.js";
+import { AppConsumers, consumerRelations, type AppConsumerEdge } from "./app-consumers.js";
 import {
   AppDirectory,
   type AppDirectoryEntry,
@@ -62,9 +63,11 @@ import { join } from "node:path";
 export type ImpactState = "confirmed" | "ruled_out" | "unverified";
 
 export interface AppImpactEvidence {
-  kind: "uses" | "pin" | "assumption" | "test" | "deployment" | "revision";
+  kind: "edge" | "pin" | "assumption" | "test" | "deployment" | "revision";
   text: string;
   locator?: string;
+  /** the print label of an edge line — the relation id the pack declares, never a literal */
+  label?: string;
 }
 
 export interface AppContractChange {
@@ -409,6 +412,25 @@ function readBuildFacts(
   return out;
 }
 
+
+/**
+ * The install-edge relation is found by construct, never by id: the
+ * member-resolved relation whose observed artifact-hash instance field the
+ * pack declares. A pack that declares zero or several joins no sighting.
+ */
+function installEdgeRelation(pack: Pack | undefined): string | undefined {
+  if (!pack) return undefined;
+  const hits = (pack.relations ?? []).filter(
+    (r) =>
+      typeof r.resolve === "object" &&
+      r.resolve.member !== undefined &&
+      Object.entries(r.instance_fields ?? {}).some(
+        ([name, spec]) => name === "artifact_hash" && spec.observed !== undefined,
+      ),
+  );
+  return hits.length === 1 ? hits[0].id : undefined;
+}
+
 async function readIntegrationFacts(args: {
   entry: AppDirectoryEntry;
   item: IndexedItem;
@@ -478,6 +500,15 @@ async function readIntegrationFacts(args: {
     } catch {
       observed = undefined;
     }
+    let edgeRelation: string | undefined;
+    try {
+      edgeRelation = observed ? installEdgeRelation(observed.pack()) : undefined;
+    } catch {
+      edgeRelation = undefined;
+    }
+    if (observed && edgeRelation === undefined) {
+      gaps.push(`${entry.qualified}: the install-edge relation is not declared in the pack`);
+    }
     for (const loaded of machines) {
       const machine = loaded.machine;
       if (!machine) continue;
@@ -486,9 +517,10 @@ async function readIntegrationFacts(args: {
       for (const install of installs) {
         let artifactHash: string | undefined;
         try {
-          const sighting =
-            observed?.getEdge("installed_on", "artifact_hash", install.name, machine.id) ??
-            observed?.getEdgeFolded("installed_on", "artifact_hash", install.name);
+          const sighting = edgeRelation
+            ? observed?.getEdge(edgeRelation, "artifact_hash", install.name, machine.id) ??
+              observed?.getEdgeFolded(edgeRelation, "artifact_hash", install.name)
+            : undefined;
           artifactHash = typeof sighting?.value === "string" ? sighting.value : undefined;
         } catch {
           artifactHash = undefined;
@@ -727,6 +759,7 @@ async function assessConsumer(args: {
   to?: AppRevisionIdentity;
   comparisonReady: boolean;
   changes: readonly AppContractChange[];
+  usesRelation?: string;
 }): Promise<AppImpactConsumer> {
   const {
     entry,
@@ -742,14 +775,16 @@ async function assessConsumer(args: {
     to,
     comparisonReady,
     changes,
+    usesRelation,
   } = args;
   const evidence: AppImpactEvidence[] = [];
   const gaps: string[] = [];
   const ownWorkspace = sameWorkspaceName(entry.workspace, request.consumerWorkspace);
   if (!ownWorkspace) {
     evidence.push({
-      kind: "uses",
+      kind: "edge",
       text: `a direct uses edge resolves to ${producer}`,
+      ...(usesRelation !== undefined ? { label: usesRelation } : {}),
     });
     gaps.push(
       `${entry.workspace}: pins, integration notes, tests and deployments are consumer-owned and are not authorized for this read`,
@@ -824,9 +859,10 @@ async function assessConsumer(args: {
   for (const usage of usages) {
     const path = displayPath(usage.edge.consumerPath);
     evidence.push({
-      kind: "uses",
+      kind: "edge",
       text: `uses key '${usage.edge.key}' resolves to ${producer}`,
       locator: `${path}#frontmatter:uses`,
+      label: usage.edge.relation,
     });
     let mode: "live" | "pinned" = "live";
     let selected: AppRevisionIdentity | undefined;
@@ -933,9 +969,11 @@ function ruledOutCandidate(args: {
   const source = directory.sourceFor(entry.workspace) ??
     sources.find((s) => sameWorkspaceName(s.workspace, entry.workspace));
   let item: IndexedItem | undefined;
+  let usesRelation: string | undefined;
   try {
     const index = source?.index();
     item = index ? appNode(index, entry.id) : undefined;
+    usesRelation = index && item ? consumerRelations(index.packOf(item))[0]?.id : undefined;
   } catch {
     item = undefined;
   }
@@ -953,16 +991,18 @@ function ruledOutCandidate(args: {
   const path = displayPath(item.path);
   if (overlayHit) {
     evidence.push({
-      kind: "uses",
+      kind: "edge",
       text: `a link declaration names ${producer}, but no uses edge selects it`,
       locator: `${path}#frontmatter:links`,
+      ...(usesRelation !== undefined ? { label: usesRelation } : {}),
     });
   }
   if (repoHit) {
     evidence.push({
-      kind: "uses",
+      kind: "edge",
       text: "a shared repo is not a uses edge",
       locator: `${path}#frontmatter:repo`,
+      ...(usesRelation !== undefined ? { label: usesRelation } : {}),
     });
   }
   return {
@@ -1046,6 +1086,9 @@ export async function buildAppImpactReport(args: {
     return { ok: true, report };
   }
 
+  // the edge-line print label is pack data — the consumer relation the
+  // producer's own pack declares, never a literal (the kernel guard)
+  const usesRelation = consumerRelations(index.packOf(item))[0]?.id;
   const absFile = join(index.plansDir, item.path);
   const scan = await scanAppRevisions(absFile);
   report.scanTruncated = scan.truncated;
@@ -1139,6 +1182,7 @@ export async function buildAppImpactReport(args: {
         ...(report.to !== undefined ? { to: report.to } : {}),
         comparisonReady,
         changes: report.changes,
+        ...(usesRelation !== undefined ? { usesRelation } : {}),
       }),
     );
   }
@@ -1177,7 +1221,7 @@ const stateLine = (state: ImpactState): string =>
   state === "confirmed" ? "confirmed" : state === "ruled_out" ? "ruled out" : "unverified";
 
 function evidenceLine(evidence: AppImpactEvidence): string {
-  return `    ${evidence.kind}: ${oneLine(evidence.text)}${evidence.locator ? ` — ${evidence.locator}` : ""}`;
+  return `    ${evidence.label ?? evidence.kind}: ${oneLine(evidence.text)}${evidence.locator ? ` — ${evidence.locator}` : ""}`;
 }
 
 /** Render the report as bounded agent text — evidence and gaps keep their locators. */
