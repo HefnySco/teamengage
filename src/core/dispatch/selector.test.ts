@@ -457,6 +457,42 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     expect(admitAny(claimedBy("devin@box#aaaa", false), "resume", liveCtx).ok).toBe(false);
   });
 
+  it("resume refuses a coder whose command name cannot adopt the holder", () => {
+    const claudeHeavy = makeActor({ session: "claude", tier: "heavy" });
+    const devinHeavy = makeActor({ session: "devin", tier: "heavy" });
+    const claudeStandard = makeActor({ session: "claude", tier: "standard" });
+    const ctx = makeAdmission({
+      actors: [claudeHeavy, devinHeavy, claudeStandard],
+      mintedSessions: new Set(["claude@box#aaaa"]),
+      isLive: () => false,
+      actorDown: (actor) => (actor === claudeHeavy ? "coder command claude down: exit 1" : undefined),
+    });
+    const claimed = makeItem("WS-0001", "in_progress", {
+      tier: "heavy",
+      claim: { holder: "claude@box#aaaa", machine: "box", dead: true },
+    });
+    // the down default cannot resume, the standard same-name coder is too
+    // weak, and devin cannot adopt a claude claim — this is a takeover case
+    expect(admitAny(claimed, "resume", ctx).ok).toBe(false);
+  });
+
+  it("resume picks the admitted backup whose command name holds the claim", () => {
+    const claude = makeActor({ session: "claude", tier: "heavy" });
+    const devin = makeActor({ session: "devin", tier: "heavy" });
+    const ctx = makeAdmission({
+      actors: [claude, devin],
+      mintedSessions: new Set(["devin@box#aaaa"]),
+      isLive: () => false,
+    });
+    const claimed = makeItem("WS-0001", "in_progress", {
+      tier: "heavy",
+      claim: { holder: "devin@box#aaaa", machine: "box", dead: true },
+    });
+    const admission = admitAny(claimed, "resume", ctx);
+    expect(admission.ok).toBe(true);
+    expect(admission.actor).toBe(devin);
+  });
+
   it("a dead un-minted same-name claim is a takeover, not a stuck resume", () => {
     // the GL-0217 hole: a manual 'claude' session claimed, then died; the
     // holder name matches the coder so only resume applied — and resume can

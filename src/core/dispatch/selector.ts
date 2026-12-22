@@ -546,9 +546,21 @@ export function admitAny(item: RunItem, mode: Mode, ctx: AdmissionContext): Admi
     item.tier,
   );
   if (!coders.length) return { ok: false, reasons: ["no coder command is configured"] };
+  // TEO-0005 review fix: a resume pick must be adoptable — only a coder
+  // whose session name matches the dead claim's holder can take it, since
+  // hello adoption binds the new session to that name. Tier order picks
+  // among the holder-named actors; a name-mismatched coder never resumes,
+  // however well it ranks — its claim falls to takeover instead.
+  let pool = coders;
+  if (mode === "resume" && item.claim?.holder) {
+    pool = coders.filter((actor) => sessionIdMatches(item.claim!.holder, actor.session, ctx.machine));
+    if (!pool.length) {
+      return { ok: false, reasons: [`no coder command can adopt holder ${item.claim.holder}`] };
+    }
+  }
   // the best-ranked actor's refusal is the one the board shows
   let best: Admission | undefined;
-  for (const actor of coders) {
+  for (const actor of pool) {
     const a = admit(item, actor, mode, ctx);
     if (a.ok) return { ...a, actor };
     best ??= a;
@@ -946,11 +958,20 @@ export function listDispatchCandidates(
   // that can adopt its holder name is available now; a down default's claim
   // falls through to takeover for its backup
   const resumableNames = admission ? resumableCoderNames(admission.actors, admission) : [coderName];
-  const canResume = (entry: RunItem) =>
-    entry.claim != null &&
-    entry.claim.dead === true &&
-    resumableNames.some((name) => sessionIdMatches(entry.claim!.holder, name, machine)) &&
-    (!admission || admission.mintedSessions.has(entry.claim!.holder));
+  const canResume = (entry: RunItem): boolean => {
+    if (entry.claim == null || entry.claim.dead !== true) return false;
+    const holder = entry.claim.holder;
+    if (!resumableNames.some((name) => sessionIdMatches(holder, name, machine))) return false;
+    if (!admission) return true;
+    if (!admission.mintedSessions.has(holder)) return false;
+    // a still-live holder stays resume-classified so takeover never fires
+    // on it — resume admission itself refuses while the session lives
+    if (admission.isLive(holder)) return true;
+    // TEO-0005 review fix: resume is valid only when a holder-named coder
+    // is admitted for this item — tier and down state included; otherwise
+    // the dead claim is a takeover for the coder pool in tier order
+    return admitAny(entry, "resume", admission).ok;
+  };
   for (const entry of items) {
     if (entry.status === PROGRESS_STATUS && canResume(entry) && !st.tried.has(entry.id)) {
       pushCandidate(entry, "resume");
@@ -1044,11 +1065,20 @@ export function pickNext(
   // that can adopt its holder name is available now; a down default's claim
   // falls through to takeover for its backup
   const resumableNames = admission ? resumableCoderNames(admission.actors, admission) : [coderName];
-  const canResume = (entry: RunItem) =>
-    entry.claim != null &&
-    entry.claim.dead === true &&
-    resumableNames.some((name) => sessionIdMatches(entry.claim!.holder, name, machine)) &&
-    (!admission || admission.mintedSessions.has(entry.claim!.holder));
+  const canResume = (entry: RunItem): boolean => {
+    if (entry.claim == null || entry.claim.dead !== true) return false;
+    const holder = entry.claim.holder;
+    if (!resumableNames.some((name) => sessionIdMatches(holder, name, machine))) return false;
+    if (!admission) return true;
+    if (!admission.mintedSessions.has(holder)) return false;
+    // a still-live holder stays resume-classified so takeover never fires
+    // on it — resume admission itself refuses while the session lives
+    if (admission.isLive(holder)) return true;
+    // TEO-0005 review fix: resume is valid only when a holder-named coder
+    // is admitted for this item — tier and down state included; otherwise
+    // the dead claim is a takeover for the coder pool in tier order
+    return admitAny(entry, "resume", admission).ok;
+  };
   for (const entry of items) {
     if (
       entry.status !== PROGRESS_STATUS ||

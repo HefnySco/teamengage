@@ -5,12 +5,14 @@ import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { Dispatcher, buildSpawnScript, isLegacyTeRunCommand, scanProcesses, stripIdeEnv, type DispatchLifeSignOptions } from "./dispatch.js";
 import { RunConfig } from "../../core/model/workspace.js";
-import { resolveWorkspace, type LoadedWorkspace } from "../../core/config/config.js";
+import { pickNext, type AdmissionContext, type RunItem, type RunState } from "../../core/dispatch/selector.js";
+import { runCommandActors } from "../../cli/commands/run.js";
+import { loadMachineConfig, resolveWorkspace, type LoadedWorkspace } from "../../core/config/config.js";
 import { PlansStore } from "../store/store.js";
 import { SessionRegistry, pidAlive } from "../sessions/sessions.js";
 import { WorkspaceOps } from "../api/ops.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { FakeClock, type Clock } from "../../core/clock/clock.js";
+import { FakeClock, SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -4809,6 +4811,46 @@ describe("ordered run.coder backups (TEO-0005)", () => {
     expect(starts).toHaveLength(2);
     expect(starts.find((start) => start.data.id === "WS-0001")?.data.command).toBe(opus);
     expect(starts.find((start) => start.data.id === "WS-0002")?.data.command).toBe(flash);
+
+    // TEO-0005 review fix: te run reads the same machine.yaml and picks the
+    // same coder command for each item the dispatcher picked — one item, one
+    // pick in both paths
+    const machineRun = loadMachineConfig(home).run!;
+    const { actors, actorCommands } = runCommandActors(machineRun, "test");
+    const admission: AdmissionContext = {
+      machine: "test",
+      actors,
+      clock: SYSTEM_CLOCK,
+      maxAttempts: 5,
+      fixRounds: machineRun.fix_rounds,
+      fixes: new Map(),
+      mintedSessions: new Set(),
+      isLive: () => false,
+      takeoverGraceMs: 15 * 60_000,
+    };
+    const runState = (): RunState => ({ running: new Map(), fixes: new Map(), tried: new Set(), started: 0 });
+    const runPick = (id: string, tier: RunItem["tier"]) =>
+      pickNext(
+        machineRun,
+        runState(),
+        [{ id, status: "ready", title: id, ...(tier ? { tier } : {}) }],
+        [id],
+        "test",
+        Infinity,
+        undefined,
+        undefined,
+        admission,
+      );
+    const heavyPick = runPick("WS-0001", "heavy");
+    const standardPick = runPick("WS-0002", "standard");
+    expect(heavyPick?.actor).toBeTruthy();
+    expect(standardPick?.actor).toBeTruthy();
+    expect(actorCommands.get(heavyPick!.actor!)).toBe(
+      starts.find((start) => start.data.id === "WS-0001")?.data.command,
+    );
+    expect(actorCommands.get(standardPick!.actor!)).toBe(
+      starts.find((start) => start.data.id === "WS-0002")?.data.command,
+    );
   });
 
   it("starts the same-tier backup when the default coder command is down", async () => {
@@ -4867,6 +4909,169 @@ describe("ordered run.coder backups (TEO-0005)", () => {
       .join(" ");
     expect(reasons).toContain("coder command opus down");
     expect(reasons).toContain("exit 1");
+  });
+
+  it("a down default's dead claim becomes a backup takeover when only a weaker same-name coder is up", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+    const bin = scriptDir();
+    const defaultDir = mkdtempSync(join(home, "claude-default-"));
+    const standardDir = mkdtempSync(join(home, "claude-standard-"));
+    const attemptsFile = join(bin, "claude-attempts");
+    // only the third run claims — the down streak runs over unclaimed items,
+    // so no resume pick interferes before the default command is down
+    const claudeDefault = writeCoderScript(defaultDir, "claude", [
+      "count=0",
+      `if [ -f "${attemptsFile}" ]; then count=$(wc -l < "${attemptsFile}" | tr -d ' '); fi`,
+      `echo attempt >> "${attemptsFile}"`,
+      'if [ "$count" -ge 2 ] && [ "$TE_MODE" = "work" ]; then',
+      '  curl -sf -X POST "$TE_URL/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null',
+      "fi",
+      "exit 1",
+    ]);
+    const claudeStandard = writeCoderScript(standardDir, "claude", ["sleep 30"]);
+    const devin = writeCoderScript(bin, "devin", [
+      'if [ "$TE_MODE" = "takeover" ]; then',
+      '  curl -sf -X POST "$TE_URL/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null',
+      '  curl -sf -X POST "$TE_URL/agent/submit/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" -d \'{"summary":"backup finished","walkthrough":"took over and finished"}\' >/dev/null',
+      "fi",
+    ]);
+    writeMachineCoders([
+      { command: claudeDefault, tier: "heavy" },
+      { command: devin, tier: "heavy" },
+      { command: claudeStandard, tier: "standard" },
+    ]);
+    const serverHome = mkdtempSync(join(tmpdir(), "te-coder-resume-case1-"));
+    const wsr = await makeWs(
+      `takeover_grace_after: "0s"\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      ["WS-0001", "WS-0002", "WS-0003"].map((id) => ({ id, status: "ready", tier: "heavy" })),
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    const d = dispatcher(wsr);
+    d.setBaseUrl(handle.url);
+    try {
+      for (let failure = 0; failure < 3; failure++) await failNextRun(d);
+      expect(d.status().role_downs.find((down) => down.role === "coder")).toBeUndefined();
+      const target = String(dispatchStarts().at(-1)?.data.id);
+      const deadClaim = ops.index.get(target)!.claim!;
+      expect(deadClaim.holder).toContain("claude@test#");
+      expect(d.isMintedSession(deadClaim.holder)).toBe(true);
+      expect(ops.claimDead(deadClaim)).toBe(true);
+      // an automatic breaker block on a streak item lifts when the command
+      // goes down — the failures were the command's fault, not the item's
+      const unblockDeadline = Date.now() + 8000;
+      while (ops.index.get(target)?.meta.dispatch_blocked && Date.now() < unblockDeadline) {
+        await sleep(40);
+      }
+      expect(ops.index.get(target)?.meta.dispatch_blocked).toBeUndefined();
+
+      const startsBefore = dispatchStarts().length;
+      d.tick();
+      await untilEvent("dispatch_start", startsBefore + 1);
+      const start = dispatchStarts().slice(startsBefore).find((entry) => entry.data.id === target);
+      expect(start?.data.mode).toBe("takeover");
+      expect(start?.data.command).toBe(devin);
+      expect(start?.data.command).not.toBe(claudeStandard);
+      const deadline = Date.now() + 8000;
+      while (ops.index.get(target)?.meta.status !== "in_review" && Date.now() < deadline) {
+        await sleep(40);
+      }
+      expect(ops.index.get(target)?.meta.status).toBe("in_review");
+      expect(ops.index.get(target)?.claim?.holder).toContain("devin@test#");
+    } finally {
+      d.stopAll();
+      await handle.close();
+      rmSync(serverHome, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes a backup's dead claim with the backup command through a real adopt", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+    const bin = scriptDir();
+    const devin = writeCoderScript(bin, "devin", [
+      'if [ "$TE_MODE" = "work" ]; then',
+      '  curl -sf -X POST "$TE_URL/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null',
+      "  exit 1",
+      'elif [ "$TE_MODE" = "resume" ]; then',
+      '  curl -sf -X POST "$TE_URL/agent/submit/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" -d \'{"summary":"resumed backup finished","walkthrough":"adopted and finished"}\' >/dev/null',
+      "fi",
+    ]);
+    const claude = writeCoderScript(bin, "claude", ["exit 1"]);
+    writeMachineCoders([{ command: devin, tier: "heavy" }]);
+    const serverHome = mkdtempSync(join(tmpdir(), "te-coder-resume-case2-"));
+    const wsr = await makeWs(
+      `takeover_grace_after: "0s"\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "ready", tier: "heavy" }],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    const d = dispatcher(wsr);
+    d.setBaseUrl(handle.url);
+    try {
+      d.tick();
+      await untilEvent("dispatch_fail", 1);
+      const originalClaim = ops.index.get("WS-0001")!.claim!;
+      expect(originalClaim.holder).toContain("devin@test#");
+      expect(d.isMintedSession(originalClaim.holder)).toBe(true);
+
+      writeMachineCoders([
+        { command: claude, tier: "heavy" },
+        { command: devin, tier: "heavy" },
+      ]);
+      const startsBefore = dispatchStarts().length;
+      d.tick();
+      await untilEvent("dispatch_start", startsBefore + 1);
+      const start = dispatchStarts().at(-1);
+      expect(start?.data.mode).toBe("resume");
+      expect(start?.data.command).toBe(devin);
+      expect(start?.data.command).not.toBe(claude);
+      const deadline = Date.now() + 8000;
+      while (ops.index.get("WS-0001")?.meta.status !== "in_review" && Date.now() < deadline) {
+        await sleep(40);
+      }
+      expect(ops.index.get("WS-0001")?.meta.status).toBe("in_review");
+      const finalClaim = ops.index.get("WS-0001")?.claim;
+      expect(finalClaim?.holder).not.toBe(originalClaim.holder);
+      expect(finalClaim?.holder).toContain("devin@test#");
+    } finally {
+      d.stopAll();
+      await handle.close();
+      rmSync(serverHome, { recursive: true, force: true });
+    }
   });
 
   it("uses the backup through the takeover path after the default's dead claim, never a second live holder", async () => {

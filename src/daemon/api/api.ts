@@ -60,7 +60,7 @@ import {
   type ReplySource,
 } from "../../core/now/reply.js";
 import { searchDocs, type SearchDoc } from "../../core/index/search.js";
-import { parseDuration } from "../../core/model/workspace.js";
+import { parseDuration, runCoderCommands, runReviewerCommands } from "../../core/model/workspace.js";
 import { loadMachineConfig, resolveRepoDir, resolveRepoDirs, resolveWorkspace, resolveWorkspaceByName } from "../../core/config/config.js";
 import { parseTouches } from "../../core/index/overlap.js";
 import { planPauseReason } from "../../core/index/pause.js";
@@ -340,14 +340,19 @@ function mandateScopePreview(
     const configured = (wsr.ws.config.dispatch?.agents ?? []).filter(
       (a) => !isLegacyTeRunCommand(a.command),
     );
-    const commandsFor = (role: "coder" | "reviewer", fallback?: string): string[] => {
+    // TEO-0005 review fix: the fallback is the machine's whole ordered
+    // command list for the role — a backup coder or reviewer on the
+    // steward's model warns the same as the default does
+    const commandsFor = (role: "coder" | "reviewer", fallback: string[]): string[] => {
       const cmds = configured.filter((a) => a.role === role).map((a) => a.command);
-      return cmds.length ? cmds : fallback ? [fallback] : [];
+      return cmds.length ? cmds : fallback;
+    };
+    const machineCommands = {
+      coder: run ? runCoderCommands(run).map((entry) => entry.command) : [],
+      reviewer: run ? runReviewerCommands(run) : [],
     };
     const roles = (["coder", "reviewer"] as const).filter((role) =>
-      commandsFor(role, role === "coder" ? run?.coder : run?.reviewer).some(
-        (cmd) => commandModel(cmd) === stewardModel,
-      ),
+      commandsFor(role, machineCommands[role]).some((cmd) => commandModel(cmd) === stewardModel),
     );
     if (roles.length) warnings.push({ kind: "same_model", model: stewardModel, roles });
   }

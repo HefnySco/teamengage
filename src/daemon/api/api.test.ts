@@ -4947,4 +4947,29 @@ describe("GET /api/mandates/preview — what a scope selects (TE-0681)", () => {
     const planned = await preview(`plan:${epic}`);
     expect(planned.warnings.map((w) => w.kind)).not.toContain("bare_epic");
   });
+
+  it("the same-model steward warning reads backup coder commands too (TEO-0005)", async () => {
+    const machineDir = join(home, ".teamengage");
+    const machineFile = join(machineDir, "machine.yaml");
+    mkdirSync(machineDir, { recursive: true });
+    const prior = existsSync(machineFile) ? readFileSync(machineFile, "utf8") : undefined;
+    writeFileSync(
+      machineFile,
+      "name: test\nrun:\n" +
+        '  steward: claude -p --model steward-model\n' +
+        "  coder:\n" +
+        '    - command: devin -p --model coder-one\n' +
+        "      tier: heavy\n" +
+        '    - command: claude -p --model steward-model\n' +
+        "      tier: heavy\n" +
+        '  reviewer: claude -p --model reviewer-one\n',
+    );
+    try {
+      const pv = await preview("WS-0001");
+      expect(pv.warnings).toContainEqual({ kind: "same_model", model: "steward-model", roles: ["coder"] });
+    } finally {
+      if (prior === undefined) rmSync(machineFile, { force: true });
+      else writeFileSync(machineFile, prior);
+    }
+  });
 });
