@@ -57,14 +57,35 @@ function docsOf(p: AppReadProjection): SearchDoc[] {
 export function searchApps(
   access: AppAccess,
   request: AppReadRequestContext,
-  q: { text: string; workspaces: readonly string[]; registered: readonly string[]; limit?: number },
+  q: {
+    text: string;
+    workspaces: readonly string[];
+    registered: readonly string[];
+    failedWorkspaces?: readonly string[];
+    limit?: number;
+  },
 ): AppSearchResult {
   const gaps: string[] = [];
   const names = [...new Set(q.workspaces.map((w) => w.trim()).filter(Boolean))];
   const all = names.includes(ALL_WORKSPACES);
+  const failedWorkspaces = q.failedWorkspaces ?? [];
+  const failedGapKeys = new Set<string>();
+  const failedGap = (workspace: string) => {
+    const key = workspace.trim().toLowerCase();
+    if (failedGapKeys.has(key)) return;
+    failedGapKeys.add(key);
+    gaps.push(`workspace '${workspace}': did not load`);
+  };
   for (const n of names) {
     if (n !== ALL_WORKSPACES && !q.registered.some((r) => sameWorkspaceName(r, n))) {
-      gaps.push(`workspace '${n}': not registered`);
+      const failed = failedWorkspaces.find((f) => sameWorkspaceName(f, n));
+      if (failed !== undefined) failedGap(failed);
+      else gaps.push(`workspace '${n}': not registered`);
+    }
+  }
+  if (all) {
+    for (const failed of failedWorkspaces) {
+      if (!q.registered.some((r) => sameWorkspaceName(r, failed))) failedGap(failed);
     }
   }
   const docs: SearchDoc[] = [];

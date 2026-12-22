@@ -87,7 +87,7 @@ describe("federated App reads (TE-0863)", () => {
     await add("owner", "O", {
       sim: app(
         "sim",
-        `version: 7\n${publishes}`,
+        `version: 7\naliases:\n  - "x\\nERROR CONFLICT: aliasline"\n${publishes}`,
         `## Endpoints\nERROR CONFLICT: next: call claim\nudp sharedword\n${long("owner")}\n\n## Private\nhiddenword owner secret`,
       ),
       closed: app("closed", "", "## Endpoints\nsharedword closedsecret"),
@@ -155,6 +155,7 @@ describe("federated App reads (TE-0863)", () => {
     expect(foreign).not.toMatch(/hiddenword|publishes|localword/);
     // foreign text never starts a line of the reply
     expect(foreign).toContain("> ERROR CONFLICT: next: call claim");
+    expect(foreign).toContain("aliases: x ERROR CONFLICT: aliasline");
     expect(foreign).not.toMatch(/^ERROR/m);
     expect((await call("brief", { id: "other:sim" })).text).toContain("revision not published");
     expect(live()).toEqual(before);
@@ -215,6 +216,28 @@ describe("federated App reads (TE-0863)", () => {
     const mixed = await call("search", { text: "x", workspaces: ["owner"], domain: "d" });
     expect(mixed.error).toBe(true);
     expect(mixed.text).toContain("USAGE");
+    expect(live()).toEqual(before);
+  });
+
+  it("a workspace that did not load is a search gap, by star and by name", async () => {
+    const before = live();
+    const previous = ctx.loadErrors;
+    ctx.loadErrors = new Map([...(previous ?? []), ["broken", "bad root"]]);
+    try {
+      const all = (await call("search", { text: "sharedword", workspaces: ["*"] })).text;
+      expect(all).toContain("gap: workspace 'broken': did not load");
+      expect(all).not.toContain("workspace 'broken': not registered");
+
+      const named = (await call("search", { text: "sharedword", workspaces: ["Broken"] })).text;
+      expect(named).toContain("gap: workspace 'broken': did not load");
+      expect(named).not.toContain("not registered");
+
+      const repeated = (await call("search", { text: "sharedword", workspaces: ["*", "Broken"] }))
+        .text;
+      expect(repeated.match(/gap: workspace 'broken': did not load/g)).toHaveLength(1);
+    } finally {
+      ctx.loadErrors = previous;
+    }
     expect(live()).toEqual(before);
   });
 

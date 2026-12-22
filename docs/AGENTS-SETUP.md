@@ -128,8 +128,8 @@ bound workspace or the focus.
   could not read. An App that is not published to you gives no row and no
   gap line. Without `workspaces`, `search` stays in the local workspace.
 
-The profiles `core`, `reviewer`, `planner`, `human` and `full` have both
-tools. The profiles `coder` and `ops` have `brief` only.
+The profiles `core`, `reviewer`, `planner` and `full` have both tools.
+The profiles `coder` and `ops` have `brief` only.
 
 Call `tools` once only when you must choose another profile. A repeat call
 answers with one unchanged line; use `tools {"full":true}` to print the
