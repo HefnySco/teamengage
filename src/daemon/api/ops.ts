@@ -1,10 +1,11 @@
 import YAML from "yaml";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile, readdir, unlink, mkdir } from "node:fs/promises";
 import { readFileSync, statSync, existsSync, readdirSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
-import { join, resolve, sep, isAbsolute, relative, dirname, basename } from "node:path";
+import { join, resolve, sep, isAbsolute, relative, dirname, basename, extname } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
 import {
   parseArtifacts,
@@ -435,6 +436,7 @@ import type { Index } from "../../core/index/index.js";
 import { messagePriority, type MailVia, type Message } from "../store/mail.js";
 import type { PerformResult } from "../store/store.js";
 import { writeFileAtomic } from "../store/atomic.js";
+import { ArtifactTrustStore } from "../store/artifact-trust.js";
 import { WATCH_LIMIT_PATH } from "../watch/watch.js";
 import { eventFileName, eventsSignature } from "../../core/events/log.js";
 import { sweepPendingLessons } from "./sweep-lessons.js";
@@ -14634,6 +14636,101 @@ export class WorkspaceOps {
       if ((await this.artifactsOfItem(it)).some((a) => a.path === rel)) return true;
     }
     return false;
+  }
+
+  /**
+   * Resolve and read one artifact through the same containment rules the
+   * file route always used: `.artifacts/` first, then a declared
+   * repo-relative path. The sha256 travels with the bytes so interactive
+   * approval can never be detached from the version it names (TE-0876).
+   */
+  async artifactFile(rel: string): Promise<{ real: string; path: string; bytes: Buffer; sha256: string }> {
+    const given = String(rel ?? "");
+    if (
+      !given ||
+      given.split(/[\\/]/).includes("..") ||
+      given.startsWith("/") ||
+      /^[A-Za-z]:/.test(given)
+    ) {
+      throw new ForbiddenError(`artifact path escapes .artifacts/: ${given}`);
+    }
+    const path = normPath(given);
+    if (!path) throw new ForbiddenError(`artifact path escapes .artifacts/: ${given}`);
+    // declared artifact paths live in two places: attached files under
+    // .artifacts/ (path rel to it), and plans-tree files an item's
+    // ## Artifacts section names repo-relative (e.g. <project>/X.transcript.md).
+    // The first serves as before; the second only when the path is declared.
+    // .artifacts/ is tried first: the declared-path check reads every
+    // item's task file, so it runs only when .artifacts/ has no such file
+    // (an item page with 60 image tiles paid it 60 times before).
+    const wsRoot = this.wsr.ws.root;
+    let real: string | undefined;
+    let escaped = false;
+    const tryBase = (base: string) => {
+      try {
+        const cand = realpathSync(join(base, path));
+        const realBase = realpathSync(base);
+        if (cand === realBase || cand.startsWith(realBase + sep)) real = cand;
+        else escaped = true;
+      } catch {
+        // not under this base
+      }
+    };
+    tryBase(join(wsRoot, ".artifacts"));
+    if (!real && !path.startsWith(".artifacts") && (await this.isDeclaredArtifact(path))) tryBase(wsRoot);
+    if (!real) {
+      if (escaped) throw new ForbiddenError(`artifact path escapes .artifacts/: ${path}`);
+      throw new NotFoundError(`artifact not found: ${path}`);
+    }
+    const bytes = await readFile(real);
+    return { real, path, bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+  }
+
+  /** The machine-local approval state of one exact HTML artifact version. */
+  async artifactInteractiveState(rel: string): Promise<{
+    workspace: string;
+    path: string;
+    sha256: string;
+    approved: boolean;
+    approved_at?: string;
+  }> {
+    const file = await this.artifactFile(rel);
+    if (extname(file.real).toLowerCase() !== ".html") {
+      throw new ValidationError(`interactive artifacts must be HTML files: ${file.path}`);
+    }
+    const approval = new ArtifactTrustStore(this.home).approval(this.wsr.ws.name, file.path, file.sha256);
+    return {
+      workspace: this.wsr.ws.name,
+      path: file.path,
+      sha256: file.sha256,
+      approved: approval !== undefined,
+      ...(approval ? { approved_at: approval.approved_at } : {}),
+    };
+  }
+
+  /** True when this exact artifact byte version carries a machine-local human approval. */
+  artifactVersionApproved(path: string, sha256: string): boolean {
+    return new ArtifactTrustStore(this.home).approval(this.wsr.ws.name, path, sha256) !== undefined;
+  }
+
+  /**
+   * Approve the current bytes of one HTML artifact for interactive serving.
+   * The route is human-only; this method only records the exact digest it
+   * read. `expectedSha256` lets the board refuse a file that changed after
+   * it showed the approval state.
+   */
+  async approveInteractiveArtifact(rel: string, expectedSha256?: string) {
+    const state = await this.artifactInteractiveState(rel);
+    if (expectedSha256 !== undefined && expectedSha256.toLowerCase() !== state.sha256) {
+      throw new ConflictError(`artifact '${state.path}' changed — read the current version before approving it`);
+    }
+    const record = await new ArtifactTrustStore(this.home).approve(
+      state.workspace,
+      state.path,
+      state.sha256,
+      this.clock.iso(),
+    );
+    return { ...state, approved: true, approved_at: record.approved_at };
   }
 
   /** Artifacts of an item; for an epic, of its descendants too (each with its item id). */

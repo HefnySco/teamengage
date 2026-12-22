@@ -6459,6 +6459,7 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
 const ART_IMG = pack.ART_IMAGE_EXTS;
 const artExt = (p) => (p.split(".").pop() ?? "").toLowerCase();
 const artUrl = (p) => withWorkspace(`/api/artifacts/file?path=${encodeURIComponent(p)}`);
+const artInteractiveUrl = (p) => `${artUrl(p)}&mode=interactive`;
 
 /** One tile in the strip: image thumbnail, or an icon tile for documents. */
 const ArtThumb = ({ a, onOpen }) => {
@@ -6502,6 +6503,66 @@ const ArtRefPane = ({ a, target }) => {
     <div class="art-ref-note small text-center">${who}</div>
     ${target.viewer?.note ? html`<div class="art-ref-note small text-secondary text-center">${target.viewer.note}</div>` : ""}
     <a class="btn btn-sm btn-outline-secondary" target="_blank" rel="noopener" href=${artUrl(a.path)}>${tk("artOpenFile")}</a>
+  </div>`;
+};
+
+// TE-0876: an interactive HTML artifact is a click-to-run prototype. The
+// first Run is the human approval of the exact served byte version; before
+// that no iframe exists at all. The daemon still decides the CSP on every
+// request — this pane only reflects the state it reads.
+const ArtInteractivePane = ({ a }) => {
+  const [state, setState] = useState(null);
+  const [running, setRunning] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let live = true;
+    setState(null);
+    setRunning(false);
+    setBusy(false);
+    setError(null);
+    api(`/api/artifacts/approval?path=${encodeURIComponent(a.path)}`)
+      .then((s) => live && setState(s))
+      .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [a.path]);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      let s = state;
+      if (!s?.approved) {
+        s = await post("/api/artifacts/approval", {
+          path: a.path,
+          ...(s?.sha256 ? { sha256: s.sha256 } : {}),
+        });
+      }
+      setState(s);
+      setRunning(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (running) {
+    return html`<iframe sandbox="allow-scripts allow-forms" src=${artInteractiveUrl(a.path)} title=${a.caption}></iframe>`;
+  }
+  return html`<div class="art-interactive">
+    <div class="art-ico-lg">HTML</div>
+    <div class="small">${tk("artInteractiveSafety")}</div>
+    <div class="small font-monospace art-interactive-path">${a.path}</div>
+    <div class="small">
+      ${tk("artInteractiveApproval")}:
+      <b>${state ? (state.approved ? tk("artInteractiveApproved") : tk("artInteractiveNotApproved")) : "…"}</b>
+    </div>
+    ${state && !state.approved ? html`<div class="small text-secondary">${tk("artInteractiveFirstRun")}</div>` : ""}
+    <button type="button" class="btn btn-sm btn-primary" disabled=${busy || !state} onClick=${run}>
+      ${busy ? "…" : tk("artInteractiveRun")}
+    </button>
+    ${error ? html`<div class="small text-danger text-break">${error}</div>` : ""}
   </div>`;
 };
 
@@ -6553,7 +6614,9 @@ const ArtViewer = ({ arts, i, onClose, onNav, type }) => {
             </span>
           </div>
           <div class="modal-body art-view${blurred ? " art-blur" : ""}" onClick=${() => setUnblur(true)}>
-            ${target.kind !== "native"
+            ${target.kind === "interactive"
+              ? html`<${ArtInteractivePane} a=${a} />`
+              : target.kind !== "native"
               ? html`<${ArtRefPane} a=${a} target=${target} />`
               : ART_IMG.has(ext)
               ? html`<img src=${artUrl(a.path)} alt=${a.caption} />`

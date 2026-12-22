@@ -198,18 +198,18 @@ const allViewers = () => {
   return [...out.values()];
 };
 
-// kind fallback order — the kernel contract's native → external → mcp →
-// file chain; a link's `viewers` preference outranks it only when the
-// named viewer is declared and covers the artifact
-const VIEWER_KIND_ORDER = ["native", "external", "mcp"];
+// kind fallback order — the kernel contract's native → interactive →
+// external → mcp → file chain; a link's `viewers` preference outranks it
+// only when the named viewer is declared and covers the artifact
+const VIEWER_KIND_ORDER = ["native", "interactive", "external", "mcp"];
 
 /**
  * The viewer an artifact resolves to. `artifact` is the served row
  * ({path, viewers?}); `type` is the owning node's type id when known —
  * a `types:`-scoped declaration matches only then. Returns
- * `{kind: "native"|"external"|"mcp"|"file", viewer?}`:
+ * `{kind: "native"|"interactive"|"external"|"mcp"|"file", viewer?}`:
  * - a declared match wins — the link's `viewers` preference first (in
- *   named order), then the kind chain native → external → mcp
+ *   named order), then the kind chain native → interactive → external → mcp
  * - no declared match: the built-in preview still answers a supported
  *   format ("native"); anything else is "file" — the usable file
  *   reference. A pack with no `viewers:` at all resolves "native" for

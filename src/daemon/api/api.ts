@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync, realpathSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { MIME } from "./ui.js";
@@ -109,6 +110,10 @@ import type { Ambiguity } from "../../import/import.js";
  * plus JSON read endpoints mirroring the MCP read tools. Used by `te` and the
  * web UI.
  */
+
+const ARTIFACT_INTERACTIVE_CSP =
+  "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+  "img-src data:; font-src data:; connect-src 'none'; form-action 'none'";
 
 const IdParam = z.object({ id: z.string() });
 const VerifyPost = z.object({
@@ -1997,63 +2002,72 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0876: interactive artifact approval is machine-local and human-only.
+  // GET shows the approval state of the current bytes; POST approves exactly
+  // those bytes (optionally guarded by the digest the board displayed).
+  app.get("/api/artifacts/approval", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("artifact approval is human-only");
+      }
+      const q = req.query as { path?: unknown };
+      if (typeof q.path !== "string") throw new ValidationError("artifact approval needs a path");
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await ops.artifactInteractiveState(q.path);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/artifacts/approval", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("artifact approval is human-only");
+      }
+      const b = (req.body ?? {}) as { path?: unknown; sha256?: unknown };
+      if (typeof b.path !== "string") throw new ValidationError("artifact approval needs a path");
+      if (b.sha256 !== undefined && typeof b.sha256 !== "string") {
+        throw new ValidationError("artifact approval sha256 must be a string");
+      }
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await ops.approveInteractiveArtifact(b.path, b.sha256);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   // Read-only artifact files from <root>/.artifacts/ — real-path containment
   // stops '..' and symlink escapes; HTML/HTM/SVG are served under a sandbox
   // CSP so a mockup page or inline SVG can never run with the UI origin.
+  // mode=interactive upgrades exactly one approved HTML byte version to the
+  // TE-0876 CSP; the sha256 and policy both join the ETag so a conditional
+  // request can never reuse bytes under the wrong policy.
   app.get("/api/artifacts/file", async (req, reply) => {
     try {
-      const q = req.query as { path?: string };
+      const q = req.query as { path?: string; mode?: string; interactive?: string };
       const ops = opsFor(ctx, wsOf(req.query));
-      const rel = String(q.path ?? "");
-      if (
-        !rel ||
-        rel.split(/[\\/]/).includes("..") ||
-        rel.startsWith("/") ||
-        /^[A-Za-z]:/.test(rel)
-      ) {
-        throw new ForbiddenError(`artifact path escapes .artifacts/: ${rel}`);
-      }
-      // declared artifact paths live in two places: attached files under
-      // .artifacts/ (path rel to it), and plans-tree files an item's
-      // ## Artifacts section names repo-relative (e.g. <project>/X.transcript.md).
-      // The first serves as before; the second only when the path is declared.
-      // .artifacts/ is tried first: the declared-path check reads every
-      // item's task file, so it runs only when .artifacts/ has no such file
-      // (an item page with 60 image tiles paid it 60 times before).
-      const wsRoot = ops.wsr.ws.root;
-      let real: string | undefined;
-      let escaped = false;
-      const tryBase = (base: string) => {
-        try {
-          const cand = realpathSync(join(base, rel));
-          const realBase = realpathSync(base);
-          if (cand === realBase || cand.startsWith(realBase + sep)) real = cand;
-          else escaped = true;
-        } catch {
-          // not under this base
-        }
-      };
-      tryBase(join(wsRoot, ".artifacts"));
-      if (!real && !rel.startsWith(".artifacts") && (await ops.isDeclaredArtifact(rel))) tryBase(wsRoot);
-      if (!real) {
-        if (escaped) throw new ForbiddenError(`artifact path escapes .artifacts/: ${rel}`);
-        throw new NotFoundError(`artifact not found: ${rel}`);
-      }
-      const ext = extname(real).toLowerCase();
-      // validators from size + mtime: the browser revalidates (no-cache) and
-      // an unchanged file answers 304 with no body
-      const st = statSync(real);
-      const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+      const file = await ops.artifactFile(String(q.path ?? ""));
+      const ext = extname(file.real).toLowerCase();
+      const wantsInteractive = q.mode === "interactive" || q.interactive === "1" || q.interactive === "true";
+      const interactive =
+        ext === ".html" && wantsInteractive && ops.artifactVersionApproved(file.path, file.sha256);
+      // validators cover size + mtime + bytes + policy: the browser
+      // revalidates (no-cache) and an unchanged file answers 304 with no body
+      const st = statSync(file.real);
+      const validator = createHash("sha256")
+        .update(`${Math.floor(st.mtimeMs)}:${file.sha256}:${interactive ? "interactive" : "sandbox"}`)
+        .digest("hex");
+      const etag = `W/"${st.size.toString(16)}-${validator}"`;
       const r = reply
         // .md as text/plain so the browser displays it instead of downloading
         .type(ext === ".md" ? "text/plain; charset=utf-8" : (MIME[ext] ?? "application/octet-stream"))
         .header("cache-control", "no-cache")
         .header("etag", etag)
         .header("last-modified", st.mtime.toUTCString());
-      if (ext === ".html" || ext === ".htm" || ext === ".svg")
-        r.header("content-security-policy", "sandbox");
+      if (ext === ".html" || ext === ".htm" || ext === ".svg") {
+        r.header("content-security-policy", interactive ? ARTIFACT_INTERACTIVE_CSP : "sandbox");
+      }
       if (notModified(req.headers, etag, st.mtimeMs)) return r.code(304).send();
-      return r.send(await readFile(real));
+      return r.send(file.bytes);
     } catch (e) {
       return sendErr(reply, e);
     }

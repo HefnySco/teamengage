@@ -62,6 +62,15 @@ profiles:
   - {id: infrastructure, note: "deployment and infrastructure"}
   - {id: hardware,       note: "physical components"}
 
+# TE-0876: the board's interactive HTML artifact viewer. The declaration
+# carries no launch or approval power — it only makes html artifacts
+# selectable for the approval-gated Run flow.
+viewers:
+  - id: interactive-html
+    kind: interactive
+    extensions: [html]
+    note: "run an approved HTML artifact in a sandboxed frame"
+
 types:
   - id: app
     claimable: false                     # a document node — never worked

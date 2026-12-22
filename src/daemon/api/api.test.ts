@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import Fastify from "fastify";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -2562,10 +2562,11 @@ describe("artifact file serving and lists", () => {
     writeFileSync(join(root, "a2.png"), Buffer.from([1, 2]));
     writeFileSync(join(root, "page.html"), "<html><body>mock</body></html>");
     writeFileSync(join(root, "icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+    writeFileSync(join(root, "ui.png"), Buffer.from([3, 4]));
     await ops.attach("WS-0001", agent, { path: "a2.png", caption: "shot" });
     await ops.attach("WS-0001", agent, { path: "page.html", caption: "page" });
     await ops.attach("WS-0001", agent, { path: "icon.svg", caption: "icon" });
-    await ops.attach("WS-0001", agent, { path: "a2.png", caption: "ui", domains: ["ui"], sensitive: false }).catch(() => {});
+    await ops.attach("WS-0001", agent, { path: "ui.png", caption: "ui", domains: ["ui"], sensitive: false });
 
     const file = async (p: string) => api(`/api/artifacts/file?path=${encodeURIComponent(p)}`);
     const ok = await file("_root/ws-0001-a2.png");
@@ -2656,6 +2657,151 @@ describe("artifact file serving and lists", () => {
       local: false,
       machine: "unknown",
     });
+  });
+});
+
+describe("interactive artifact approval (TE-0876)", () => {
+  const INTERACTIVE_CSP =
+    "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+    "img-src data:; font-src data:; connect-src 'none'; form-action 'none'";
+  let artifactSeq = 0;
+
+  const prepare = async (label: string): Promise<{ path: string; abs: string }> => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const agent = ctx.sessions.hello(`art-int-${label}`);
+    const root = join(home, "ws");
+    artifactSeq += 1;
+    const name = `${label}-${artifactSeq}.html`;
+    writeFileSync(
+      join(root, name),
+      "<!doctype html><html><body><h1>prototype</h1><script>console.log('prototype')</script></body></html>",
+    );
+    const attached = await ops.attach("WS-0001", agent, { path: name, caption: label });
+    return { path: attached.path, abs: join(root, ".artifacts", attached.path) };
+  };
+  const fileUrl = (path: string, ws = "ws") =>
+    `/api/artifacts/file?path=${encodeURIComponent(path)}&mode=interactive&ws=${ws}`;
+  const stateUrl = (path: string, ws = "ws") =>
+    `/api/artifacts/approval?path=${encodeURIComponent(path)}&ws=${ws}`;
+  const approve = async (path: string, sha256?: string, headers: Record<string, string> = {}) =>
+    api("/api/artifacts/approval", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ path, ...(sha256 ? { sha256 } : {}) }),
+    });
+  const gitStatus = () => execFileSync("git", ["status", "--porcelain"], { cwd: plans, encoding: "utf8" });
+
+  it("approval is exact, machine-local and human-only; damaged records fail closed", async () => {
+    const art = await prepare("trust");
+    expect((await api(fileUrl(art.path))).headers.get("content-security-policy")).toBe("sandbox");
+
+    const firstState = (await (await api(stateUrl(art.path))).json()) as { approved: boolean; sha256: string };
+    expect(firstState.approved).toBe(false);
+    expect(firstState.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    const refused = await approve(art.path, firstState.sha256, { "x-te-session": "agent-approval-attempt" });
+    expect(refused.status).toBe(403);
+    expect(((await (await api(stateUrl(art.path))).json()) as { approved: boolean }).approved).toBe(false);
+
+    const plansBefore = gitStatus();
+    const approvedRes = await approve(art.path, firstState.sha256);
+    expect(approvedRes.status).toBe(200);
+    const approved = (await approvedRes.json()) as { approved: boolean; approved_at: string };
+    expect(approved.approved).toBe(true);
+    expect(approved.approved_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    // the approval is a machine-local record: the shared plans repo does not change
+    expect(gitStatus()).toBe(plansBefore);
+    expect((await api(fileUrl(art.path))).headers.get("content-security-policy")).toBe(INTERACTIVE_CSP);
+
+    // one changed byte withdraws the approval; restoring the exact bytes restores it
+    const original = readFileSync(art.abs);
+    const mutated = Buffer.from(original);
+    mutated[0] = mutated[0] === 60 ? 62 : 60;
+    writeFileSync(art.abs, mutated);
+    expect((await api(fileUrl(art.path))).headers.get("content-security-policy")).toBe("sandbox");
+    writeFileSync(art.abs, original);
+    expect((await api(fileUrl(art.path))).headers.get("content-security-policy")).toBe(INTERACTIVE_CSP);
+
+    // a damaged approval record is not trusted and the daemon keeps serving
+    const trustDir = join(home, ".teamengage", "artifact-trust");
+    const recordFile = readdirSync(trustDir)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => ({ name, text: readFileSync(join(trustDir, name), "utf8") }))
+      .find((r) => r.text.includes(`"path": "${art.path}"`))?.name;
+    expect(recordFile).toBeTruthy();
+    writeFileSync(join(trustDir, recordFile!), "{not json");
+    expect((await api(fileUrl(art.path))).headers.get("content-security-policy")).toBe("sandbox");
+    expect((await api(stateUrl(art.path))).status).toBe(200);
+    expect(((await (await api(stateUrl(art.path))).json()) as { approved: boolean }).approved).toBe(false);
+    expect((await api("/api/items")).status).toBe(200);
+  });
+
+  it("the same path and bytes in another workspace are not approved", async () => {
+    const art = await prepare("foreign");
+    const firstState = (await (await api(stateUrl(art.path))).json()) as { sha256: string };
+    expect((await approve(art.path, firstState.sha256)).status).toBe(200);
+    expect((await api(fileUrl(art.path))).headers.get("content-security-policy")).toBe(INTERACTIVE_CSP);
+
+    const root2 = join(home, "wsx-root");
+    const plans2 = join(root2, ".teamengage");
+    mkdirSync(join(plans2, "items", "WX"), { recursive: true });
+    writeFileSync(
+      join(plans2, "workspace.yaml"),
+      "name: wsx\nprefix: WX\nresources:\n  self: { kind: git, path: . }\n",
+    );
+    execFileSync("git", ["init", "-b", "main"], { cwd: plans2 });
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans2 });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: plans2 });
+    const ws2 = resolveWorkspace(root2, { home });
+    const store2 = new PlansStore(ws2, "test");
+    await store2.init();
+    ctx.workspaces.set("wsx", { ws: ws2, store: store2 });
+    try {
+      mkdirSync(join(root2, ".artifacts", "_root"), { recursive: true });
+      writeFileSync(join(root2, ".artifacts", art.path), readFileSync(art.abs));
+      expect((await api(fileUrl(art.path, "wsx"))).headers.get("content-security-policy")).toBe("sandbox");
+      const foreignState = (await (await api(stateUrl(art.path, "wsx"))).json()) as { approved: boolean };
+      expect(foreignState.approved).toBe(false);
+    } finally {
+      ctx.workspaces.delete("wsx");
+    }
+  });
+
+  it("If-None-Match cannot reuse bytes across approval or a same-size same-mtime edit", async () => {
+    const art = await prepare("cache");
+    const url = fileUrl(art.path);
+    const first = await api(url);
+    expect(first.headers.get("content-security-policy")).toBe("sandbox");
+    const sandboxTag = first.headers.get("etag")!;
+    expect(sandboxTag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
+
+    const state = (await (await api(stateUrl(art.path))).json()) as { sha256: string };
+    expect((await approve(art.path, state.sha256)).status).toBe(200);
+    const policyRevalidation = await fetch(`${daemon.url}${url}`, {
+      headers: { authorization: `Bearer ${daemon.token}`, "if-none-match": sandboxTag },
+    });
+    // approval alone changes the validator — a cached sandbox-policy response
+    // cannot be reused for the interactive-policy answer
+    expect(policyRevalidation.status).toBe(200);
+    expect(policyRevalidation.headers.get("content-security-policy")).toBe(INTERACTIVE_CSP);
+    const approvedTag = policyRevalidation.headers.get("etag")!;
+    expect(approvedTag).not.toBe(sandboxTag);
+
+    // change one byte but keep size and mtime exactly: the content sha256 in
+    // the validator still forces a full reply under the downgraded policy
+    const st = statSync(art.abs);
+    const bytes = readFileSync(art.abs);
+    bytes[0] = bytes[0] === 60 ? 62 : 60;
+    writeFileSync(art.abs, bytes);
+    utimesSync(art.abs, st.atime, st.mtime);
+    const editRevalidation = await fetch(`${daemon.url}${url}`, {
+      headers: { authorization: `Bearer ${daemon.token}`, "if-none-match": approvedTag },
+    });
+    expect(editRevalidation.status).toBe(200);
+    expect(editRevalidation.headers.get("content-security-policy")).toBe("sandbox");
+    expect(editRevalidation.headers.get("etag")).not.toBe(approvedTag);
   });
 });
 

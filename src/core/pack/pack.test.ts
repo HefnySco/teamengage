@@ -1535,8 +1535,31 @@ describe("artifact viewer declarations (TE-0851)", () => {
   });
 
   it("leaves viewers absent on a pack that declares none — legacy behavior", () => {
-    const p = validatePack(raw(), resolvePackPath());
+    const r = raw();
+    delete r.viewers;
+    const p = validatePack(r, resolvePackPath());
     expect(p.viewers).toBeUndefined();
+  });
+
+  it("accepts an interactive viewer only when its extensions are exactly html", () => {
+    const ok = raw();
+    ok.viewers = [{ id: "proto", kind: "interactive", extensions: [".HTML"] }];
+    const p = validatePack(ok, resolvePackPath());
+    expect(p.viewers?.[0]).toMatchObject({ id: "proto", kind: "interactive", extensions: ["html"] });
+
+    for (const extensions of [undefined, ["htm"], ["html", "png"]]) {
+      const bad = raw();
+      bad.viewers = [{ id: "proto", kind: "interactive", ...(extensions ? { extensions } : {}) }];
+      expect(() => validatePack(bad, resolvePackPath())).toThrow(
+        /viewer 'proto' is interactive — its extensions must be exactly html/,
+      );
+    }
+
+    const tool = raw();
+    tool.viewers = [{ id: "proto", kind: "interactive", extensions: ["html"], tool: "browser" }];
+    expect(() => validatePack(tool, resolvePackPath())).toThrow(
+      /viewer 'proto' is interactive — tool\/server belong to external\/mcp viewers/,
+    );
   });
 
   it("rejects a duplicate viewer id, case-insensitively", () => {

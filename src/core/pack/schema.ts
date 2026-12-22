@@ -1584,7 +1584,8 @@ export type ProfileSpec = z.infer<typeof ProfileSpec>;
 /**
  * TE-0851: one artifact viewer a pack declares — how an attached file may
  * be presented. `kind` is the integration level: `native` is the board's
- * own preview, `external` names an outside program (`tool`) and `mcp` an
+ * own preview, `interactive` is the board's sandboxed runnable HTML view
+ * (TE-0876), `external` names an outside program (`tool`) and `mcp` an
  * MCP integration (`server`, optional `tool`). `extensions` scopes the
  * declaration to file extensions (no dot, case-insensitive — validatePack
  * normalizes); `types` scopes it to the node types whose artifacts it
@@ -1594,7 +1595,7 @@ export type ProfileSpec = z.infer<typeof ProfileSpec>;
 const ViewerSpec = z
   .object({
     id: z.string().min(1),
-    kind: z.enum(["native", "external", "mcp"]),
+    kind: z.enum(["native", "interactive", "external", "mcp"]),
     extensions: z.array(z.string().min(1)).min(1).optional(),
     types: z.array(z.string().min(1)).min(1).optional(),
     tool: z.string().min(1).optional(),
@@ -1634,7 +1635,7 @@ export const PackSpec = z.object({
   profiles: z.array(ProfileSpec).min(1).optional(),
   /** TE-0851: the artifact viewers the pack offers — ids an artifact
    *  link's `viewers` metadata may prefer; resolution and fallback are
-   *  pack data (native → external → mcp → file), never a launch */
+   *  pack data (native → interactive → external → mcp → file), never a launch */
   viewers: z.array(ViewerSpec).min(1).optional(),
   /** the declared relations between nodes (SE-0073 Relation primitive) */
   relations: z.array(RelationSpec).optional(),

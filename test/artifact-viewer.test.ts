@@ -57,6 +57,7 @@ beforeAll(() => {
       extensions: ["yaml", "yml"],
     },
     { id: "board-img", kind: "native", extensions: ["png", "jpg"] },
+    { id: "prototype", kind: "interactive", extensions: ["html"] },
   ];
   writeFileSync(join(dir, "pack.yaml"), YAML.stringify(withViewers));
   // pack views name screen modules — the fixture folder must carry them
@@ -72,8 +73,11 @@ afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 const useFixture = () =>
   setPackData({ primary: "fixture", packs: { fixture: fixtureSpec }, kernel: { finding_states: [] } });
-const usePlain = () =>
-  setPackData({ primary: "teamengage", packs: { teamengage: plainSpec }, kernel: { finding_states: [] } });
+const usePlain = () => {
+  const noViewers = structuredClone(plainSpec);
+  delete noViewers.viewers;
+  setPackData({ primary: "teamengage", packs: { teamengage: noViewers }, kernel: { finding_states: [] } });
+};
 
 describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
   it("a fixture pack changes the preferred viewer — no product name in kernel or web", () => {
@@ -143,19 +147,31 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
     }
   });
 
+  it("an interactive declaration covers html and the link preference may name it", () => {
+    useFixture();
+    const target = artifactViewer({ path: "ui/prototype.html" });
+    expect(target.kind).toBe("interactive");
+    expect(target.viewer?.id).toBe("prototype");
+    const preferred = artifactViewer({ path: "ui/prototype.html", viewers: ["PROTOTYPE"] }, "task");
+    expect(preferred.kind).toBe("interactive");
+    expect(preferred.viewer?.id).toBe("prototype");
+  });
+
   it("a pack with no viewers keeps the legacy behavior — native for everything", () => {
     usePlain();
     expect(artifactViewer({ path: "data/blob.xyz" })).toEqual({ kind: "native" });
     expect(artifactViewer({ path: "docs/arch.drawio", viewers: ["drawdb"] })).toEqual({
       kind: "native",
     });
+    // html without an interactive declaration keeps the old native sandboxed preview
+    expect(artifactViewer({ path: "ui/prototype.html" })).toEqual({ kind: "native" });
   });
 
   it("the external/mcp pane is display-only — no fetch, no launch, no upload", () => {
     // ArtRefPane renders the declaration and an open-file link; the only
     // URL it builds is the artifact file route the header already offers
     const src = readFileSync(join(REPO, "web", "app.js"), "utf8");
-    const pane = src.slice(src.indexOf("const ArtRefPane"), src.indexOf("const ArtViewer"));
+    const pane = src.slice(src.indexOf("const ArtRefPane"), src.indexOf("const ArtInteractivePane"));
     expect(pane).toContain("artViewerExternal");
     expect(pane).toContain("artViewerMcp");
     expect(pane).toContain("artViewerFile");

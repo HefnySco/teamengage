@@ -750,7 +750,8 @@ export function validatePack(raw: unknown, path: string): Pack {
   // profiles; `types` entries must name declared types; `extensions`
   // normalize to lowercase bare ext ('.PNG' → 'png') and refuse what a
   // case/dot fix cannot repair. Kind rules: external names its `tool`,
-  // mcp names its `server` (tool optional), native names neither.
+  // mcp names its `server` (tool optional), native names neither, and
+  // interactive (TE-0876) covers exactly one extension: html.
   const viewerIds = new Set<string>();
   for (const v of pack.viewers ?? []) {
     const key = v.id.toLowerCase();
@@ -773,6 +774,13 @@ export function validatePack(raw: unknown, path: string): Pack {
       if (v.server !== undefined) fail(path, `viewer '${v.id}' is external — a server belongs to an mcp viewer`);
     } else if (v.kind === "mcp") {
       if (v.server === undefined) fail(path, `viewer '${v.id}' is mcp — it needs a server name`);
+    } else if (v.kind === "interactive") {
+      if (v.extensions?.length !== 1 || v.extensions[0] !== "html") {
+        fail(path, `viewer '${v.id}' is interactive — its extensions must be exactly html`);
+      }
+      if (v.tool !== undefined || v.server !== undefined) {
+        fail(path, `viewer '${v.id}' is interactive — tool/server belong to external/mcp viewers`);
+      }
     } else {
       if (v.tool !== undefined || v.server !== undefined) {
         fail(path, `viewer '${v.id}' is native — tool/server belong to external/mcp viewers`);

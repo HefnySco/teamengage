@@ -1300,8 +1300,24 @@ Attachment identity and link purpose are different things:
   for an unchecked external path.
 - `viewers` is optional link metadata naming pack-declared viewer ids.
   It never uploads content, launches a process or invokes an external
-  tool; resolution and fallback are pack data (E1-12). A pack without a
-  viewer declaration keeps the current native/file behavior.
+  tool; resolution and fallback are pack data (native → interactive →
+  external → MCP → file reference). A pack without a viewer declaration
+  keeps the current native/file behavior.
+- An `interactive` viewer declaration covers only `html`. The pack and
+  the link select the viewer only; the daemon always owns the security
+  policy. ArtViewer's first Run is the human approval of the exact file
+  bytes, stored on the machine under the TeamEngage home by workspace,
+  artifact path and SHA-256 — never in the plans repository. An
+  unapproved HTML artifact keeps the `sandbox` policy even when the
+  interactive mode is requested. An approved byte version is served with
+  exactly `sandbox allow-scripts allow-forms; default-src 'none';
+  script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;
+  font-src data:; connect-src 'none'; form-action 'none'` — never
+  `allow-same-origin`, `allow-popups` or `allow-top-navigation`. A
+  missing or damaged approval record means not approved. Known limit:
+  the page can still navigate its own frame (for example through
+  `location` or a link); it cannot control the parent, and
+  `form-action 'none'` blocks form submission.
 - Proposed line format keeps legacy lines valid: the list line stays
   `- <path> — <caption> [#tags] [!sensitive]`; optional link metadata is a
   small indented `key: value` block under that line (`purpose`,
@@ -1376,7 +1392,7 @@ Attachment identity and link purpose are different things:
 | Shared links (TE-0845) | artifact identity + per-node link metadata | link metadata on each `## Artifacts` entry | one file, many links; detach one link only | `test/shared-artifact-links.test.ts`, `src/core/files/markdown.test.ts`, `src/daemon/api/api.test.ts` |
 | Profiles (TE-0846/TE-0847) | pack profile declarations + document headings | none to the document — findings only | required/optional headings union across selected profiles | `src/core/pack/apps-pack.test.ts`, `src/core/pack/pack.test.ts`, `src/core/validate/validate.test.ts`, `test/pack-layout.test.ts` |
 | File references (TE-0849) | declared reference fields/links + declared root | none — locator only | missing vs unavailable vs undecided; no content exposure outside root | `test/design-file-references.test.ts` |
-| Viewers (TE-0851) | pack viewer declarations + artifact identity | none — selection/fallback only | native → external → MCP → file reference; no launch/upload | `test/artifact-viewer.test.ts`, `src/core/pack/pack.test.ts` |
+| Viewers (TE-0851/TE-0876) | pack viewer declarations + artifact identity; machine-local interactive approval | interactive approval record only — never the plans repo | native → interactive → external → MCP → file reference; no launch/upload; approved interactive HTML uses the exact sandbox CSP above and can still navigate its own frame | `test/artifact-viewer.test.ts`, `src/core/pack/pack.test.ts`, `src/daemon/api/api.test.ts` |
 
 ### Unresolved choices
 
@@ -1391,7 +1407,7 @@ compatibility test.
 | Apps profile field name/shape | `design_profiles` as an array of pack-declared profile ids; `kind` remains operational | App with no field loads unchanged; `kind`, `aliases`, `skill`, `uses` untouched; case variants convert without error |
 | Artifact link metadata encoding | Indented `key: value` block under the `- path — caption` line | Legacy `parseArtifacts` ignores the block and keeps caption/tags/sensitive; new parser reads legacy lines with default purpose `reference` |
 | Merged-document write routing/provenance | Keep merged reads; add per-source provenance before E1-04/E1-05 writes need it | `machine-merge.test.ts` unchanged; a write test proves superglobal field → base, overlay field → project, local pin → `.machine.local` |
-| Viewer declaration location | Pack declares available viewers/defaults per type or extension; link `viewers` is only a preference | Pack without declarations keeps current behavior; invalid declaration is a pack-load error; preview never launches a tool |
+| Viewer declaration location | Pack declares available viewers/defaults per type or extension; link `viewers` is only a preference; the daemon owns interactive security policy | Pack without declarations keeps current behavior; invalid declaration is a pack-load error; preview never launches a tool; interactive HTML runs only after exact-version human approval |
 
 ## Design rules
 
