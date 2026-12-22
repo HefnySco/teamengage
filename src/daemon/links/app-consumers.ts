@@ -3,6 +3,7 @@ import type { Pack } from "../../core/pack/index.js";
 import type { PackRelation } from "../../core/pack/index.js";
 import { parseToType } from "../../core/pack/load.js";
 import type { Index } from "../../core/index/index.js";
+import { sameWorkspaceName } from "../../core/config/config.js";
 import { appDocumentTypeIds } from "../../core/ops/apps.js";
 import {
   AppDirectory,
@@ -42,6 +43,12 @@ import {
 export interface AppConsumerEdge {
   consumer: string;
   producer: string;
+  /** the stored key that resolved — the local link name or qualified ref spelling */
+  key: string;
+  /** the relation whose edge resolved — pack data, never a literal */
+  relation: string;
+  /** the consumer document's index path — a locator for the owning workspace only */
+  consumerPath: string;
 }
 
 export interface AppConsumerList {
@@ -99,8 +106,16 @@ function edgesOfSource(workspace: string, index: Index): AppConsumerEdge[] {
         for (const node of ref.nodes) {
           const producer = producerRef(workspace, node);
           if (producer === undefined) continue;
-          const dedupe = `${cKey}→${keyOf(producer)}`;
-          if (!out.has(dedupe)) out.set(dedupe, { consumer, producer });
+          const dedupe = `${cKey}→${keyOf(producer)}→${ref.key.toLowerCase()}→${rel.id}`;
+          if (!out.has(dedupe)) {
+            out.set(dedupe, {
+              consumer,
+              producer,
+              key: ref.key,
+              relation: rel.id,
+              consumerPath: it.path,
+            });
+          }
         }
       }
     }
@@ -148,6 +163,16 @@ export class AppConsumers {
    */
   usesOf(ref: string, visible: AppDirectoryVisibility = allAppsVisible): AppConsumerList {
     return this.farEnd(ref, "consumer", visible);
+  }
+
+  /**
+   * The raw edges of one workspace, with the stored keys and locators. These
+   * are consumer-owned facts: callers may read them only for a workspace
+   * whose integration evidence this session is authorized to inspect.
+   */
+  localEdgesOf(workspace: string): AppConsumerEdge[] {
+    const source = this.sources.find((s) => sameWorkspaceName(s.workspace, workspace));
+    return source ? this.cached(source) : [];
   }
 
   private farEnd(

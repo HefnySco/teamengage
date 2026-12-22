@@ -42,6 +42,7 @@ import {
   type SourcedPart,
 } from "../../daemon/links/app-overlay.js";
 import { resolveLinkRevisionInput } from "../../daemon/links/app-revisions.js";
+import { appImpactLines, buildAppImpactReport } from "../../daemon/links/app-impact.js";
 import { appTitle, appValueText, searchApps } from "../../daemon/links/app-read.js";
 import {
   resolveAppName,
@@ -530,7 +531,19 @@ export async function appBrief(
 
   if (more) {
     const wanted = sectionSlug(more);
-    const lines =
+    const impactMatch = /^impact:([^:]+):([^:]+)$/.exec(wanted);
+    const impactSelectors =
+      wanted === "impact"
+        ? {}
+        : impactMatch
+          ? { from: impactMatch[1], to: impactMatch[2] }
+          : undefined;
+    if (wanted.startsWith("impact:") && impactSelectors === undefined) {
+      return errText("USAGE", `bad impact selector '${more}' — use more=impact or more=impact:<from>:<to>`);
+    }
+    // a document section always wins over a synthetic part, as with fields,
+    // links and consumers — the impact report answers when no section does
+    let lines: string[] | undefined =
       sections.find((s) => s.slug === wanted)?.lines ??
       (wanted === "fields"
         ? fieldLines(true)
@@ -539,12 +552,42 @@ export async function appBrief(
           : wanted === "consumers" && consumersFullPart.length
             ? consumersFullPart
             : undefined);
+    if (!lines && impactSelectors !== undefined) {
+      // TE-0867 / E6-10: the explicit impact page compares two accessible
+      // producer revisions through the pinned-read policy — the two newest by
+      // default, or impact:<from>:<to> with a version or sha256 prefix for
+      // each end. It reads only the caller's own workspace files for pins,
+      // tests and deployments; foreign consumer workspaces stay an evidence
+      // gap, never a confused-deputy read.
+      const answer = await buildAppImpactReport({
+        ref,
+        access,
+        request,
+        sources,
+        ...(directory !== undefined ? { directory } : {}),
+        consumers,
+        visible: (e: AppDirectoryEntry) => discoverable.has(e.qualified.trim().toLowerCase()),
+        workspaceFilesFor: (workspace) =>
+          binding.wsr && sameWorkspaceName(workspace, request.consumerWorkspace)
+            ? {
+                root: binding.wsr.ws.root,
+                plansDir: binding.wsr.ws.plansDir,
+                home: ctx.home,
+                machine: ctx.machine,
+              }
+            : undefined,
+        ...impactSelectors,
+      });
+      if (!answer.ok) return errText(answer.code, answer.message);
+      lines = appImpactLines(answer.report);
+    }
     if (!lines) {
       const has = [
         ...sections.map((s) => s.slug),
         "fields",
         ...(local ? ["links"] : []),
         ...(consumersPart.length ? ["consumers"] : []),
+        "impact",
       ];
       return errText("NOT_FOUND", `${ref} has no part '${more}' for you — more=${has.join(" | ")}`);
     }

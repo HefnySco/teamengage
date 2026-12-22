@@ -392,6 +392,37 @@ export async function readPinnedAppRevision(args: {
 }
 
 /**
+ * Read one entry of the derived revision list through the same permission and
+ * byte-verification path a declared pin uses (TE-0867). The entry already
+ * names exact content, but only an integer version can form a pin — an
+ * unversioned revision is an explicit gap here too, never a silent live read.
+ */
+export async function readListedAppRevision(args: {
+  revision: AppRevisionEntry;
+  entry: AppDirectoryEntry;
+  item: IndexedItem;
+  index: Index;
+  consumerWorkspace: string;
+}): Promise<PinnedAppRead> {
+  const version = args.revision.version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
+    return {
+      ok: false,
+      code: "REVISION_UNAVAILABLE",
+      message:
+        "the revision is unversioned — a comparison can name its content hash, but no pin can resolve it",
+    };
+  }
+  return readPinnedAppRevision({
+    pin: { version, sha256: args.revision.sha256 },
+    entry: args.entry,
+    item: args.item,
+    index: args.index,
+    consumerWorkspace: args.consumerWorkspace,
+  });
+}
+
+/**
  * The pre-resolved revision input of one link — the pinned read and the
  * latest identity are I/O (git objects, live indexes), so the caller
  * resolves them asynchronously and the composition itself stays pure data.
