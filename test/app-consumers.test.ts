@@ -14,6 +14,7 @@ import { EventBus } from "../src/daemon/api/events.js";
 import type { DaemonCtx } from "../src/daemon/server/context.js";
 import type { WorkspaceRuntime } from "../src/daemon/server/context.js";
 import { briefReply } from "../src/mcp/tools/read.js";
+import { AppConsumers } from "../src/daemon/links/app-consumers.js";
 
 /**
  * TE-0848: the apps pack's `uses` edge resolves App keys and declares the
@@ -164,5 +165,24 @@ describe("direct App consumers from uses links (TE-0848)", () => {
     expect(q.text).toContain("app-database\tapp-middleware app-web\t2");
     expect(q.text).toContain("app-middleware\t\t0");
     expect(q.text).toContain("app-web\t\t0");
+  });
+});
+
+describe("federated consumers over the local index (TE-0866)", () => {
+  it("derives the same direct consumers as qualified identities", () => {
+    // state after the previous describe: app-web uses app-database twice
+    const c = new AppConsumers([{ workspace: "ws", index: () => store.idx }]);
+    const consumersOf = (q: string) =>
+      c.consumersOf(q).entries.map((e) => e.qualified);
+    const usesOf = (q: string) => c.usesOf(q).entries.map((e) => e.qualified);
+    expect(consumersOf("ws:app-database")).toEqual(["ws:app-middleware", "ws:app-web"]);
+    // a case variant resolves to the same canonical qualified identities
+    expect(consumersOf("WS:APP-DATABASE")).toEqual(["ws:app-middleware", "ws:app-web"]);
+    expect(consumersOf("ws:app-middleware")).toEqual([]);
+    expect(usesOf("ws:app-web")).toEqual(["ws:app-database"]);
+    expect(usesOf("WS:APP-DATABASE")).toEqual([]);
+    expect(c.consumersOf("ws:app-web").partial).toBe(false);
+    // an unknown qualified ref is empty and complete — never partial
+    expect(c.consumersOf("ws:nope")).toEqual({ entries: [], partial: false });
   });
 });

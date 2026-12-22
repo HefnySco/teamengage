@@ -29,6 +29,12 @@ import {
 } from "../format.js";
 import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
 import { AppAccess, appNode, type AppReadRequestContext } from "../../daemon/links/app-access.js";
+import { AppConsumers } from "../../daemon/links/app-consumers.js";
+import type {
+  AppDirectory,
+  AppDirectoryEntry,
+  AppDirectorySource,
+} from "../../daemon/links/app-directory.js";
 import { appLinkOverlays, type SourcedPart } from "../../daemon/links/app-overlay.js";
 import { appTitle, appValueText, searchApps } from "../../daemon/links/app-read.js";
 import {
@@ -200,6 +206,22 @@ export function needSession(binding: AgentBinding): ToolResult | Session {
   return binding.session;
 }
 
+/** The live indexes and shared directory every federated App read shares. */
+function appReadSources(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+): { sources: AppDirectorySource[]; directory?: AppDirectory } {
+  const sources = [...ctx.workspaces.entries()].map(([name, wsr]) => ({
+    workspace: name,
+    index: () => wsr.store.idx,
+  }));
+  // TE-0859 already derives the shared directory when the daemon loads links;
+  // reuse its live-index cache where the runtime carries it.
+  const directory =
+    binding.wsr?.links instanceof LinkedWorkspaces ? binding.wsr.links.appDirectory : undefined;
+  return { sources, directory };
+}
+
 /**
  * TE-0862 / E6-06: build the read-only federated App access for this session.
  * This is deliberately not pickWorkspace: it never binds an unbound connection,
@@ -221,14 +243,7 @@ export function appReadAccess(
   if (!writeWorkspace) {
     return errText("CONFLICT", "the bound workspace is not registered in this daemon");
   }
-  const sources = [...ctx.workspaces.entries()].map(([name, wsr]) => ({
-    workspace: name,
-    index: () => wsr.store.idx,
-  }));
-  // TE-0859 already derives the shared directory when the daemon loads links;
-  // reuse its live-index cache where the runtime carries it.
-  const directory =
-    binding.wsr.links instanceof LinkedWorkspaces ? binding.wsr.links.appDirectory : undefined;
+  const { sources, directory } = appReadSources(binding, ctx);
   const access = new AppAccess(sources, directory);
   return {
     access,
@@ -325,6 +340,10 @@ export function appBrief(
   const reader = appReadAccess(binding, ctx);
   if (isToolResult(reader)) return reader;
   const { access, request } = reader;
+  // TE-0866 / E6-09: the same live indexes derive direct consumers — the
+  // directory decides which consumer identities this session may see
+  const { sources, directory } = appReadSources(binding, ctx);
+  const consumers = new AppConsumers(sources, directory);
   const read = access.read(found.ref, request);
   if (!read.ok) return errText(read.code, read.message);
 
@@ -392,13 +411,56 @@ export function appBrief(
   const fieldLines = (full: boolean) =>
     Object.entries(p.fields).map(([k, v]) => appValueLine(k, v, full));
 
+  // TE-0866 / E6-09: the App's direct consumers across workspaces — the
+  // derived join of every registered index's uses edges, never a stored
+  // list. Only identities this session may discover are named; `partial`
+  // says the list is a lower bound, so it never reads as "no consumers".
+  const discoverable = new Set(
+    access.entries(request).map((e) => e.qualified.trim().toLowerCase()),
+  );
+  const consumerView = consumers.consumersOf(p.qualified, (e: AppDirectoryEntry) =>
+    discoverable.has(e.qualified.trim().toLowerCase()),
+  );
+  const consumerLines = (full: boolean): string[] => {
+    if (!consumerView.entries.length && !consumerView.partial) return [];
+    const rows = consumerView.entries.map((e) => {
+      const kind = e.kind === undefined ? "" : appValueText(e.kind).replace(/\s*\n\s*/g, " ");
+      return `  ${e.qualified}${kind ? ` ${kind}` : ""}`;
+    });
+    const folded = !full && rows.length > BRIEF_SECTION_LINES;
+    const shown = folded ? rows.slice(0, BRIEF_SECTION_LINES) : rows;
+    return [
+      `consumers of ${ref}:`,
+      ...shown,
+      ...(folded
+        ? [
+            `  … (${rows.length - shown.length} more consumers — brief ${ref} more=consumers page=N)`,
+          ]
+        : []),
+      ...(consumerView.partial ? ["  (some consumers are not visible to you)"] : []),
+    ];
+  };
+  const consumersPart = consumerLines(false);
+  const consumersFullPart = consumerLines(true);
+
   if (more) {
     const wanted = sectionSlug(more);
     const lines =
       sections.find((s) => s.slug === wanted)?.lines ??
-      (wanted === "fields" ? fieldLines(true) : wanted === "links" ? linkLines(true) : undefined);
+      (wanted === "fields"
+        ? fieldLines(true)
+        : wanted === "links"
+          ? linkLines(true)
+          : wanted === "consumers" && consumersFullPart.length
+            ? consumersFullPart
+            : undefined);
     if (!lines) {
-      const has = [...sections.map((s) => s.slug), "fields", ...(local ? ["links"] : [])];
+      const has = [
+        ...sections.map((s) => s.slug),
+        "fields",
+        ...(local ? ["links"] : []),
+        ...(consumersPart.length ? ["consumers"] : []),
+      ];
       return errText("NOT_FOUND", `${ref} has no part '${more}' for you — more=${has.join(" | ")}`);
     }
     const pages = Math.max(1, Math.ceil(lines.length / TRANSCRIPT_PAGE_LINES));
@@ -429,6 +491,9 @@ export function appBrief(
     }
   }
   out.push(...linkLines(false));
+  out.push(
+    ...(local ? consumersPart : consumersPart.map((l) => (l ? `> ${l}` : ">"))),
+  );
   return okText(out.join("\n"));
 }
 
