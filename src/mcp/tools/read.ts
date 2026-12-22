@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
-import { pickWorkspace, applySessionFocus } from "../server/mcp.js";
+import { pickWorkspace, applySessionFocus, unknownAgentToken } from "../server/mcp.js";
 import { WorkspaceOps, TRANSCRIPT_PAGE_LINES } from "../../daemon/api/ops.js";
 import type { IndexedItem } from "../../core/index/index.js";
 import type { Session } from "../../core/model/session.js";
@@ -1643,6 +1643,24 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     },
     async ({ agent, workspace, tier, role, model, label, dispatch, adopt, focus }) => {
       try {
+        // TE-0004: a connection bound to an agent session (session token or
+        // process ancestry) borrows it — hello answers with that session and
+        // never mints or ends one, so one dispatched agent keeps one session
+        if (binding.borrowedSession && binding.session) {
+          ctx.sessions.touch(binding.session.id);
+          const lines = [sessionLine(binding.session, binding)];
+          if (focus) {
+            const fr = applySessionFocus(binding, ctx, focus);
+            if (fr.isError) return fr;
+            lines.push(fr.content.map((c) => c.text).join("\n"));
+          }
+          lines.push(HELLO_RULES);
+          return okText(lines.join("\n"));
+        }
+        // TE-0004: an agent token that resolved to no session refuses here —
+        // retries inside the grace window, a clear error after it
+        const tokenBlock = unknownAgentToken(binding, ctx);
+        if (tokenBlock) return tokenBlock;
         // TE-0793: a first-call focus names the workspace too — the route
         // resolves before the session (and its focus) exists; on a repeat
         // hello the bound workspace wins and focus applies per call

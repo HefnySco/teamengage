@@ -9,6 +9,7 @@ import YAML from "yaml";
 import { z } from "zod";
 import type { DaemonCtx, WorkspaceRuntime } from "../../daemon/server/context.js";
 import type { Session } from "../../core/model/session.js";
+import { ancestorPids } from "../../daemon/sessions/sessions.js";
 import { sameWorkspaceName } from "../../core/config/config.js";
 import { WorkspaceOps } from "../../daemon/api/ops.js";
 import type { Message } from "../../daemon/store/mail.js";
@@ -71,6 +72,24 @@ export interface AgentBinding {
    * this is set — the seat answers as the human or not at all.
    */
   agentSession?: boolean;
+  /**
+   * TE-0004: the `x-te-session` value this connection presented. Kept so
+   * later requests can tell an unbound token from a dead one — never
+   * printed in a reply or a log.
+   */
+  agentToken?: string;
+  /**
+   * TE-0004: `session` was lent by an agent token or by process ancestry,
+   * not minted on this connection — the connection borrows it, so its close
+   * must not end it (the session ends on bye, agent exit or dispatch stop).
+   */
+  borrowedSession?: boolean;
+  /**
+   * TE-0004: clock ms when an unresolvable agent token was first seen on
+   * this connection — hello/start refuse until the token resolves (the
+   * dispatcher rebinds it after a restart) or the grace ends.
+   */
+  unknownTokenAt?: number;
   /** TE-0719: the profiles list has been served once on this connection. */
   toolsListed?: boolean;
 }
@@ -280,6 +299,128 @@ function clientPidOf(req: FastifyRequest): number | undefined {
   const raw = req.headers[CLIENT_PID_HEADER];
   const n = Number(Array.isArray(raw) ? raw[0] : raw);
   return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/* --- Borrowed agent sessions (TE-0004) ------------------------------------ */
+
+/**
+ * How long an MCP connection that presented an agent token the daemon does
+ * not know yet may keep retrying hello/start. After a daemon restart the
+ * dispatcher's orphan scan rebinds the recovered TE_SESSION tokens
+ * (TE-0219) — the connection's next calls are the retries; past the grace
+ * the refusal turns into a clear error with the next step.
+ */
+export const UNKNOWN_SESSION_TOKEN_GRACE_MS = 120_000;
+
+/**
+ * The dispatched session whose agent process is the nearest ancestor of
+ * the MCP client pid — step 4 of TE-0004: a `te mcp` without TE_SESSION
+ * that runs below a dispatched agent still belongs to that agent's
+ * session. The nearest ancestor wins when agent processes nest.
+ */
+function sessionByAncestry(ctx: DaemonCtx, clientPid: number): Session | undefined {
+  const ancestors = ancestorPids(clientPid);
+  if (!ancestors.length) return undefined;
+  let best: Session | undefined;
+  let bestAt = Infinity;
+  for (const s of ctx.sessions.list()) {
+    if (s.pid === undefined) continue;
+    const at = ancestors.indexOf(s.pid);
+    if (at !== -1 && at < bestAt) {
+      best = s;
+      bestAt = at;
+    }
+  }
+  return best;
+}
+
+/**
+ * TE-0004: give an MCP connection the session its agent already owns.
+ * Runs on every request until the connection holds one: an `x-te-session`
+ * token that resolves to a live session binds it (and re-binds after the
+ * dispatcher restores tokens post-restart); a token that resolves to
+ * nothing stamps `unknownTokenAt` so hello/start can refuse with the
+ * retry-then-error rule; with no token, a `te mcp` process below a
+ * dispatched agent's pid borrows that agent's session. A borrowed session
+ * that ended since the last request is dropped so the token's dead state
+ * gives the terminal refusal.
+ */
+export function resolveBorrowedSession(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  token: string | undefined,
+): void {
+  if (binding.session) {
+    if (binding.borrowedSession && !ctx.sessions.isLive(binding.session.id)) {
+      delete binding.session;
+      delete binding.borrowedSession;
+      delete binding.wsr;
+    } else {
+      return;
+    }
+  }
+  if (token) {
+    binding.agentSession = true;
+    binding.agentToken = token;
+    const state = ctx.sessions.tokenState(token);
+    if (state === "live") {
+      const s = ctx.sessions.sessionForToken(token)!;
+      binding.session = s;
+      binding.borrowedSession = true;
+      delete binding.unknownTokenAt;
+      if (!binding.wsr && s.workspace) binding.wsr = workspaceByName(ctx, s.workspace);
+      return;
+    }
+    // 'unknown' tokens get the restart grace window; 'ended' ones are dead.
+    // Either way the ancestry fallback still applies.
+    if (state === "unknown") binding.unknownTokenAt ??= ctx.sessions.now();
+  }
+  if (binding.clientPid !== undefined) {
+    const s = sessionByAncestry(ctx, binding.clientPid);
+    if (s) {
+      binding.session = s;
+      binding.borrowedSession = true;
+      delete binding.unknownTokenAt;
+      if (!binding.wsr && s.workspace) binding.wsr = workspaceByName(ctx, s.workspace);
+    }
+  }
+}
+
+/**
+ * TE-0004: the refusal hello/start give a connection that presented an
+ * agent token which resolved to no session. A token whose session ended is
+ * dead at once. An unknown token inside the grace window gets a retry
+ * answer (the dispatcher may still rebind it); past it, a clear error
+ * names the next step. A connection with this block never mints a
+ * session — that is what keeps one dispatched agent at one session.
+ */
+export function unknownAgentToken(binding: AgentBinding, ctx: DaemonCtx): ToolResult | undefined {
+  if (!binding.agentSession || binding.session || !binding.agentToken) return undefined;
+  if (ctx.sessions.tokenState(binding.agentToken) === "ended") {
+    return errText(
+      "NO_SESSION",
+      'session token ended — this connection does not mint sessions; next: restart "te mcp" without TE_SESSION, then hello',
+    );
+  }
+  const waited =
+    binding.unknownTokenAt === undefined ? 0 : ctx.sessions.now() - binding.unknownTokenAt;
+  if (waited < UNKNOWN_SESSION_TOKEN_GRACE_MS) {
+    return errText(
+      "NO_SESSION",
+      "session token not recognized yet — after a daemon restart the dispatcher rebinds it; retry",
+    );
+  }
+  return errText(
+    "NO_SESSION",
+    'unknown session token — this connection does not mint sessions; next: restart "te mcp" without TE_SESSION (or with the TE_URL of the right daemon), then hello',
+  );
+}
+
+/** The `x-te-session` header value of one request, when present. */
+function agentTokenOf(req: FastifyRequest): string | undefined {
+  const raw = req.headers["x-te-session"];
+  const v = Array.isArray(raw) ? raw[0] : raw;
+  return typeof v === "string" && v ? v : undefined;
 }
 
 export interface McpDeps {
@@ -1075,10 +1216,13 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
       const sessionId = req.headers["mcp-session-id"] as string | undefined;
       let entry = sessionId ? sessions.get(sessionId) : undefined;
       const rpc = req.body as RpcBody;
+      const agentToken = agentTokenOf(req);
 
       // TE-0592: an agent session token on a human-seat connection poisons
-      // it — the human tools refuse from then on
-      if (req.headers["x-te-session"] && entry) entry.binding.agentSession = true;
+      // it — the human tools refuse from then on. TE-0004: on an agent
+      // connection the same token borrows the session it names — resolved
+      // on every request so a post-restart rebind is picked up.
+      if (entry) resolveBorrowedSession(entry.binding, deps.ctx, agentToken);
 
       if (entry?.hiddenTools.size && rpc && !Array.isArray(rpc) && rpc.method === "tools/call") {
         // TE-0315: a tool this profile hides answers with the profiles that
@@ -1119,7 +1263,7 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
         const profile = wanted !== "full" ? (wanted as McpRole) : undefined;
         const { server, binding, hiddenTools } = createMcpServer(deps, profile);
         binding.clientPid = clientPidOf(req);
-        if (req.headers["x-te-session"]) binding.agentSession = true;
+        resolveBorrowedSession(binding, deps.ctx, agentToken);
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
         });
@@ -1151,9 +1295,11 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
         // wraps the inner Protocol — hook THAT one's onclose
         server.server.onclose = () => {
           if (transport.sessionId) sessions.delete(transport.sessionId);
-          // the session is dead — a later hello() by the same agent may
-          // rebind its claims; while it was live they were unreachable
-          if (binding.session) {
+          // TE-0004: a borrowed session (agent token or process ancestry)
+          // outlives this connection — it ends on bye, agent exit or
+          // dispatch stop, never on an MCP transport close. Two profile
+          // connections of one agent share it.
+          if (binding.session && !binding.borrowedSession) {
             const sess = binding.session;
             // TE-0358: the meter's last flush — the counts land on the
             // item the session still held (best-effort, like HTTP bye)

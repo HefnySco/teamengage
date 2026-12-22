@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
-import { applySessionFocus } from "../server/mcp.js";
+import { applySessionFocus, unknownAgentToken } from "../server/mcp.js";
 import { LESSON_QUESTION, type WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
 import {
@@ -412,6 +412,11 @@ export function registerWriteTools(
     },
     async ({ agent, workspace, tier, role, model, label, dispatch, adopt, item, pick, focus }) => {
       try {
+        // TE-0004: an agent token that resolved to no session refuses here —
+        // retries inside the grace window, a clear error after it. A bound
+        // (borrowed) session skips the hello below and claims as itself.
+        const tokenBlock = unknownAgentToken(binding, ctx);
+        if (tokenBlock) return tokenBlock;
         // TE-0793: a first-call focus names the workspace too — the route
         // resolves before the session (and its focus) exists; on a repeat
         // call the bound workspace wins and focus applies per call

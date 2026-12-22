@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { normalizeAgentName, sessionIdMatches, type Session, type SessionFocus } from "../../core/model/session.js";
 import { actorLiveness, type Liveness } from "../../core/model/actor.js";
 import type { Claim } from "../../core/model/claim.js";
@@ -51,6 +53,19 @@ export class SessionRegistry {
    */
   private ended = new Map<string, Session>();
   private static ENDED_MAX = 256;
+  /**
+   * TE-0004: agent session tokens (the X-TE-Session value) → session id.
+   * The HTTP agent routes fill it at mint time and on the discover rebind;
+   * the MCP transport reads it to borrow the session a dispatched agent
+   * already owns. The entry survives the session's end on purpose — a dead
+   * token then reads 'ended' (a terminal refusal), not 'unknown' (which may
+   * still be rebound after a restart). A daemon restart clears it with the
+   * registry; the dispatcher's orphan scan rebinds the recovered tokens
+   * (TE-0219).
+   * Bounded like `ended` — tokens churn on every hello.
+   */
+  private sessionTokens = new Map<string, string>();
+  private static SESSION_TOKENS_MAX = 1024;
   /**
    * Idle limit (TE-0165): a session with no pid whose last_seen is older than
    * this many ms is not live. A session with a pid keeps the pid rule only.
@@ -313,6 +328,39 @@ export class SessionRegistry {
     if (this.sessions.has(id)) this.mintedByDispatch.add(id);
   }
 
+  /* --- Agent session tokens (TE-0004) ------------------------------------ */
+
+  /** Record that `token` authenticates `sessionId` — the HTTP hello/start mint and the discover rebind call this. */
+  bindToken(token: string, sessionId: string): void {
+    this.sessionTokens.delete(token);
+    this.sessionTokens.set(token, sessionId);
+    while (this.sessionTokens.size > SessionRegistry.SESSION_TOKENS_MAX) {
+      this.sessionTokens.delete(this.sessionTokens.keys().next().value!);
+    }
+  }
+
+  /** The live session an agent token names — undefined when the token is unknown or its session ended. */
+  sessionForToken(token: string): Session | undefined {
+    const id = this.sessionTokens.get(token);
+    if (id === undefined) return undefined;
+    return this.isLive(id) ? this.sessions.get(id) : undefined;
+  }
+
+  /**
+   * What a presented token resolves to: 'live' borrows the session,
+   * 'ended' means the session is gone and the token is dead, 'unknown'
+   * means this daemon never saw the token.
+   */
+  tokenState(token: string): "live" | "ended" | "unknown" {
+    if (!this.sessionTokens.has(token)) return "unknown";
+    return this.sessionForToken(token) ? "live" : "ended";
+  }
+
+  /** The registry's clock — daemon code reads time through it, never Date.now(). */
+  now(): number {
+    return this.clock.now();
+  }
+
   isDispatchMinted(id: string): boolean {
     return this.mintedByDispatch.has(id);
   }
@@ -380,4 +428,29 @@ export function pidAlive(pid: number): boolean {
     // EPERM: it exists but belongs to someone else — still alive
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+/**
+ * TE-0004: the pids above `pid` in the process tree — [ppid, gppid, …],
+ * nearest first. Empty when /proc is unreadable (non-Linux, gone process)
+ * or the chain never reaches the root. Cycle-safe and depth-capped.
+ */
+export function ancestorPids(pid: number, procRoot = "/proc"): number[] {
+  const out: number[] = [];
+  const seen = new Set<number>([pid]);
+  let cur = pid;
+  for (let i = 0; i < 64; i++) {
+    let status: string;
+    try {
+      status = readFileSync(join(procRoot, String(cur), "status"), "utf8");
+    } catch {
+      break;
+    }
+    const ppid = Number(/^PPid:\s*(\d+)$/m.exec(status)?.[1] ?? 0);
+    if (!ppid || seen.has(ppid)) break;
+    out.push(ppid);
+    seen.add(ppid);
+    cur = ppid;
+  }
+  return out;
 }

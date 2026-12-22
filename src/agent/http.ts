@@ -908,6 +908,9 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
   agentTokens.rebind = (token, session, wsr) => {
     const binding: AgentBinding = { session, wsr };
     sessions.set(token, { binding, tools: collectTools(binding, ctx) });
+    // TE-0004: the recovered token authenticates the re-minted session on
+    // MCP connections too — one shared token → session lookup
+    ctx.sessions.bindToken(token, session.id);
   };
 
   void app.register(async (scope) => {
@@ -1021,6 +1024,8 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
       if (r.isError || !binding.session) return send(reply, statusOf(r), r.content[0].text);
       const token = randomBytes(18).toString("base64url");
       sessions.set(token, { binding, tools });
+      // TE-0004: MCP connections presenting this token borrow the session
+      ctx.sessions.bindToken(token, binding.session.id);
       const warns = memoryWarnings(binding);
       return send(
         reply,
@@ -1186,6 +1191,8 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           }
           const fresh = randomBytes(18).toString("base64url");
           sessions.set(fresh, { binding, tools });
+          // TE-0004: MCP connections presenting this token borrow the session
+          ctx.sessions.bindToken(fresh, binding.session.id);
           const warns = memoryWarnings(binding);
           return send(
             reply,

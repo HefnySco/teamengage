@@ -31,6 +31,39 @@ const here = dirname(fileURLToPath(import.meta.url));
 // dist/mcp/shim/shim.js → dist/daemon/main.js
 const daemonEntry = join(here, "..", "..", "daemon", "main.js");
 
+/** The header a dispatched agent's session token rides on (TE-0004). */
+export const SESSION_TOKEN_HEADER = "x-te-session";
+
+/** Loopback spellings that name the same daemon address. */
+function sameDaemonHost(a: string, b: string): boolean {
+  const norm = (h: string) =>
+    h === "localhost" || h === "::1" || h === "[::1]" ? "127.0.0.1" : h;
+  return norm(a) === norm(b);
+}
+
+/**
+ * TE-0004: the TE_SESSION token `te mcp` forwards to the daemon — but only
+ * to the daemon TE_URL names. TE_SESSION/TE_URL reach this process through
+ * the agent's environment, and other processes can inherit them (TE-0238);
+ * a token must never land on a daemon it was not minted for (TE-0209).
+ * No TE_URL, an unparsable one, or a different host:port → no header.
+ */
+export function sessionTokenFor(url: URL, env = process.env): string | undefined {
+  const token = env.TE_SESSION?.trim();
+  const target = env.TE_URL?.trim();
+  if (!token || !target) return undefined;
+  let want: URL;
+  try {
+    want = new URL(target);
+  } catch {
+    return undefined;
+  }
+  if (want.protocol !== url.protocol) return undefined;
+  if (!sameDaemonHost(want.hostname, url.hostname)) return undefined;
+  const port = (u: URL) => u.port || (u.protocol === "https:" ? "443" : "80");
+  return port(want) === port(url) ? token : undefined;
+}
+
 /** Does a local process exist? (signal 0 probes without sending anything) */
 function pidAlive(pid: number): boolean {
   try {
@@ -129,14 +162,18 @@ class Shim {
   ) {}
 
   private transport() {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${this.token}`,
+      // lets the daemon probe whether this shim (≈ the IDE) still exists
+      [CLIENT_PID_HEADER]: String(process.pid),
+    };
+    // TE-0004: a dispatched agent's session token — the daemon borrows the
+    // session it names instead of minting a second one. Only to the daemon
+    // TE_URL names; never to another.
+    const sessionToken = sessionTokenFor(this.url);
+    if (sessionToken) headers[SESSION_TOKEN_HEADER] = sessionToken;
     return new StreamableHTTPClientTransport(this.url, {
-      requestInit: {
-        headers: {
-          authorization: `Bearer ${this.token}`,
-          // lets the daemon probe whether this shim (≈ the IDE) still exists
-          [CLIENT_PID_HEADER]: String(process.pid),
-        },
-      },
+      requestInit: { headers },
     });
   }
 
