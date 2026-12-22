@@ -69,15 +69,17 @@ export type PinnedAppRead =
  * The latest visible revision of one live indexed App node — cheap, sync, no
  * git. The version counts only when the document itself stores it: the index
  * schema defaults `version` to 1, and a default is not a declared revision
- * (the same rule the live read applies to published facts). The sha256 is
- * derived, never stored, so it always comes from the raw meta.
+ * (the same rule the live read applies to published facts). `versionVisible`
+ * is the current grant's answer for the `version` field; without it the
+ * identity keeps its content hash but no producer version number. The sha256
+ * is derived, never stored, so it always comes from the raw meta.
  */
-export function indexedRevisionOf(item: IndexedItem): AppRevisionIdentity {
+export function indexedRevisionOf(item: IndexedItem, versionVisible: boolean): AppRevisionIdentity {
   const meta = item.meta as unknown as Record<string, unknown>;
   const stored = item.stored_fields;
   const versionDeclared = stored ? stored.has("version") : meta.version !== undefined;
   return {
-    ...(versionDeclared && meta.version !== undefined ? { version: meta.version } : {}),
+    ...(versionDeclared && versionVisible && meta.version !== undefined ? { version: meta.version } : {}),
     ...(typeof meta.sha256 === "string" ? { sha256: meta.sha256 } : {}),
   };
 }
@@ -120,6 +122,12 @@ const cacheStore = (key: string, scan: RevisionScan): void => {
   scanCache.set(key, scan);
 };
 
+/** A missing path in one old commit is an empty answer, not a scan error; a timeout or any other failure is one. */
+function gitShowIsMissingPath(error: unknown): boolean {
+  const stderr = String((error as { stderr?: unknown })?.stderr ?? "").toLowerCase();
+  return stderr.includes("does not exist in") || stderr.includes("exists on disk, but not in");
+}
+
 /**
  * The derived revision list of one document file, newest first: the working
  * tree content first (when the file exists), then each distinct content the
@@ -155,6 +163,7 @@ export async function scanAppRevisions(absFile: string): Promise<RevisionScan> {
   const entries: AppRevisionEntry[] = [];
   let truncated = false;
   let gitTracked = false;
+  let gitError = false;
 
   if (worktree !== undefined) {
     const version = versionOfText(worktree);
@@ -184,6 +193,7 @@ export async function scanAppRevisions(absFile: string): Promise<RevisionScan> {
           .map((l) => l.trim())
           .filter(Boolean);
       } catch {
+        gitError = true;
         commits = [];
       }
       if (commits.length > REVISION_SCAN_COMMITS) {
@@ -196,8 +206,9 @@ export async function scanAppRevisions(absFile: string): Promise<RevisionScan> {
         let bytes: string;
         try {
           bytes = await showFile(repoTop, commit, rel);
-        } catch {
-          continue; // a rename boundary or a shallow clone — the commit simply has no answer
+        } catch (error) {
+          if (!gitShowIsMissingPath(error)) gitError = true;
+          continue; // a rename boundary has no answer; a transient git failure must not enter the cache
         }
         const sha = sha256Of(bytes);
         if (seen.has(sha)) continue; // one entry per content — the newest commit already named it
@@ -214,7 +225,7 @@ export async function scanAppRevisions(absFile: string): Promise<RevisionScan> {
     gitTracked,
     empty: entries.length === 0,
   };
-  cacheStore(key, scan);
+  if (!gitError) cacheStore(key, scan);
   return scan;
 }
 
@@ -223,8 +234,8 @@ function matchPin(scan: RevisionScan, pin: AppRevisionPin): AppRevisionEntry | u
   return scan.entries.find((e) => e.sha256 === pin.sha256.toLowerCase() && e.version === pin.version);
 }
 
-const revisionOf = (entry: AppRevisionEntry): AppRevisionIdentity => ({
-  ...(entry.version !== undefined ? { version: entry.version } : {}),
+const revisionOf = (entry: AppRevisionEntry, versionVisible = true): AppRevisionIdentity => ({
+  ...(versionVisible && entry.version !== undefined ? { version: entry.version } : {}),
   sha256: entry.sha256,
   ...(entry.commit !== undefined ? { commit: entry.commit } : {}),
   origin: entry.origin,
@@ -235,6 +246,23 @@ function currentMetaOf(item: IndexedItem): Record<string, unknown> {
   const meta = item.meta as unknown as Record<string, unknown>;
   const stored = item.stored_fields;
   return stored ? Object.fromEntries(Object.entries(meta).filter(([k]) => stored.has(k))) : meta;
+}
+
+/** True when one matching grant publishes the `version` field, in any case spelling. */
+const grantsIncludeVersion = (grants: ReturnType<typeof publicationGrants>): boolean =>
+  grants.flatMap((g) => nameList(g.fields)).some((f) => f.toLowerCase() === "version");
+
+/** The producer owner sees every stored field; a foreign consumer sees only the granted ones. */
+function versionPublishedToConsumer(
+  item: IndexedItem,
+  producerWorkspace: string,
+  consumerWorkspace: string,
+): boolean {
+  if (sameWorkspaceName(producerWorkspace, consumerWorkspace)) return true;
+  const grants = publicationGrants(currentMetaOf(item)).filter((g) =>
+    grantMatches(g, consumerWorkspace),
+  );
+  return grantsIncludeVersion(grants);
 }
 
 /**
@@ -356,7 +384,11 @@ export async function readPinnedAppRevision(args: {
     { sections },
     grants.flatMap((g) => nameList(g.sections)),
   );
-  return { ok: true, projection: projection(entry, fields, picked), revision: revisionOf(matched) };
+  return {
+    ok: true,
+    projection: projection(entry, fields, picked),
+    revision: revisionOf(matched, grantsIncludeVersion(grants)),
+  };
 }
 
 /**
@@ -396,8 +428,6 @@ export async function resolveLinkRevisionInput(args: {
   }
   const item = appNode(index, parsed.app);
   if (!item) return {};
-  const latest = indexedRevisionOf(item);
-  if (!args.pin) return { latest };
   const meta = item.meta as unknown as Record<string, unknown>;
   const entry: AppDirectoryEntry = args.directory?.get(formatAppRef(parsed)) ?? {
     workspace: source.workspace,
@@ -405,6 +435,11 @@ export async function resolveLinkRevisionInput(args: {
     qualified: `${source.workspace}:${item.meta.id}`,
     aliases: nameList(meta.aliases),
   };
+  const latest = indexedRevisionOf(
+    item,
+    versionPublishedToConsumer(item, entry.workspace, args.consumerWorkspace),
+  );
+  if (!args.pin) return { latest };
   const pinned = await readPinnedAppRevision({
     pin: args.pin,
     entry,

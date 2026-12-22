@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PlansStore } from "../src/daemon/store/store.js";
@@ -11,6 +11,7 @@ import { appLinkOverlays, composeAppLink, type ComposedAppLink } from "../src/da
 import {
   resolveLinkRevisionInput,
   scanAppRevisions,
+  type RevisionScan,
 } from "../src/daemon/links/app-revisions.js";
 import type { AppDirectorySource } from "../src/daemon/links/app-directory.js";
 import { validate } from "../src/core/validate/validate.js";
@@ -119,6 +120,32 @@ async function composeLink(name: string): Promise<ComposedAppLink> {
     sources: sources(),
   });
   return composeAppLink(overlay, reader(), input);
+}
+
+/** Run one scan while one git subcommand fails, then scan again with git healed. */
+async function scanAfterGitHeals(failingCommand: "log" | "show") {
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const fakeBin = join(home, `fake-git-${failingCommand}`);
+  mkdirSync(fakeBin);
+  const fakeGit = join(fakeBin, "git");
+  writeFileSync(
+    fakeGit,
+    `#!/bin/sh\nif [ "$1" = "${failingCommand}" ]; then\n` +
+      `  echo "injected git ${failingCommand} failure" >&2\n  exit 1\nfi\n` +
+      `exec "${realGit}" "$@"\n`,
+  );
+  chmodSync(fakeGit, 0o755);
+  const pathBefore = process.env.PATH;
+  process.env.PATH = `${fakeBin}:${pathBefore ?? ""}`;
+  let failed: RevisionScan;
+  try {
+    failed = await scanAppRevisions(ownerFile());
+  } finally {
+    if (pathBefore === undefined) delete process.env.PATH;
+    else process.env.PATH = pathBefore;
+  }
+  const healed = await scanAppRevisions(ownerFile());
+  return { failed, healed };
 }
 
 const value = (parts: { name: string; value: unknown }[], name: string) =>
@@ -285,6 +312,18 @@ describe("live and pinned link revisions (TE-0865)", () => {
     }
   });
 
+  it("a failed git log scan is not cached — the next scan reads the history", async () => {
+    const { failed, healed } = await scanAfterGitHeals("log");
+    expect(failed.entries.some((e) => e.origin === "commit")).toBe(false);
+    expect(healed.entries.some((e) => e.origin === "commit")).toBe(true);
+  });
+
+  it("a failed git show scan is not cached — the next scan reads the content", async () => {
+    const { failed, healed } = await scanAfterGitHeals("show");
+    expect(failed.entries.some((e) => e.origin === "commit")).toBe(false);
+    expect(healed.entries.some((e) => e.origin === "commit")).toBe(true);
+  });
+
   it("an unversioned source is readable live but can never be pinned", async () => {
     writeFileSync(ownerFile(), ownerDoc(undefined, "connect unversioned"));
     await owner.reindex();
@@ -329,6 +368,30 @@ describe("live and pinned link revisions (TE-0865)", () => {
     expect(value(after.producer.parts, "run")).toBeUndefined();
     expect(value(after.producer.parts, "Endpoints")).toBeUndefined();
     expect(value(after.producer.parts, "title")).toBe("Simulator");
+  });
+
+  it("a current grant that omits version hides every producer revision number", async () => {
+    const noVersionGrant =
+      `---\nid: sim\ntitle: Simulator\nstatus: active\nkind: module\nversion: 3\nrun: ./owner-run.sh\n` +
+      `publishes:\n  - to: [consumer]\n    fields: [title]\n---\n\n## Endpoints\nconnect v3\n`;
+    writeFileSync(ownerFile(), noVersionGrant);
+    await owner.reindex();
+    commitAll(ownerRoot(), "publish without the version field");
+
+    const live = await composeLink("sitl");
+    if (live.producer.state !== "current") throw new Error("live producer must be readable");
+    expect(live.producer.version).toBeUndefined();
+    expect(live.revisions.latest?.version).toBeUndefined();
+
+    const pinned = await composeLink("sitl-pinned");
+    if (pinned.producer.state !== "current") throw new Error("pinned producer must be readable");
+    // the pin still matches internally — only the producer-visible number is withheld
+    expect(pinned.producer.version).toBeUndefined();
+    expect(pinned.revisions.selected?.version).toBeUndefined();
+    expect(pinned.revisions.latest?.version).toBeUndefined();
+    expect(pinned.revisions.newer).toBe(true);
+    expect(pinned.revisions.coverage).toBe("selected-only");
+    expect(value(pinned.producer.parts, "title")).toBe("Simulator");
   });
 
   it("a revoked grant forbids the pinned read exactly like the live one", async () => {
@@ -422,6 +485,8 @@ describe("pinned link lines on the MCP brief (TE-0865)", () => {
   let surfaceHome: string;
   let daemon: DaemonHandle;
   let client: Client;
+  let surfaceOwner: PlansStore;
+  let surfaceOwnerRoot = "";
   let pinnedSha = "";
   let firstCommit = "";
 
@@ -462,13 +527,13 @@ describe("pinned link lines on the MCP brief (TE-0865)", () => {
 
     // the owner history: revision 1 committed, then revision 2 on top
     const v1 = ownerDoc(1, "connect v1");
-    const ownerStore = await add("owner", "O", { sim: v1 }, true);
-    const ownerRoot = join(surfaceHome, "owner");
-    firstCommit = commitAll(ownerRoot, "sim revision 1");
+    surfaceOwner = await add("owner", "O", { sim: v1 }, true);
+    surfaceOwnerRoot = join(surfaceHome, "owner");
+    firstCommit = commitAll(surfaceOwnerRoot, "sim revision 1");
     pinnedSha = sha256Of(v1);
-    writeFileSync(join(ownerRoot, "apps", "sim.app.md"), ownerDoc(2, "connect v2"));
-    await ownerStore.reindex();
-    commitAll(ownerRoot, "sim revision 2");
+    writeFileSync(join(surfaceOwnerRoot, "apps", "sim.app.md"), ownerDoc(2, "connect v2"));
+    await surfaceOwner.reindex();
+    commitAll(surfaceOwnerRoot, "sim revision 2");
 
     await add("consumer", "C", {
       adapter: consumerDoc(LIVE_LINK + pinnedLink(1, pinnedSha)),
@@ -516,5 +581,41 @@ describe("pinned link lines on the MCP brief (TE-0865)", () => {
     expect(brief).toContain("proof of the pinned revision does not verify revision 2");
     // the private section never prints — at any revision
     expect(brief).not.toContain("owner private note");
+  });
+
+  it("the brief names an unversioned newer revision by its short hash", async () => {
+    const unversioned = ownerDoc(undefined, "connect unversioned");
+    writeFileSync(join(surfaceOwnerRoot, "apps", "sim.app.md"), unversioned);
+    await surfaceOwner.reindex();
+    commitAll(surfaceOwnerRoot, "drop the version");
+    const shortHash = sha256Of(unversioned).slice(0, 12);
+
+    const brief = (await call("brief", { id: "consumer:adapter" })).text;
+    expect(brief).toContain(`latest visible revision sha256 ${shortHash} — newer than the pinned revision`);
+    expect(brief).toContain(
+      `proof of the pinned revision does not verify revision sha256 ${shortHash}`,
+    );
+    expect(brief).toContain("the pin, the local selection and every deployment are unchanged");
+    expect(brief).not.toContain("latest visible revision 2 — newer than the pinned revision");
+  });
+
+  it("the brief prints no producer version number when the current grant omits version", async () => {
+    const noVersionGrant =
+      `---\nid: sim\ntitle: Simulator\nstatus: active\nkind: module\nversion: 4\nrun: ./owner-run.sh\n` +
+      `publishes:\n  - to: [consumer]\n    fields: [title]\n---\n\n## Endpoints\nconnect v4\n`;
+    writeFileSync(join(surfaceOwnerRoot, "apps", "sim.app.md"), noVersionGrant);
+    await surfaceOwner.reindex();
+    commitAll(surfaceOwnerRoot, "publish without the version field");
+    const shortHash = sha256Of(noVersionGrant).slice(0, 12);
+
+    const brief = (await call("brief", { id: "consumer:adapter" })).text;
+    expect(brief).toContain("revision not published — brief owner:sim");
+    expect(brief).toContain("revision not published — the pinned selection");
+    expect(brief).toContain(`latest visible revision sha256 ${shortHash} — newer than the pinned revision`);
+    expect(brief).toContain(
+      `proof of the pinned revision does not verify revision sha256 ${shortHash}`,
+    );
+    expect(brief).not.toContain("latest visible revision 4");
+    expect(brief).not.toContain("revision 1 — the pinned selection");
   });
 });

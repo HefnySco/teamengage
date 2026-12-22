@@ -283,18 +283,19 @@ export function composeAppLink(
       };
     }
     const selectedRevision =
-      revisions?.pinned !== undefined && revisions.pinned.ok
+      result.ok && revisions?.pinned !== undefined && revisions.pinned.ok
         ? clone(revisions.pinned.revision)
         : undefined;
+    const visibleLatest = result.ok ? latest : undefined;
     const comparable =
-      pin !== undefined && latest?.sha256 !== undefined && selectedRevision !== undefined;
-    const newer = comparable && latest!.sha256!.toLowerCase() !== pin!.sha256.toLowerCase();
+      pin !== undefined && visibleLatest?.sha256 !== undefined && selectedRevision !== undefined;
+    const newer = comparable && visibleLatest!.sha256!.toLowerCase() !== pin!.sha256.toLowerCase();
     revisionsOut = {
       mode: "pinned",
       ...(pin !== undefined ? { pin: { ...pin } } : {}),
       ...(overlay.pinMalformed !== undefined ? { pinMalformed: overlay.pinMalformed } : {}),
       ...(selectedRevision !== undefined ? { selected: selectedRevision } : {}),
-      ...(latest !== undefined ? { latest: clone(latest) } : {}),
+      ...(visibleLatest !== undefined ? { latest: clone(visibleLatest) } : {}),
       newer,
       coverage: !comparable ? "unknown" : newer ? "selected-only" : "current",
     };

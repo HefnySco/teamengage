@@ -461,13 +461,20 @@ export async function appBrief(
           `  [${l.producer.source}] ${pinGap ? "no pinned producer facts" : "no current producer facts"}: ${l.producer.message}`,
         );
       }
-      if (pinned && rev.newer && rev.latest?.version !== undefined) {
+      if (pinned && rev.newer) {
+        const latestName =
+          rev.latest?.version !== undefined
+            ? `revision ${versionText(rev.latest.version)}`
+            : typeof rev.latest?.sha256 === "string" && rev.latest.sha256.length > 0
+              ? `revision sha256 ${rev.latest.sha256.slice(0, 12)}`
+              : "an unversioned revision";
+        const proofName = latestName === "an unversioned revision" ? "the latest revision" : latestName;
         producerLines.push(
-          `  [${l.producer.source}] latest visible revision ${versionText(rev.latest.version)} — newer than the pinned revision: review the impact; the pin, the local selection and every deployment are unchanged`,
+          `  [${l.producer.source}] latest visible ${latestName} — newer than the pinned revision: review the impact; the pin, the local selection and every deployment are unchanged`,
         );
         if (rev.coverage === "selected-only") {
           producerLines.push(
-            `  [${l.producer.source}] proof of the pinned revision does not verify revision ${versionText(rev.latest.version)}`,
+            `  [${l.producer.source}] proof of the pinned revision does not verify ${proofName}`,
           );
         }
       }
