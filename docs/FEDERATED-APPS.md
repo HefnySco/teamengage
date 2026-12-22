@@ -60,10 +60,12 @@ An App needs a name that is not a task id and not a Touches path.
   spelling in output.
 - **Not a task id:** item ids resolve through `parseItemRef` and the
   prefix registry (`TE-…`, `BE-…`); an App reference resolves through
-  the App directory. The two namespaces never merge: `betaflight:BE-0002`
-  names an App, `betaflight:BE-0002` as an item ref names a task only
-  when it appears in an item-ref position. E6-03 parses the two parts
-  separately on purpose.
+  the App directory. The two namespaces never merge, and the id shapes
+  differ: an item id is `PREFIX-NNNN` (`BE-0002`, `TE-0858`), an App id
+  is the pack's kebab id (`be-sitl`). So `betaflight:be-sitl` can only
+  be an App reference and `betaflight:BE-0002` can only be an item
+  reference — the parser picks the namespace from the id shape, not
+  from context. E6-03 parses the two parts separately on purpose.
 - **Not a path:** `repo` and `cwd` stay producer-owned facts that help
   routing and validation; they never name the App across workspaces.
   A path is local to the machine that owns the checkout.
@@ -87,9 +89,10 @@ A bare App name resolves in this order; the first match wins.
    the human or the agent chooses.)
 
 **Alias priority inside one App:** exact `id` match, then `repo`, then
-`aliases` in declared order — the same precedence `route.ts`
-`appNameMatchers` uses for display. Aliases never create identity; they
-only resolve to it.
+`aliases` in declared order. `route.ts` `appNameMatchers` is only a
+routing hint — it collects alias, id and repo patterns to score chat
+text and defines no precedence; the resolver keeps the order above.
+Aliases never create identity; they only resolve to it.
 
 ## 3. Ownership table
 
@@ -133,7 +136,10 @@ implies another.
 
 - **Discovery** — the App's qualified name, local id, aliases, `kind`
   and workspace appear in the visible directory so a consumer can
-  resolve it. Discovery reveals existence and names only.
+  resolve it. Discovery reveals existence and names only. It is not a
+  per-App grant: every App registered in a workspace the consumer can
+  see is listed by name, with no per-App opt-out or revocation short of
+  removing the App or the link (decision 5).
 - **Published-read** — the consumer reads the producer's *published
   projection*: the sections and fields the producer's publication
   grants (purpose, design sections, contract locators, revision list,
@@ -163,7 +169,8 @@ not allow.
 - **Partial access:** the grant names a section/field subset. The
   projection contains only granted parts; a denied section is absent,
   not redacted-in-place.
-- **Absent policy:** no `publishes` declaration → discovery only.
+- **Absent policy:** no `publishes` declaration → the App stays
+  discoverable by name; nothing beyond the directory entry is readable.
 - **Locked focus:** `focus locked` pins the session's workspace and
   Apps against agent changes. It does not block qualified reads — a
   read never moves focus. It does not grant anything either: the read
@@ -192,15 +199,37 @@ Two read modes, per link or per reference:
   revision. Use when the consumer tracks the producer.
 - **Pinned** — the consumer records `(workspace, app, revision)` at
   declaration or claim time. The pin stores the producer's revision
-  identity: the declared `version` plus the content `sha256` the
-  document contract already derives (TE-0840). A pin is a deliberate
-  snapshot, not a copy of content.
+  identity: `(workspace, app, version, sha256)` — the App document's
+  declared `version` plus the content `sha256` the document contract
+  derives for `apps/<id>.app.md` (TE-0840). One contract revision means
+  one revision of that file's published projection, and the file itself
+  is the authoritative source. A pin is a deliberate pointer, not a
+  copy of content.
 
-**Revision provenance.** Every published fact names its revision.
-Contract revisions follow the E2 study (TE-0854, docs/MULTI-PACK.md):
-the human-readable `version` plus the authoritative file's commit sha
-are both recorded; proof binds to both. A branch name alone is never
-immutable proof.
+**Revision provenance.** Every published fact names its revision. A
+contract revision is one entry in the producer's published revision
+list for `apps/<id>.app.md`: the declared `version`, the content
+`sha256`, and — when the file is git-tracked — the commit sha of that
+file. This follows the E2 study (TE-0854, docs/MULTI-PACK.md): proof
+binds `version` and commit sha, and a branch name alone is never
+immutable proof. The pin stores `version` + `sha256` — the two values
+that name the revision's content exactly, and that resolve without
+git. The commit sha stays producer-side provenance: the revision list
+keeps it so the producer can fetch the old bytes and so proof binds,
+but a consumer pin does not need it.
+
+**Where a pinned read gets old content.** A pin is not a copy, so the
+old bytes come from the producer, never from the consumer's tree. The
+producer's revision list maps each `(version, sha256)` to the commit
+that holds it; a pinned read resolves `apps/<id>.app.md` at that
+commit — a git object read on the producer side — and composes the
+same published projection from that revision's bytes. If the producer
+can no longer produce that revision — the file was rewritten outside
+the recorded commits, history was rewritten, or the publication
+dropped the revision — the read returns an explicit "pinned revision
+unavailable" gap naming the pin. It never silently substitutes the
+latest revision, and the gap does not block reads of the App's other
+facts; E6-10 counts it in the impact report.
 
 **Evidence validity.** Verify results, App result records and evidence
 lines are append-only and stay bound to the revision and build they
@@ -229,7 +258,7 @@ the pin and the read; it does not run releases.
 | E6-05 | qualified App briefs and scoped search | MCP read surface (`src/mcp/tools/read.ts`) — new read tools behind E6-06; bounded sections reuse the document read contract |
 | E6-06 | read access separate from write context | kernel policy + daemon enforcement — the read resolver sits beside `pickWorkspace`/binding/`applySessionFocus`, which stay authoritative for writes |
 | E6-07 | App name/alias resolver | MCP read tool — reuses `routeChat` name matching as a hint; returns a qualified reference for E6-05; never switches focus |
-| E6-08 | live and pinned contract revisions | pack fields + kernel pin record — `(workspace, app, version, sha256)`; pin written by declaration/claim, never by the agent mid-read |
+| E6-08 | live and pinned contract revisions | pack fields + kernel pin record — `(workspace, app, version, sha256)` of the App document revision; pin written by declaration/claim, never by the agent mid-read |
 | E6-09 | derived direct consumers | kernel reverse facets — join the `uses` reverse across qualified links; visibility applied both directions; nothing persisted |
 | E6-10 | impact report of a published contract | daemon/MCP read — compares two accessible revisions, joins consumers, pins and E3 evidence categories; deployments counted only from authorized records |
 | E6-11 | broken-link report and recovery | `te validate` + the `LinkedWorkspaces.missing` pattern — permission filtering separate from availability; revalidate on source change |
@@ -271,3 +300,8 @@ the pin and the read; it does not run releases.
 4. **Registry-name stability** — whether a workspace rename should
    carry an alias so stored `ws:` refs survive. Proposed: no silent
    alias; E6-11 reports the break and the human re-points the link.
+5. **Discovery opt-out** — the directory lists every App of every
+   visible workspace by name; there is no per-App hide today. If a
+   producer must be able to publish nothing at all — no name, no
+   aliases — that is a new pack field and a policy decision. Confirm
+   whether E6 needs it before E6-02 fixes the directory shape.
