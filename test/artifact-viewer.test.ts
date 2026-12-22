@@ -12,6 +12,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 import { loadPack } from "../src/core/pack/load.js";
 import { artifactViewer, setPackData } from "../web/pack.js";
+import { UI_STRINGS } from "../web/i18n.js";
 
 /**
  * TE-0851 — artifact viewer resolution. A fixture pack declares
@@ -155,6 +156,34 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
     const preferred = artifactViewer({ path: "ui/prototype.html", viewers: ["PROTOTYPE"] }, "task");
     expect(preferred.kind).toBe("interactive");
     expect(preferred.viewer?.id).toBe("prototype");
+  });
+
+  it("the interactive pane carries Run, approval state, the sandbox and both languages (TE-0876)", () => {
+    const js = readFileSync(join(REPO, "web", "app.js"), "utf8");
+    for (const marker of [
+      "/api/artifacts/approval",
+      "mode=interactive",
+      "art-interactive",
+      "artInteractiveRun",
+      "artInteractiveSafety",
+      "artInteractiveApproval",
+      "allow-scripts allow-forms",
+    ]) {
+      expect(js).toContain(marker);
+    }
+    const css = readFileSync(join(REPO, "web", "teamengage.css"), "utf8");
+    expect(css).toContain(".art-interactive");
+    for (const key of [
+      "artInteractiveRun",
+      "artInteractiveSafety",
+      "artInteractiveApproval",
+      "artInteractiveApproved",
+      "artInteractiveNotApproved",
+      "artInteractiveFirstRun",
+    ]) {
+      expect(UI_STRINGS[key]?.en, key).toBeTruthy();
+      expect(UI_STRINGS[key]?.ar, key).toBeTruthy();
+    }
   });
 
   it("a pack with no viewers keeps the legacy behavior — native for everything", () => {

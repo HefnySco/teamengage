@@ -81,41 +81,6 @@ describe("UI serving (UI-0001)", () => {
     expect(js).not.toMatch(/window\.(prompt|confirm|alert)\s*\(/);
   });
 
-  it("the interactive artifact viewer carries Run, approval state and both languages (TE-0876)", async () => {
-    const res = await fetch(`${daemon.url}/assets/app.js`, {
-      headers: { cookie: `te_token=${daemon.token}` },
-    });
-    expect(res.status).toBe(200);
-    const js = await res.text();
-    for (const marker of [
-      "/api/artifacts/approval",
-      "mode=interactive",
-      "art-interactive",
-      "artInteractiveRun",
-      "artInteractiveSafety",
-      "artInteractiveApproval",
-      "allow-scripts allow-forms",
-    ]) {
-      expect(js).toContain(marker);
-    }
-    const cssRes = await fetch(`${daemon.url}/assets/app.css`, {
-      headers: { cookie: `te_token=${daemon.token}` },
-    });
-    expect(cssRes.status).toBe(200);
-    expect(await cssRes.text()).toContain(".art-interactive");
-    for (const key of [
-      "artInteractiveRun",
-      "artInteractiveSafety",
-      "artInteractiveApproval",
-      "artInteractiveApproved",
-      "artInteractiveNotApproved",
-      "artInteractiveFirstRun",
-    ]) {
-      expect(webI18n.UI_STRINGS[key]?.en, key).toBeTruthy();
-      expect(webI18n.UI_STRINGS[key]?.ar, key).toBeTruthy();
-    }
-  });
-
   it("the folder sidebar carries trees, moves, undo, filing trails and both languages (TE-0529)", async () => {
     const res = await fetch(`${daemon.url}/assets/app.js`, {
       headers: { cookie: `te_token=${daemon.token}` },
