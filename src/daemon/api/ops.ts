@@ -431,6 +431,13 @@ import { writeFileAtomic } from "../store/atomic.js";
 import { WATCH_LIMIT_PATH } from "../watch/watch.js";
 import { eventFileName, eventsSignature } from "../../core/events/log.js";
 import { sweepPendingLessons } from "./sweep-lessons.js";
+import { appNode } from "../links/app-access.js";
+import {
+  appLinkOverlays,
+  composeAppLink,
+  type ComposedAppLink,
+  type ProducerRead,
+} from "../links/app-overlay.js";
 
 /**
  * Workspace operations shared by MCP tools (compact text) and the human REST
@@ -3090,6 +3097,21 @@ export class WorkspaceOps {
     const it = this.index.getInsensitive(id);
     if (!it) throw new NotFoundError(`item ${id} not found`).withNext(`query {status:"${READY_STATUS}"}`);
     return it;
+  }
+
+  /**
+   * TE-0861: the links one local App declares, each composed at read time
+   * with what its producer publishes. `read` is the caller's policy-checked
+   * reader (AppAccess) — this object holds no foreign index, so it can
+   * neither widen a grant nor reach an owner document. Read-only: no
+   * store call, no Touches, hook, skill or policy comes from a link.
+   */
+  linkedApps(appId: string, read: ProducerRead): ComposedAppLink[] {
+    const node = appNode(this.index, appId);
+    if (!node) throw new NotFoundError(`app ${appId} not found`);
+    return appLinkOverlays(`${this.wsr.ws.name}:${node.meta.id}`, node.meta).map((o) =>
+      composeAppLink(o, read),
+    );
   }
 
   // ---- mandates (TE-0593 / DC4) ------------------------------------------

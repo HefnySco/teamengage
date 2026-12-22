@@ -69,7 +69,7 @@ types:
     keys: [id, repo, aliases]            # the strings that resolve to this node (K-b)
     statuses: [active]
     initial: active
-    fields: [id, title, status, kind, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, links, version, skill]
+    fields: [id, title, status, kind, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, links, publishes, version, skill]
     required: [id, title, kind]
     # TE-0847: `design_profiles` stores the selected ids; profile_sections
     # unions the `## ` headings the selection requires — common headings
@@ -173,7 +173,16 @@ fields:
   # reference only — it grants no repository, hook or dependency
   # access, and a local App answering the same name always wins. Entry
   # shape findings are the validator's app_link kind.
+  # TE-0861: an entry may also carry the consumer's own facts about the
+  # link — purpose, aliases, domains, rules, tests, deployment,
+  # compatibility. They stay in this document and are never published
+  # back. Any other member is only a claim about a producer-owned fact:
+  # a read reports it beside the owner value and never applies it.
   links:           {kind: array, items: object, optional: true}
+  # TE-0862: the producer's publication — {to, fields, sections} entries.
+  # `to` names the consumer workspaces (`*` is every one); no entry means
+  # no foreign read of this document beyond its discovery name.
+  publishes:       {kind: array, items: object, optional: true}
   version:         {kind: int, optional: true}
   # TE-0785: the name of a workspace skill (a skills/<name>/SKILL.md
   # node, TE-0753) — the persona an agent loads before it works the App.
