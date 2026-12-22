@@ -4540,6 +4540,86 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     expect(ops.index.get("WS-0001")?.meta.dispatch_blocked).toBeUndefined();
   });
 
+  it("a down backup reviewer still counts as untried, and its recovery retries the item", async () => {
+    const clock = newLifeClock();
+    const gate = join(home, `gate-${Math.random().toString(36).slice(2, 7)}`);
+    const script = join(home, `backup-${Math.random().toString(36).slice(2, 7)}.sh`);
+    writeFileSync(script, `[ -f "${gate}" ] || exit 1\nexit 0\n`);
+    const backup = `sh ${script} --model swe-2-1-high`;
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      backup,
+    ]);
+    const seedIds = ["WS-0002", "WS-0003", "WS-0004"];
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [
+        ...seedIds.map((id) => ({ id, status: "in_review", submittedModel: "claude-sonnet-5-6" })),
+        { id: "WS-0005", status: "in_review", submittedModel: "gemini-3-pro" },
+      ],
+      clock,
+    );
+    await claimReviews(wsr, [...seedIds, "WS-0005"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr, { roleDownBackoffMs: [1_000, 2_000, 3_000] });
+
+    // The seed items refuse the default by the family rule, so the backup
+    // earns the whole down streak without ever failing WS-0005.
+    await failNextRun(d);
+    await failNextRun(d);
+    await failNextRun(d);
+    expect(events.some((entry) => entry.kind === "dispatch_command_down")).toBe(true);
+
+    d.update({ filter: "WS-0005" });
+    await failNextRun(d);
+    await failNextRun(d);
+    expect(dispatchStarts().slice(-2).map((start) => start.data.command)).toEqual([
+      "false --model claude-sonnet-5-6",
+      "false --model claude-sonnet-5-6",
+    ]);
+
+    // A down backup has still never failed this item, so the automatic item
+    // breaker must not land while that backup waits for its recovery probe.
+    const blockDeadline = Date.now() + 1000;
+    while (!ops.index.get("WS-0005")?.meta.dispatch_blocked && Date.now() < blockDeadline) {
+      await sleep(40);
+    }
+    expect(ops.index.get("WS-0005")?.meta.dispatch_blocked).toBeUndefined();
+
+    // A stale block from the old decision is repaired too: the same untried
+    // backup makes it invalid, so the next sweep lifts it before the retry.
+    const stale = ops.index.get("WS-0005")!;
+    await ops.store.perform(
+      "WS-0005",
+      stale.meta.version,
+      { kind: "daemon", session: "daemon", machine: "test" },
+      {
+        type: "dispatch_block",
+        reason: "two failed dispatch runs — last: exit 1",
+      },
+    );
+    expect(ops.index.get("WS-0005")?.meta.dispatch_blocked).toBeTruthy();
+    d.tick();
+    const liftDeadline = Date.now() + 8000;
+    while (ops.index.get("WS-0005")?.meta.dispatch_blocked && Date.now() < liftDeadline) {
+      await sleep(40);
+    }
+    expect(ops.index.get("WS-0005")?.meta.dispatch_blocked).toBeUndefined();
+
+    writeFileSync(gate, "go");
+    clock.advance(1_001);
+    const startsBefore = dispatchStarts().length;
+    const upsBefore = events.filter((entry) => entry.kind === "dispatch_command_up").length;
+    d.tick();
+    await untilEvent("dispatch_start", startsBefore + 1);
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.id).toBe("WS-0005");
+    expect(dispatchStarts().at(-1)?.data.command).toBe(backup);
+    await untilEvent("dispatch_command_up", upsBefore + 1);
+    expect(events.filter((entry) => entry.kind === "dispatch_command_up").length).toBe(upsBefore + 1);
+    expect(ops.index.get("WS-0005")?.meta.dispatch_blocked).toBeUndefined();
+  });
+
   it("keeps the item's reviewer command memory over a restart", async () => {
     writeMachineReviewers([
       "false --model claude-sonnet-5-6",
@@ -4586,11 +4666,14 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     while (!ops.index.get("WS-0001")?.meta.dispatch_blocked && Date.now() < deadline) {
       await sleep(40);
     }
-    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked?.reason).toContain("two failed dispatch runs");
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked?.reason).toContain(
+      "two failed dispatch runs",
+    );
     const startsBefore = dispatchStarts().length;
     d.tick();
     await sleep(200);
     expect(dispatchStarts().length).toBe(startsBefore);
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked?.reason).toContain("two failed dispatch runs");
   });
 
   it("a hand-set dispatch_blocked survives the reviewer command-down sweep", async () => {
@@ -4603,24 +4686,20 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     await claimReviews(wsr, ids);
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const d = dispatcher(wsr);
+
+    // WS-0001 must be inside the command's failure streak before the hand
+    // block lands; otherwise the sweep never tests its hand-set-block guard.
+    await failNextRun(d);
+    expect(dispatchStarts().at(-1)?.data.id).toBe("WS-0001");
     await d.blockItem("WS-0001", "keep it out");
     await failNextRun(d);
     await failNextRun(d);
 
-    const blockDeadline = Date.now() + 8000;
-    while (!ops.index.get("WS-0002")?.meta.dispatch_blocked && Date.now() < blockDeadline) {
-      await sleep(40);
-    }
-    expect(ops.index.get("WS-0002")?.meta.dispatch_blocked?.reason).toContain("two failed dispatch runs");
-
-    // WS-0002's automatic block lifts as the third failure proves the command
-    // fault; that sweep must leave the hand-set WS-0001 block untouched
-    await failNextRun(d);
-    const unblockDeadline = Date.now() + 8000;
-    while (ops.index.get("WS-0002")?.meta.dispatch_blocked && Date.now() < unblockDeadline) {
-      await sleep(40);
-    }
-    expect(ops.index.get("WS-0002")?.meta.dispatch_blocked).toBeUndefined();
+    // The second WS-0002 failure is the command's third in a row, so the
+    // command-down sweep runs here. Without its hand-set-block guard the
+    // asynchronous lift removes WS-0001's block inside this window.
+    expect(events.some((entry) => entry.kind === "dispatch_command_down")).toBe(true);
+    await sleep(1000);
     expect(ops.index.get("WS-0001")?.meta.dispatch_blocked?.reason).toBe("keep it out");
   });
 

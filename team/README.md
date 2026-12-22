@@ -49,8 +49,12 @@ the next permitted entry for that item before it writes the item's
 `dispatch_blocked`. This exhaustion is item-local: the command can still
 review other items, and only its own repeated failures mark it down. When
 every permitted reviewer has failed on the item, the accumulated failed runs
-can block it under the normal item breaker. A `dispatch_blocked` record set
-by hand is never lifted automatically. When one reviewer command fails
+can block it under the normal item breaker. A down reviewer that has never
+failed on the item is still untried there. The item waits for its recovery
+or for another untried permitted reviewer. It does not take the automatic
+block. If an automatic block breaks this rule, a later dispatch sweep
+lifts it. A `dispatch_blocked` record set by hand is never lifted
+automatically. When one reviewer command fails
 repeatedly, only that command goes down. A permitted backup can start instead.
 The reviewer role is down only when every entry is down. Reviewer entries in
 `workspace.yaml` under `dispatch.agents` take priority over this

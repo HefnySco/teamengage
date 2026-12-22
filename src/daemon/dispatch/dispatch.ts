@@ -207,6 +207,18 @@ const ROLE_DOWN_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
 /** TE-0707: a stored failure cause caps at 240 characters. */
 const ROLE_CAUSE_MAX = 240;
 
+/** TE-0208: the reason prefix the per-item breaker writes — automatic-block guards match it. */
+const AUTO_ITEM_BLOCK = "two failed dispatch runs";
+
+/** The breaker's own block: legacy records can lack the actor, so the reason prefix decides there. */
+function isAutomaticItemBlock(block: { reason: string; actor?: string } | undefined): boolean {
+  return (
+    !!block &&
+    block.reason.startsWith(AUTO_ITEM_BLOCK) &&
+    (block.actor === undefined || block.actor === "daemon")
+  );
+}
+
 /**
  * TE-0594: the event kinds a steward run answers. The spellings avoid the
  * pack vocabulary the kernel guard scans for — "verdict" for a recorded
@@ -700,6 +712,8 @@ export class Dispatcher {
    *  exhausted on one item can still serve another, and the item breaker waits
    *  while a permitted reviewer is still untried there */
   private reviewerItemFailures = new Map<string, Map<string, number>>();
+  /** automatic review blocks currently being lifted because an untried reviewer exists */
+  private reviewerBlockLifts = new Set<string>();
   /** session ids this dispatcher opened — resume trusts only these (TE-0208) */
   private mintedIds = new Set<string>();
   /** TE-0423: item → earliest re-pick ms (this clock) — a swept claim's release sets it */
@@ -1458,17 +1472,63 @@ export class Dispatcher {
 
   /**
    * TE-0877: a reviewer failure is not yet the item's fault while a permitted
-   * command has never failed on this item and is available to try it.
+   * command has never failed on this item. A down command still counts as
+   * untried: its down state is not a failure on this item, and its recovery
+   * can still review it.
    */
-  private untriedPermittedReviewerExists(itemId: string, ops: WorkspaceOps): boolean {
+  private untriedPermittedReviewerExists(
+    itemId: string,
+    ops: WorkspaceOps,
+    resolved = this.resolveCommands(),
+  ): boolean {
     const item = this.reviewerItemSnapshot(ops, itemId);
     if (!item) return false;
     const counts = this.reviewerItemFailures.get(itemId);
-    return this.permittedReviewerCommands(item, this.resolveCommands()).some(
-      (entry) =>
-        (counts?.get(entry.command) ?? 0) === 0 &&
-        !this.commandDowns.has(this.commandStateKey("reviewer", entry.command)),
+    return this.permittedReviewerCommands(item, resolved).some(
+      (entry) => (counts?.get(entry.command) ?? 0) === 0,
     );
+  }
+
+  /**
+   * TE-0879: repair an automatic review block that violates the backup rule.
+   * The block is valid only after every permitted reviewer has failed on the
+   * item; while one remains untried the block lifts and the normal queue can
+   * wait for that reviewer or try it after recovery.
+   */
+  private liftUntriedReviewerBlocks(
+    items: RunItem[],
+    ops: WorkspaceOps,
+    resolved: ResolvedCommands,
+  ): void {
+    for (const item of items) {
+      if (item.status !== REVIEW_STATUS || item.ai_review) continue;
+      const block = ops.index.get(item.id)?.meta.dispatch_blocked;
+      if (!isAutomaticItemBlock(block)) continue;
+      if (this.reviewerBlockLifts.has(item.id)) continue;
+      if (!this.untriedPermittedReviewerExists(item.id, ops, resolved)) continue;
+      this.reviewerBlockLifts.add(item.id);
+      void (async () => {
+        try {
+          const current = ops.index.get(item.id);
+          const currentBlock = current?.meta.dispatch_blocked;
+          if (!current || !isAutomaticItemBlock(currentBlock)) return;
+          if (!this.untriedPermittedReviewerExists(item.id, ops)) return;
+          await ops.store.perform(current.meta.id, current.meta.version, this.daemonActor(), {
+            type: "dispatch_unblock",
+          });
+          await this.wsr.store.annotate(item.id, {
+            heading: "Log",
+            lines: [
+              `- ${this.clock.iso()} daemon unblocked — a permitted reviewer has never failed on this item`,
+            ],
+          });
+        } catch {
+          // a version race or a concurrent edit can refuse the unblock; the next tick judges a remaining block again
+        } finally {
+          this.reviewerBlockLifts.delete(item.id);
+        }
+      })();
+    }
   }
 
   private noteReviewerItemFailure(itemId: string, command: string): void {
@@ -2537,6 +2597,7 @@ export class Dispatcher {
     }
 
     const { items, ready, onlineIds, tried } = this.collectBoard(ops);
+    this.liftUntriedReviewerBlocks(items, ops, resolved);
     const runningModes = new Map<string, Mode>();
     for (const [id, entry] of this.children) {
       runningModes.set(id, entry.mode);
@@ -4546,7 +4607,6 @@ export class Dispatcher {
     this.roleStreakItems.delete(subjectKey);
     if (!streak?.size) return;
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
-    const AUTO_BLOCK = "two failed dispatch runs";
     for (const itemId of streak) {
       this.itemFailures.delete(itemId);
       if (clearedCommand?.role === "reviewer") {
@@ -4556,9 +4616,6 @@ export class Dispatcher {
       }
       const it = ops.index.get(itemId);
       if (!it) continue;
-      const block = it.meta.dispatch_blocked;
-      // a block the human or an agent set by hand stays
-      if (block && !block.reason.startsWith(AUTO_BLOCK)) continue;
       // lift the automatic breaker block — its perform from the streak's
       // own recordItemFailure can still be in flight, so wait briefly for
       // it to land (a missing one just means nothing to lift)
@@ -4567,7 +4624,9 @@ export class Dispatcher {
         for (let tries = 0; tries < 30 && !lifted; tries++) {
           const cur = ops.index.get(itemId);
           const curBlock = cur?.meta.dispatch_blocked;
-          if (curBlock && !curBlock.reason.startsWith(AUTO_BLOCK)) return;
+          // a block the human or an agent set by hand stays, including one
+          // that lands while this automatic-block lift waits
+          if (curBlock && !isAutomaticItemBlock(curBlock)) return;
           if (!curBlock || !cur) {
             if (tries >= 9) return;
             await new Promise((r) => setTimeout(r, 40));
@@ -4922,21 +4981,25 @@ export class Dispatcher {
    * TE-0208 per-item breaker: two failed runs on one item (nonzero exit or a
    * clean exit that left the item unsubmitted — TE-0245) write
    * dispatch_blocked on the item — admit refuses it until a human unblocks.
-   * The Log line names the last reason.
+   * TE-0879: a reviewer failure waits while a permitted reviewer command has
+   * never failed on the item, even when that command is down. The Log line
+   * names the last reason.
    */
   private recordItemFailure(itemId: string, why: string, waitForReviewerBackup = false): void {
     const count = (this.itemFailures.get(itemId) ?? 0) + 1;
     this.itemFailures.set(itemId, count);
     if (count < 2 || waitForReviewerBackup) return;
     this.itemFailures.delete(itemId);
-    this.reviewerItemFailures.delete(itemId);
+    // The reviewer memory stays: the block is the item breaker's terminal
+    // state, not proof that the reviewers never ran. A later unblock or a
+    // mistaken down-backup block still needs it.
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(itemId);
     if (!it || it.meta.dispatch_blocked) return;
     void ops.store
       .perform(it.meta.id, it.meta.version, this.daemonActor(), {
         type: "dispatch_block",
-        reason: `two failed dispatch runs — last: ${why}`,
+        reason: `${AUTO_ITEM_BLOCK} — last: ${why}`,
       })
       .catch(() => {});
   }
