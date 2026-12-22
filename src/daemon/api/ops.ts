@@ -251,7 +251,6 @@ import {
   parseDuration,
   RunConfig,
   WorkspaceConfig,
-  workspacePrivacy,
   type AutoAcceptRule,
 } from "../../core/model/workspace.js";
 import {
@@ -439,7 +438,7 @@ import { writeFileAtomic } from "../store/atomic.js";
 import { WATCH_LIMIT_PATH } from "../watch/watch.js";
 import { eventFileName, eventsSignature } from "../../core/events/log.js";
 import { sweepPendingLessons } from "./sweep-lessons.js";
-import { appNode } from "../links/app-access.js";
+import { appNode, producerWorkspaceClosed } from "../links/app-access.js";
 import {
   appLinkOverlays,
   composeAppLink,
@@ -3178,7 +3177,7 @@ export class WorkspaceOps {
     // the consumer, so the result never reports unpublished content nor
     // suggests a publish command. A private (or non-boolean private) producer
     // keeps the grant answer unchanged.
-    if (!workspacePrivacy(producerEntry[1].ws.config.private).closed) {
+    if (!producerWorkspaceClosed(producerEntry[1].store.idx)) {
       result.producer.published = true;
       delete result.publish_command;
     }

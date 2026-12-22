@@ -258,6 +258,20 @@ describe("te apps link (TE-0874)", () => {
     expect(closed.text).toContain("publish it with: te apps link adapter owner:sim");
   });
 
+  it("reads a privacy flag written after the daemon starts (TE-0875)", async () => {
+    const workspaceYaml = join(home, "open", ".teamengage", "workspace.yaml");
+    const before = readFileSync(workspaceYaml, "utf8");
+    try {
+      writeFileSync(workspaceYaml, `${before}private: true\n`);
+      const result = await runLink(["adapter", "open:web", "--ws", "consumer"]);
+      expect(result.code).toBe(0);
+      expect(result.text).toContain("content is not published");
+      expect(result.text).toContain("publish it with: te apps link adapter open:web");
+    } finally {
+      writeFileSync(workspaceYaml, before);
+    }
+  });
+
   it("keeps CRLF line endings in the edited document", async () => {
     const crlf = (s: string) => s.replace(/\n/g, "\r\n");
     resetDocuments(crlf(CONSUMER_DOC), crlf(PRODUCER_DOC));
