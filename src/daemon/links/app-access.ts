@@ -1,7 +1,9 @@
 import { tryParseAppRef } from "../../core/address/app-ref.js";
 import type { Section } from "../../core/model/item.js";
 import { AppPublication, type AppPublicationGrant } from "../../core/model/workspace.js";
-import type { IndexedItem } from "../../core/index/index.js";
+import { APPS_PACK } from "../../core/pack/load.js";
+import { appDocumentTypeIds } from "../../core/ops/apps.js";
+import type { Index, IndexedItem } from "../../core/index/index.js";
 import { sameWorkspaceName } from "../../core/config/config.js";
 import { AppDirectory, type AppDirectoryEntry, type AppDirectorySource } from "./app-directory.js";
 
@@ -143,9 +145,9 @@ function selectedSections(item: IndexedItem, wanted: readonly string[]): Section
     let indexes = item.sections.flatMap((s, i) => (s.heading.trim() === name ? [i] : []));
     if (!indexes.length) {
       const lower = name.toLowerCase();
-      const first = item.sections.find(
-        (s) => s.heading.trim().toLowerCase() === lower,
-      )?.heading.trim();
+      const first = item.sections
+        .find((s) => s.heading.trim().toLowerCase() === lower)
+        ?.heading.trim();
       if (first !== undefined) {
         indexes = item.sections.flatMap((s, i) => (s.heading.trim() === first ? [i] : []));
       }
@@ -171,6 +173,26 @@ function projection(
     fields,
     sections,
   };
+}
+
+/**
+ * The App document one id names. Document types may share an id (an App, a
+ * skill and a machine named alike), and the index keeps the losers in
+ * `duplicateNodes` — so a plain `index.get` can answer with a different
+ * document. Only an App node may leave this boundary.
+ */
+export function appNode(index: Index, id: string): IndexedItem | undefined {
+  const pack = index.loadedPacks().find((p) => p.name === APPS_PACK);
+  if (!pack) return undefined;
+  const types = appDocumentTypeIds(pack);
+  const wanted = id.trim().toLowerCase();
+  const named = [...index.items.values(), ...index.duplicateNodes].filter(
+    (it) =>
+      types.has(it.meta.type) &&
+      index.packOf(it) === pack &&
+      it.meta.id.trim().toLowerCase() === wanted,
+  );
+  return named.find((it) => it.meta.id === id) ?? named[0];
 }
 
 export class AppAccess {
@@ -243,15 +265,25 @@ export class AppAccess {
       };
     }
 
-    const grant = publicationGrants(meta).find((g) => grantMatches(g, request.consumerWorkspace));
-    if (!grant) {
+    // every grant that reaches the consumer counts: a wide `*` grant never
+    // hides a wider one that names the workspace, whatever their order
+    const grants = publicationGrants(meta).filter((g) =>
+      grantMatches(g, request.consumerWorkspace),
+    );
+    if (!grants.length) {
       return failure(
         "FORBIDDEN",
         `app '${entry.qualified}' is not published to workspace '${request.consumerWorkspace}'`,
       );
     }
-    const fields = selectedFields(meta, nameList(grant.fields));
-    const sections = selectedSections(item, nameList(grant.sections));
+    const fields = selectedFields(
+      meta,
+      grants.flatMap((g) => nameList(g.fields)),
+    );
+    const sections = selectedSections(
+      item,
+      grants.flatMap((g) => nameList(g.sections)),
+    );
     return { ok: true, projection: projection(entry, fields, sections) };
   }
 
@@ -259,10 +291,6 @@ export class AppAccess {
   private itemOf(entry: AppDirectoryEntry): IndexedItem | undefined {
     const source = this.sources.find((s) => sameWorkspaceName(s.workspace, entry.workspace));
     if (!source) return undefined;
-    const index = source.index();
-    const direct = index.get(entry.id);
-    if (direct) return direct;
-    const wanted = entry.id.trim().toLowerCase();
-    return [...index.items.values()].find((it) => it.meta.id.trim().toLowerCase() === wanted);
+    return appNode(source.index(), entry.id);
   }
 }

@@ -172,7 +172,10 @@ describe("the App read policy separates discovery, projection and denial (TE-086
     const file = join(owner.root, "apps", "contract.app.md");
     writeFileSync(
       file,
-      publishedContractDoc().replace("## Endpoints", "## PURPOSE\n\nprivate shadow text\n\n## Endpoints"),
+      publishedContractDoc().replace(
+        "## Endpoints",
+        "## PURPOSE\n\nprivate shadow text\n\n## Endpoints",
+      ),
     );
     await owner.store.reindex();
     try {
@@ -280,6 +283,55 @@ describe("the App read policy separates discovery, projection and denial (TE-086
     } finally {
       writeFileSync(file, publishedContractDoc());
       await owner.store.reindex();
+    }
+  });
+
+  it("two grants that both reach the consumer add up; a third consumer's grant stays out", async () => {
+    const owner = fixtures.get("owner")!;
+    const file = join(owner.root, "apps", "contract.app.md");
+    writeFileSync(
+      file,
+      publishedContractDoc().replace(
+        "publishes:\n",
+        'publishes:\n  - to: "*"\n    fields: [repo]\n    sections: []\n',
+      ),
+    );
+    await owner.store.reindex();
+    try {
+      const read = access().read("owner:contract", request);
+      expect(read.ok).toBe(true);
+      if (!read.ok) return;
+      expect(Object.keys(read.projection.fields).sort()).toEqual([
+        "design_files",
+        "repo",
+        "title",
+        "version",
+      ]);
+      expect(read.projection.sections.map((s) => s.heading)).toEqual(["Purpose", "Endpoints"]);
+      expect(JSON.stringify(read.projection)).not.toContain("secret-run-command");
+    } finally {
+      writeFileSync(file, publishedContractDoc());
+      await owner.store.reindex();
+    }
+  });
+
+  it("an App whose id another document wins is still read as the App", async () => {
+    // the skill loads after the App here, so a plain id lookup answers the skill
+    const shadow = await makeWorkspace("shadow", "H", "apps, teamengage", {
+      "apps/contract.app.md": publishedContractDoc(),
+      "skills/contract/SKILL.md":
+        `---\nname: contract\ndescription: shadow skill\npublishes:\n  - to: "*"\n` +
+        `    fields: [description]\n    sections: [Steps]\n---\n\n## Steps\nshadow skill text\n`,
+    });
+    try {
+      expect(shadow.store.idx.get("contract")!.path).toContain("SKILL.md");
+      const read = access().read("shadow:contract", request);
+      expect(read.ok).toBe(true);
+      if (!read.ok) return;
+      expect(read.projection.fields.title).toBe("Contract owner");
+      expect(JSON.stringify(read.projection)).not.toContain("shadow skill");
+    } finally {
+      fixtures.delete("shadow");
     }
   });
 });

@@ -104,7 +104,8 @@ publishes:
     sections: [Purpose]
 ```
 
-The case of `to` does not matter. `*` means every project workspace. No
+The case of `to` does not matter. `*` means every project workspace. When
+two grants reach the consumer, it reads the parts of both. No
 `publishes` grant means no foreign content access; a malformed grant fails
 closed. `links` and `memory_from` never act as a publication grant. A revoked
 or narrowed grant takes effect on the next read.
