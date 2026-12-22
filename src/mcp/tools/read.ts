@@ -27,7 +27,14 @@ import {
   type ToolResult,
 } from "../format.js";
 import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
-import { AppAccess, type AppReadRequestContext } from "../../daemon/links/app-access.js";
+import { AppAccess, appNode, type AppReadRequestContext } from "../../daemon/links/app-access.js";
+import { appLinkOverlays } from "../../daemon/links/app-overlay.js";
+import {
+  resolveAppName,
+  type AppNameLink,
+  type AppNameResolution,
+} from "../../core/route/app-resolution.js";
+import { sameWorkspaceName } from "../../core/config/config.js";
 import { LinkedWorkspaces } from "../../daemon/links/links.js";
 import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections, generalRulesTopic, loadGeneralRules } from "../../agent/http.js";
@@ -239,6 +246,43 @@ export function appReadAccess(
         : {}),
     },
   };
+}
+
+/**
+ * TE-0864 / E6-07: resolve an App name for this session. The scope is the
+ * bound workspace, never the focus: the Apps it owns, the links it declares
+ * and the names it may discover. Read-only — the answer is a qualified
+ * reference, and no binding, focus or claim moves.
+ */
+export function resolveAppForSession(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  name: string,
+): AppNameResolution | ToolResult {
+  const reader = appReadAccess(binding, ctx);
+  if (isToolResult(reader)) return reader;
+  const { access, request } = reader;
+  const index = binding.wsr!.store.idx;
+  const isLocal = (e: { workspace: string }) =>
+    sameWorkspaceName(e.workspace, request.consumerWorkspace);
+  const links: AppNameLink[] = [];
+  const entries = access.entries(request).map((e) => {
+    const meta = isLocal(e) ? appNode(index, e.id)?.meta : undefined;
+    if (!meta) return e;
+    for (const l of appLinkOverlays(e.qualified, meta)) {
+      const aliases = l.facts.aliases;
+      links.push({
+        name: l.name,
+        target: l.target,
+        aliases: Array.isArray(aliases)
+          ? aliases.filter((a): a is string => typeof a === "string")
+          : [],
+      });
+    }
+    const repo = (meta as unknown as Record<string, unknown>).repo;
+    return typeof repo === "string" ? { ...e, repo } : e;
+  });
+  return resolveAppName(name, { workspace: request.consumerWorkspace, entries, links });
 }
 
 /** The role-only view `overview` uses before hello — never registered as a session. */

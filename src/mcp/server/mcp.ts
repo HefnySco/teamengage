@@ -13,6 +13,7 @@ import { sameWorkspaceName } from "../../core/config/config.js";
 import { WorkspaceOps } from "../../daemon/api/ops.js";
 import type { Message } from "../../daemon/store/mail.js";
 import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
+import { isToolResult, resolveAppForSession } from "../tools/read.js";
 import { ProtocolMeter } from "../../core/metrics/protocol.js";
 import { idPrefix, isItemId } from "../../core/address/refs.js";
 import { repoSkillsDir, workspacePackSkillSources, workspaceSkillSources } from "../../cli/commands/skills.js";
@@ -639,11 +640,24 @@ export function createMcpServer(
     "route",
     {
       description:
-        "Route a chat text or folder to its workspace and Apps — read-only.",
-      inputSchema: { text: z.string().optional(), cwd: z.string().optional() },
+        "Route a chat text or folder to its workspace and Apps; app = one name → <workspace>:<app>. Read-only.",
+      inputSchema: {
+        text: z.string().optional(),
+        cwd: z.string().optional(),
+        app: z.string().optional(),
+      },
     },
-    ({ text, cwd }: { text?: string; cwd?: string }) => {
+    ({ text, cwd, app }: { text?: string; cwd?: string; app?: string }) => {
       try {
+        // TE-0864: one name is an identity lookup, not a routing score — the
+        // two inputs never mix, so a folder hint cannot decide an owner
+        if (app !== undefined) {
+          if (text !== undefined || cwd !== undefined) {
+            return errText("USAGE", "route takes app alone, or text and cwd");
+          }
+          const found = resolveAppForSession(binding, deps.ctx, app);
+          return isToolResult(found) ? found : okText(JSON.stringify(found, null, 2));
+        }
         const result = routeChat(
           [...deps.ctx.workspaces.entries()].map(([name, wsr]) => ({ name, ws: wsr.ws })),
           { text, cwd },
