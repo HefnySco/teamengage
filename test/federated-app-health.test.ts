@@ -180,14 +180,22 @@ beforeAll(async () => {
     ),
   }, `links:\n  ghost: ${ghostRoot()}\n`);
 
-  await makeWorkspace("owner", "O", "teamengage, apps", {
-    "sim.app.md": appDoc("sim", `version: 7\n${publishesTo("consumer")}`),
-    "closed.app.md": appDoc(
-      "closed",
-      "token: s3cr3t-field\n",
-      "## Private\n\ns3cr3t-section body\n",
-    ),
-  });
+  // TE-0875: the owner is private, so its grants still gate the reads and
+  // owner:closed exercises the rule that a privacy refusal is not availability
+  await makeWorkspace(
+    "owner",
+    "O",
+    "teamengage, apps",
+    {
+      "sim.app.md": appDoc("sim", `version: 7\n${publishesTo("consumer")}`),
+      "closed.app.md": appDoc(
+        "closed",
+        "token: s3cr3t-field\n",
+        "## Private\n\ns3cr3t-section body\n",
+      ),
+    },
+    "private: true\n",
+  );
 
   // registered, readable, but no Apps pack — a link into it is broken, not missing
   await makeWorkspace("bare", "B", "teamengage", {

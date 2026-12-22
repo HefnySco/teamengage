@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -13,6 +13,7 @@ import type { AgentBinding } from "../src/mcp/server/mcp.js";
 import { snapshotWriteContext } from "../src/mcp/server/mcp.js";
 import { appReadAccess, isToolResult, opsFor } from "../src/mcp/tools/read.js";
 import { AppAccess, type AppReadRequestContext } from "../src/daemon/links/app-access.js";
+import { validate } from "../src/core/validate/validate.js";
 
 /**
  * TE-0862 / E6-06: qualified App reads are policy-checked projections.
@@ -117,10 +118,28 @@ beforeAll(async () => {
     },
     `links:\n  owner: ${join(home, "owner")}\nmemory_from: [owner]\n`,
   );
-  await makeWorkspace("owner", "O", "teamengage, apps", {
-    ".teamengage/items/O/O-0001.md": item("O-0001"),
-    "apps/contract.app.md": publishedContractDoc(),
-    "apps/private.app.md": unpublishedAppDoc(),
+  await makeWorkspace(
+    "owner",
+    "O",
+    "teamengage, apps",
+    {
+      ".teamengage/items/O/O-0001.md": item("O-0001"),
+      "apps/contract.app.md": publishedContractDoc(),
+      "apps/private.app.md": unpublishedAppDoc(),
+    },
+    "private: true\n",
+  );
+  await makeWorkspace("open", "P", "teamengage, apps", {
+    "apps/open-app.app.md":
+      `---\nid: open-app\ntitle: Open app\nstatus: active\nkind: module\n` +
+      `repo: open-repo\nversion: 2\nrun: open-run-command\ncwd: /open/cwd\n` +
+      `links:\n  - {name: dep, target: owner:contract}\n` +
+      `---\n\n## Purpose\n\nOpen purpose text.\n\n## Notes\n\nopen producer note\n`,
+    "apps/marked-app.app.md":
+      `---\nid: marked-app\ntitle: Marked app\nstatus: active\nkind: module\n` +
+      `version: 3\nrun: marked-run-command\n` +
+      `publishes:\n  - to: [consumer]\n    fields: [version]\n    sections: [Purpose]\n` +
+      `---\n\n## Purpose\n\nMarked purpose text.\n\n## Notes\n\nmarked producer note\n`,
   });
   await makeWorkspace("other", "T", "teamengage, apps", {});
   await makeWorkspace("silent", "S", "teamengage", {
@@ -212,10 +231,12 @@ describe("the App read policy separates discovery, projection and denial (TE-086
     const entries = a.entries(request);
     expect(entries.map((e) => e.qualified)).toEqual([
       "consumer:local",
+      "open:marked-app",
+      "open:open-app",
       "owner:contract",
       "owner:private-app",
     ]);
-    expect(a.count(request)).toBe(3);
+    expect(a.count(request)).toBe(5);
     const wire = JSON.stringify({ entries, count: a.count(request) });
     expect(wire).not.toContain("contract-repo");
     expect(wire).not.toContain("secret-run-command");
@@ -313,6 +334,101 @@ describe("the App read policy separates discovery, projection and denial (TE-086
       writeFileSync(file, publishedContractDoc());
       await owner.store.reindex();
     }
+  });
+
+  it("an open workspace answers a foreign read with every stored part except links and publishes (TE-0875)", () => {
+    const read = access().read("open:open-app", request);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.projection.workspaceOpen).toBe(true);
+    expect(read.projection.fields).toEqual({
+      id: "open-app",
+      title: "Open app",
+      status: "active",
+      kind: "module",
+      repo: "open-repo",
+      version: 2,
+      run: "open-run-command",
+      cwd: "/open/cwd",
+    });
+    expect(read.projection.sections).toEqual([
+      { heading: "Purpose", body: "Open purpose text.\n" },
+      { heading: "Notes", body: "open producer note\n" },
+    ]);
+    const wire = JSON.stringify(read.projection);
+    expect(wire).toContain("open producer note");
+    expect(wire).not.toContain('"links"');
+    expect(wire).not.toContain("publishes");
+    expect(read.projection.published).toBeUndefined();
+  });
+
+  it("an open read marks the parts a publishes grant names for the reader (TE-0875)", () => {
+    const read = access().read("open:marked-app", request);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.projection.workspaceOpen).toBe(true);
+    // every stored part stays readable — the grant only marks stability
+    expect(read.projection.fields.run).toBe("marked-run-command");
+    expect(read.projection.sections.map((s) => s.heading)).toEqual(["Purpose", "Notes"]);
+    expect(read.projection.published).toEqual({ fields: ["version"], sections: ["Purpose"] });
+    expect(JSON.stringify(read.projection)).not.toContain("publishes:");
+  });
+
+  it("a private value that is not a boolean closes the workspace, and validate reports the value (TE-0875)", async () => {
+    const bad = await makeWorkspace(
+      "badprivate",
+      "B",
+      "teamengage, apps",
+      { "apps/secret.app.md": unpublishedAppDoc() },
+      "private: yes\n",
+    );
+    try {
+      const read = access().read("badprivate:private-app", request);
+      expect(read.ok).toBe(false);
+      if (!read.ok) expect(read.code).toBe("FORBIDDEN");
+      expect(JSON.stringify(read)).not.toContain("secret-private-run");
+
+      const findings = validate(bad.store.idx);
+      const flagged = findings.filter((f) => f.kind === "workspace_private");
+      expect(flagged).toHaveLength(1);
+      expect(flagged[0].message).toContain('"yes"');
+      expect(flagged[0].message).toContain("not a boolean");
+    } finally {
+      fixtures.delete("badprivate");
+    }
+  });
+
+  it("a private: false workspace stays open (TE-0875)", async () => {
+    await makeWorkspace(
+      "free",
+      "F",
+      "teamengage, apps",
+      { "apps/plain.app.md": unpublishedAppDoc() },
+      "private: false\n",
+    );
+    try {
+      const read = access().read("free:private-app", request);
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(read.projection.fields.run).toBe("secret-private-run");
+    } finally {
+      fixtures.delete("free");
+    }
+  });
+
+  it("a private edit takes effect on the next read (TE-0875)", () => {
+    const open = fixtures.get("open")!;
+    const file = join(open.root, ".teamengage", "workspace.yaml");
+    const before = readFileSync(file, "utf8");
+    expect(access().read("open:open-app", request).ok).toBe(true);
+    try {
+      writeFileSync(file, `${before}private: true\n`);
+      const closed = access().read("open:open-app", request);
+      expect(closed.ok).toBe(false);
+      if (!closed.ok) expect(closed.code).toBe("FORBIDDEN");
+    } finally {
+      writeFileSync(file, before);
+    }
+    expect(access().read("open:open-app", request).ok).toBe(true);
   });
 
   it("an App whose id another document wins is still read as the App", async () => {

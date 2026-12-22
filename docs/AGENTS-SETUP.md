@@ -93,9 +93,12 @@ workspace. `claim`, `propose`, `edit`, `submit` and the Ops tools keep the
 ordinary workspace-selection rules.
 
 Discovery and content access are separate rights. A visible App name carries
-only its workspace, id, qualified name, kind and aliases. A foreign document
-returns only the fields and sections its producer publishes to the consumer
-workspace:
+only its workspace, id, qualified name, kind and aliases. Foreign content
+access is open by default: a foreign document returns every stored field and
+section, except `links` (the producer's own consumer notes) and `publishes`
+(the owner's publication policy). A `publishes` grant does not limit the read
+there — it marks the parts the owner calls stable, and a foreign brief shows
+those parts with a `(published)` mark:
 
 ```yaml
 publishes:
@@ -104,10 +107,18 @@ publishes:
     sections: [Purpose]
 ```
 
+A workspace can close its Apps to foreign reads with `private: true` in its
+workspace.yaml. In a private workspace the grants are the gate: a foreign
+document returns only the fields and sections a grant names for the consumer
+workspace, no grant means no foreign content access, and a malformed grant
+fails closed. A private value that is not a boolean fails closed too, and
+`te validate` reports it. `private: true` stops foreign App reads only — it
+does not stop an agent that starts a session in that workspace or opens the
+file on disk.
+
 The case of `to` does not matter. `*` means every project workspace. When
-two grants reach the consumer, it reads the parts of both. No
-`publishes` grant means no foreign content access; a malformed grant fails
-closed. `links` and `memory_from` never act as a publication grant. A revoked
+two grants reach the consumer in a private workspace, it reads the parts of
+both. `links` and `memory_from` never act as a publication grant. A revoked
 or narrowed grant takes effect on the next read.
 
 Two read tools use this access. Each needs a session, and neither moves the
@@ -125,8 +136,9 @@ bound workspace or the focus.
   Apps of the named workspaces; `["*"]` means all of them. Each row starts
   with the qualified name, so equal ids stay separate. `limit` sets the
   number of rows. A `gap:` line names a workspace or an App that the search
-  could not read. An App that is not published to you gives no row and no
-  gap line. Without `workspaces`, `search` stays in the local workspace.
+  could not read. An App of a private workspace that no grant opens to you
+  gives no row and no gap line. Without `workspaces`, `search` stays in the
+  local workspace.
 
 The profiles `core`, `reviewer`, `planner` and `full` have both tools.
 The profiles `coder` and `ops` have `brief` only.

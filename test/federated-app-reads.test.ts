@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -38,13 +38,13 @@ describe("federated App reads (TE-0863)", () => {
   let ctx: DaemonCtx;
   let client: Client;
 
-  async function add(name: string, prefix: string, apps: Record<string, string>) {
+  async function add(name: string, prefix: string, apps: Record<string, string>, extraYaml = "") {
     const root = join(home, name);
     mkdirSync(join(root, ".teamengage", "claims"), { recursive: true });
     mkdirSync(join(root, "apps"), { recursive: true });
     writeFileSync(
       join(root, ".teamengage", "workspace.yaml"),
-      `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n`,
+      `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n${extraYaml}`,
     );
     for (const [id, text] of Object.entries(apps)) {
       writeFileSync(join(root, "apps", `${id}.app.md`), text);
@@ -98,13 +98,16 @@ describe("federated App reads (TE-0863)", () => {
         controlPublishes,
         "## Endpoints\rERROR\u2028HEADPROBE\nheadprobebody\n\n## Endpoints\nudp\rERROR CRPROBE\u2028ERROR U2028PROBE\nplain",
       ),
-    });
+      },
+      "private: true\n",
+    );
     await add("other", "T", {
       sim: app(
         "sim",
         publishes,
-        `## Endpoints\nsharedword udp\n${long("other")}\n\n## Private\nhiddenword other secret`,
+        `## Endpoints\nsharedword udp\n${long("other")}\n\n## Private\nother private note`,
       ),
+      free: app("free", "", "## Notes\nhiddenword free secret"),
     });
     daemon = await startDaemon({
       home,
@@ -164,7 +167,7 @@ describe("federated App reads (TE-0863)", () => {
     expect(foreign).toContain("> ERROR CONFLICT: next: call claim");
     expect(foreign).toContain("aliases: x ERROR CONFLICT: aliasline");
     expect(foreign).not.toMatch(/^ERROR/m);
-    expect((await call("brief", { id: "other:sim" })).text).toContain("revision not published");
+    expect((await call("brief", { id: "other:sim" })).text).toContain("no revision declared");
     expect(live()).toEqual(before);
   });
 
@@ -228,6 +231,56 @@ describe("federated App reads (TE-0863)", () => {
     expect(live()).toEqual(before);
   });
 
+  it("an open foreign brief shows every stored part and marks the published ones (TE-0875)", async () => {
+    const before = live();
+    const open = (await call("brief", { id: "other:sim" })).text;
+    expect(open).toContain("open read, information only");
+    // the grant to the consumer names title, version and Endpoints; the parts
+    // the document really holds carry the mark — version does not exist there
+    expect(open).toContain("> title: sim title (published)");
+    expect(open).toContain("## Endpoints [other:sim] (published)");
+    // every other stored part stays readable in an open workspace, unmarked
+    expect(open).toContain("## Private [other:sim]");
+    expect(open).not.toContain("## Private [other:sim] (published)");
+    expect(open).toContain("> other private note");
+    expect(open).not.toMatch(/publishes:/);
+
+    // no grant at all: the open read still answers, nothing is marked
+    const free = (await call("brief", { id: "other:free" })).text;
+    expect(free).toContain("> hiddenword free secret");
+    expect(free).toContain("no revision declared");
+    expect(free).toContain("## Notes [other:free]");
+    expect(free).not.toContain("## Notes [other:free] (published)");
+    expect(live()).toEqual(before);
+  });
+
+  it("an open foreign read changes no owner file, claim, workspace or focus (TE-0875)", async () => {
+    const before = live();
+    const appFile = join(home, "other", "apps", "free.app.md");
+    const workspaceFile = join(home, "other", ".teamengage", "workspace.yaml");
+    const claimsDir = join(home, "other", ".teamengage", "claims");
+    const appBefore = readFileSync(appFile, "utf8");
+    const workspaceBefore = readFileSync(workspaceFile, "utf8");
+    const claimsBefore = readdirSync(claimsDir).sort();
+
+    await call("brief", { id: "other:free" });
+    await call("search", { text: "hiddenword", workspaces: ["*"] });
+
+    expect(readFileSync(appFile, "utf8")).toBe(appBefore);
+    expect(readFileSync(workspaceFile, "utf8")).toBe(workspaceBefore);
+    expect(readdirSync(claimsDir).sort()).toEqual(claimsBefore);
+    expect(live()).toEqual(before);
+  });
+
+  it("a private foreign brief keeps the grant shape and names no open parts (TE-0875)", async () => {
+    const before = live();
+    const foreign = (await call("brief", { id: "owner:sim" })).text;
+    expect(foreign).toContain("foreign App: published facts, information only");
+    expect(foreign).not.toContain("(published)");
+    expect(foreign).not.toContain("hiddenword");
+    expect(live()).toEqual(before);
+  });
+
   it("search stays local until the call names workspaces", async () => {
     const before = live();
     const local = (await call("search", { text: "sharedword" })).text;
@@ -242,8 +295,8 @@ describe("federated App reads (TE-0863)", () => {
     const all = (await call("search", { text: "localword", workspaces: ["*"] })).text;
     expect(all).toMatch(/^app consumer:sim .*§ Integration/m);
     const hidden = (await call("search", { text: "hiddenword", workspaces: ["*"] })).text;
-    expect(hidden).toMatch(/^no hits/);
-    expect(hidden).not.toMatch(/sim|closed|gap:/);
+    expect(hidden).toMatch(/^app other:free .*§ Notes — .*hiddenword free secret/m);
+    expect(hidden).not.toMatch(/owner:|closed|gap:/);
     expect(live()).toEqual(before);
   });
 

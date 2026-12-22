@@ -251,6 +251,7 @@ import {
   parseDuration,
   RunConfig,
   WorkspaceConfig,
+  workspacePrivacy,
   type AutoAcceptRule,
 } from "../../core/model/workspace.js";
 import {
@@ -3135,7 +3136,7 @@ export class WorkspaceOps {
 
   /**
    * TE-0861: the links one local App declares, each composed at read time
-   * with what its producer publishes. `read` is the caller's policy-checked
+   * with the producer's read projection. `read` is the caller's policy-checked
    * reader (AppAccess) — this object holds no foreign index, so it can
    * neither widen a grant nor reach an owner document. Read-only: no
    * store call, no Touches, hook, skill or policy comes from a link.
@@ -3165,7 +3166,7 @@ export class WorkspaceOps {
     }
     const consumerWorkspace =
       entries.find(([, wsr]) => wsr === this.wsr)?.[0] ?? this.wsr.ws.name;
-    return writeAppLink({
+    const result = await writeAppLink({
       consumer: this.wsr,
       consumerWorkspace,
       producer: producerEntry[1],
@@ -3173,6 +3174,15 @@ export class WorkspaceOps {
       workspaces: this.workspaces,
       input,
     });
+    // TE-0875: in an open producer workspace every stored part already reaches
+    // the consumer, so the result never reports unpublished content nor
+    // suggests a publish command. A private (or non-boolean private) producer
+    // keeps the grant answer unchanged.
+    if (!workspacePrivacy(producerEntry[1].ws.config.private).closed) {
+      result.producer.published = true;
+      delete result.publish_command;
+    }
+    return result;
   }
 
   // ---- mandates (TE-0593 / DC4) ------------------------------------------

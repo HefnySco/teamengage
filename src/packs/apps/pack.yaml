@@ -191,8 +191,12 @@ fields:
   # agent mid-read. A branch name or a bare version string is not a pin.
   links:           {kind: array, items: object, optional: true}
   # TE-0862: the producer's publication — {to, fields, sections} entries.
-  # `to` names the consumer workspaces (`*` is every one); no entry means
-  # no foreign read of this document beyond its discovery name.
+  # `to` names the consumer workspaces (`*` is every one). TE-0875: in an
+  # open workspace (the default) a foreign read shows every stored part
+  # except links and publishes, and the entries only mark the parts the
+  # owner calls stable for that consumer. In a private workspace
+  # (private: true in workspace.yaml) the entries are the gate: no entry
+  # means no foreign read of this document beyond its discovery name.
   publishes:       {kind: array, items: object, optional: true}
   version:         {kind: int, optional: true}
   # TE-0865: the derived content hash of the document file — never stored

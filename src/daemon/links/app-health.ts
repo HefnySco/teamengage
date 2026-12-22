@@ -13,7 +13,7 @@ import type { AppDirectory } from "./app-directory.js";
  * the consumer's read is not a broken link, and the finding never carries
  * producer fields, sections or paths.
  *
- * The check is one hop: it reads the producer's published projection
+ * The check is one hop: it reads the producer's read projection
  * through AppAccess and never expands the target's own links, so a
  * two-workspace cycle terminates. It stores nothing — the next pass after
  * a source change recomputes from the live indexes.
@@ -98,8 +98,9 @@ export function appLinkHealthFindings(
         read = { ok: false, code: "UNAVAILABLE", message: "app source unavailable" };
       }
       if (read.ok) continue;
-      // FORBIDDEN is the publication policy answering, not availability —
-      // the link still names a visible App, so it is not a broken link.
+      // FORBIDDEN is the privacy policy of a private workspace answering
+      // (TE-0875), not availability — the link still names a visible App,
+      // so it is not a broken link.
       if (read.code === "FORBIDDEN") continue;
       broken(
         `App '${link.target}' is not readable right now`,

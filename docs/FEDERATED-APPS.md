@@ -101,13 +101,13 @@ or a *derived* value, never the stored record.
 
 | Fact | Owner | Kind | Who else sees it |
 |---|---|---|---|
-| App document bytes, frontmatter, sections | the producer workspace's `apps/<id>.app.md` | producer record | consumers see the published projection only |
-| `id`, `title`, `kind`, `aliases`, `domains`, `design_profiles` | producer | producer record | discovery set (names) + published-read (values) |
-| `repo`, `build`, `run`, `cwd`, `args`, `skill`, installed_on state | producer | producer record | published-read when the publication grants it; never writable by a consumer |
+| App document bytes, frontmatter, sections | the producer workspace's `apps/<id>.app.md` | producer record | consumers read them in an open workspace; in a private one they see the granted projection only |
+| `id`, `title`, `kind`, `aliases`, `domains`, `design_profiles` | producer | producer record | discovery set (names) + foreign read (values) |
+| `repo`, `build`, `run`, `cwd`, `args`, `skill`, installed_on state | producer | producer record | foreign read in an open workspace; grant-gated in a private one; never writable by a consumer |
 | `uses` edges to local Apps | producer | producer record | derived consumer view (E6-09) |
-| contract / design file content (`design_files` locators) | producer repo checkout | producer record | published-read as locator + content when granted; a locator is not a copy |
+| contract / design file content (`design_files` locators) | producer repo checkout | producer record | foreign read as locator + content in an open workspace, grant-gated in a private one; a locator is not a copy |
 | releases, contract revisions | producer | producer record | published revision list; a pin stores the selected revision |
-| verify results, App result records, evidence | producer record streams | producer record | published-read only if the publication includes them; evidence stays bound to its revision |
+| verify results, App result records, evidence | producer record streams | producer record | foreign read in an open workspace, grant-gated in a private one; evidence stays bound to its revision |
 | consumer link declaration (`ws:app` + purpose + selected revision mode) | consumer workspace | consumer overlay | the producer may see "consumed by" as a derived fact (E6-09), never the overlay's private notes |
 | consumer aliases, integration notes, tests, deployment choices, compatibility notes | consumer | consumer overlay | stays local; never published back |
 | "which Apps consume this App", "is this link broken", freshness of a foreign read | — | derived fact | kernel computes at read time from links + directory + indexes |
@@ -116,12 +116,12 @@ or a *derived* value, never the stored record.
 **Examples.**
 
 - *Local App:* `de_tasks` owns `database`. Its document, sections and
-  record streams are producer records. Nothing is shared unless
-  `de_tasks` publishes a projection.
+  record streams are producer records. Other workspaces read them
+  unless `de_tasks` marks itself private.
 - *Linked App:* `teamengage` declares `uses: [betaflight:be-sitl]`. The
   link record is teamengage's overlay; the SITL App's contract,
-  revision and evidence are betaflight's producer records, visible only
-  through betaflight's publication grant.
+  revision and evidence are betaflight's producer records, readable in
+  an open betaflight workspace and grant-gated in a private one.
 - *Duplicate names:* `betaflight` and `droneengage` both own an App
   named `sim`. Both are legitimate producer records. `sim` alone is
   ambiguous; `betaflight:sim` and `droneengage:sim` each resolve one
@@ -140,37 +140,57 @@ implies another.
   per-App grant: every App registered in a workspace the consumer can
   see is listed by name, with no per-App opt-out or revocation short of
   removing the App or the link (decision 5).
-- **Published-read** — the consumer reads the producer's *published
-  projection*: the sections and fields the producer's publication
-  grants (purpose, design sections, contract locators, revision list,
-  evidence summaries). The projection is composed at read time; it is
-  never a copied file in the consumer's tree.
+- **Foreign read** — the consumer reads the producer's document
+  projection. In an open workspace (the default) the projection holds
+  every stored field and section except `links` and `publishes`. In a
+  private workspace it holds only the parts a publication grant names
+  for the consumer. The projection is composed at read time; it is
+  never a copied file in the consumer's tree, and it never carries
+  write authority.
 - **Write** — always local. A foreign App is never writable through a
   link: no file edit, no section write, no record append, no task
   dependency, no Touches grant, no hook. The active write context —
   `pickWorkspace`, the bound MCP connection, `applySessionFocus` — is
   unchanged and authoritative for every existing operation.
 
-### 4.2 Publication
+### 4.2 Publication and privacy
+
+Foreign reads are **open by default** (TE-0875). A workspace that
+declares nothing exposes its Apps' stored fields and sections to every
+consumer — only `links` (the producer's own consumer notes) and
+`publishes` (the policy itself) stay out of the projection. This is
+not a security boundary: an agent can always start a session in the
+producer workspace or open the file on disk. It is the convenient
+default for trusted fleets.
 
 A producer publishes by declaring it on the App document (a pack field,
-E6-03 territory): which sections/fields form the public projection and
-to whom. The default is **no publication** — a workspace that never
-publishes exposes discovery names at most, and a consumer with no grant
-reads nothing beyond the directory entry. Absence of a policy is deny,
-not allow.
+E6-03 territory): which sections/fields form the stable surface and to
+whom. In an open workspace the grant does not narrow the read — it
+*marks* the parts the owner calls stable for that consumer, and a
+foreign brief shows those parts with a `(published)` mark.
+
+A workspace closes its Apps to foreign reads with `private: true` in
+its workspace.yaml. In a private workspace the TE-0862 rule holds
+without change: the grants are the gate, a consumer with no grant reads
+nothing beyond the directory entry, a malformed grant fails closed, and
+absence of a policy is deny, not allow. A `private` value that is not
+a boolean fails closed as well, and `te validate` reports it. The limit
+of `private: true`, stated plainly: it stops foreign App reads only —
+not sessions in that workspace, not disk access.
 
 ### 4.3 Edge cases
 
-- **Revocation:** the producer removes or narrows the grant. The next
-  read re-checks policy; cached projections of that App are dropped.
-  Already-delivered text cannot be recalled — the same limit
-  `memory_from` has today, stated plainly.
-- **Partial access:** the grant names a section/field subset. The
-  projection contains only granted parts; a denied section is absent,
-  not redacted-in-place.
-- **Absent policy:** no `publishes` declaration → the App stays
-  discoverable by name; nothing beyond the directory entry is readable.
+- **Revocation:** the producer removes or narrows the grant, or marks
+  the workspace private. The next read re-checks policy; cached
+  projections of that App are dropped. Already-delivered text cannot be
+  recalled — the same limit `memory_from` has today, stated plainly.
+- **Partial access:** in a private workspace the grant names a
+  section/field subset. The projection contains only granted parts; a
+  denied section is absent, not redacted-in-place. In an open workspace
+  every part is present and the grant only marks the stable subset.
+- **Absent policy:** no `publishes` declaration → in an open workspace
+  the App is fully readable; in a private one nothing beyond the
+  directory entry is readable.
 - **Locked focus:** `focus locked` pins the session's workspace and
   Apps against agent changes. It does not block qualified reads — a
   read never moves focus. It does not grant anything either: the read
@@ -188,7 +208,7 @@ not allow.
 - **Cycles:** consumer A links producer B, and B links A. The directory
   walk is bounded and records visited workspaces; a foreign projection
   never expands the target's own links — federation is one hop. A
-  consumer sees the producer's published facts, not the producer's
+  consumer sees the producer's own facts, not the producer's
   view of the consumer.
 
 ## 5. Live and pinned reads
@@ -270,7 +290,7 @@ the pin and the read; it does not run releases.
 |---|---|
 | Identity | qualified ref round-trip; case variants resolve to one owner; bare name → local wins over foreign; duplicate names → ambiguity returns candidates; `ws:` item ref vs App ref never collide |
 | Directory | two workspaces, same App name; workspace without Apps pack; missing link root; workspace rename leaves a broken-link finding |
-| Policy | discovery without read grant; read grant exposes only granted sections; absent policy denies; revocation drops cached projection; locked focus does not block or grant reads; write attempt through a link refused |
+| Policy | open workspace reads every stored part except links and publishes; grant marks stable parts in an open brief; private workspace: discovery without read grant, read grant exposes only granted sections, absent policy denies; non-boolean private fails closed and validates; revocation drops cached projection; locked focus does not block or grant reads; write attempt through a link refused |
 | Cycles | A↔B links terminate; one-hop rule — B's view of A never reaches the reader |
 | Revisions | live read follows new publication; pin keeps old revision and reports the gap; evidence stays bound to tested revision; branch name alone insufficient |
 | Consumers | reverse `uses` across a link names the consumer; a link holder that does not `use` the App is not a consumer; denied direction hides the edge |
@@ -278,9 +298,10 @@ the pin and the read; it does not run releases.
 
 ## 8. What does not change
 
-- A workspace with no `links:`/`publishes:` declarations behaves exactly
-  as today: local Apps, local `ws:ID` refs, `memory_from`, routeChat
-  scoring and the bound-session write context are untouched.
+- A workspace with no `links:`/`publishes:` declarations keeps its
+  local behavior: local Apps, local `ws:ID` refs, `memory_from`,
+  routeChat scoring and the bound-session write context are untouched.
+  Its foreign-read surface is the TE-0875 open default above.
 - `parseItemRef`, prefixes, Touches resolution and task dependencies
   keep their local meaning. A link never grants source-repo access.
 - The machine overlay stays what it is — a two-party merge for machine

@@ -12,12 +12,12 @@ import type { AppRevisionIdentity, LinkRevisionInput } from "./app-revisions.js"
 /**
  * TE-0861 / E6-04: one linked App, composed at read time from two owners
  * (docs/FEDERATED-APPS.md §3). The consumer's link entry holds the local
- * facts; the producer's published projection holds the owner facts. The two
+ * facts; the producer's read projection holds the owner facts. The two
  * sides stay in two lists and every part names its source — nothing merges
  * field by field, so this is not the machine overlay (TE-0670).
  *
  * The composition is data for a reader. It stores nothing, it holds no
- * runtime of either workspace, and it activates nothing: a published skill
+ * runtime of either workspace, and it activates nothing: a foreign skill
  * name, run command, permission or policy is text about the foreign App.
  */
 
@@ -194,7 +194,7 @@ function producerParts(p: AppReadProjection): SourcedPart[] {
  * read. TE-0865: a pinned link reads the pinned revision instead — the
  * caller pre-resolves it (`LinkRevisionInput`), because git objects are I/O.
  * The live read still runs: it is the permission gate, and its failure means
- * no grant verifies for any revision. When the pin cannot be read, the
+ * no read verifies for any revision. When the pin cannot be read, the
  * producer state is the explicit pin gap — the latest revision is never
  * substituted — and a caller that resolves no pin gets the same gap rather
  * than a silent live read.
@@ -241,7 +241,7 @@ export function composeAppLink(
   const latest = revisions?.latest;
 
   if (!pinned) {
-    // a live link follows the published revision — the selection IS the latest
+    // a live link follows the latest visible revision — the selection IS the latest
     producer = result.ok
       ? {
           state: "current",
@@ -263,7 +263,7 @@ export function composeAppLink(
     const pinGap = (message: string): ProducerState =>
       unavailable("REVISION_UNAVAILABLE", message);
     if (!result.ok) {
-      // no live grant verifies — the pin cannot even ask its question
+      // no live read verifies — the pin cannot even ask its question
       producer = unavailable(result.code, result.message);
     } else if (overlay.pinMalformed !== undefined) {
       producer = pinGap(

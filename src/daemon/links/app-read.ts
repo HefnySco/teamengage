@@ -4,9 +4,10 @@ import type { AppAccess, AppReadProjection, AppReadRequestContext } from "./app-
 
 /**
  * TE-0863 / E6-05: App search over the workspaces a caller names. Every
- * document text comes from `AppAccess.read`, so the corpus holds published
- * parts only (and the caller's own Apps in full). An App that is not
- * published to the caller contributes nothing — no row, no count, no gap
+ * document text comes from `AppAccess.read`, so the corpus holds what that
+ * read may show: every stored part of an open workspace's App (TE-0875),
+ * the granted parts of a private one, and the caller's own Apps in full.
+ * An App the read refuses contributes nothing — no row, no count, no gap
  * line — because its content is not known to this search.
  */
 

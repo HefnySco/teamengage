@@ -31,6 +31,7 @@ import {
   type Pack,
 } from "../pack/index.js";
 import { teHome, loadMachineConfig, loadWorkspaceConfig } from "../config/config.js";
+import { workspacePrivacy } from "../model/workspace.js";
 import { normalizeDomain } from "../domains/domains.js";
 import { APPS_PACK, fileReferencesOf } from "../pack/load.js";
 import { agentModel } from "../metrics/metrics.js";
@@ -135,6 +136,9 @@ export type FindingKind =
   // TE-0797: a workspace.yaml policy key that names no App, alias,
   // group or domain — dead config
   | "policy_key"
+  // TE-0875: a workspace.yaml private value that is not a boolean —
+  // the workspace fails closed to foreign App reads until it is fixed
+  | "workspace_private"
   | "context_file"
   | "review_models"
   | "agent_models"
@@ -837,6 +841,33 @@ export function appLinkFindings(index: Index): Finding[] {
     }
   }
   return out;
+}
+
+/**
+ * TE-0875: the workspace privacy flag is boolean or absent. Any other value
+ * fails closed — the workspace reads as private to foreign App reads — and
+ * the value is reported here so the human fixes the key. Dormant when
+ * workspace.yaml cannot be read.
+ */
+export function privacyFindings(index: Index): Finding[] {
+  let config: ReturnType<typeof loadWorkspaceConfig>;
+  try {
+    config = loadWorkspaceConfig(index.plansDir);
+  } catch {
+    return [];
+  }
+  const privacy = workspacePrivacy(config.private);
+  if (!privacy.malformed) return [];
+  return [
+    {
+      severity: "error",
+      kind: "workspace_private",
+      path: join(index.plansDir, "workspace.yaml"),
+      message:
+        `workspace.yaml private: ${JSON.stringify(config.private)} is not a boolean — ` +
+        "the workspace is closed to foreign App reads; use true or false",
+    },
+  ];
 }
 
 /**
@@ -2159,6 +2190,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...appSkillFindings(index));
   findings.push(...appLinkFindings(index));
   findings.push(...policyFindings(index));
+  findings.push(...privacyFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
   findings.push(...derivedStatusFindings(index));

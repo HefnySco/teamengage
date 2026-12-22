@@ -126,9 +126,11 @@ export type NotifyRule = z.infer<typeof NotifyRule>;
  * TE-0862 / E6-06: the publication declaration an App document may carry
  * in its open frontmatter. The declaration is producer-owned data, not a
  * workspace setting: `to` names the consumer workspaces (`*` means every
- * project workspace), and `fields`/`sections` name the exact projection
- * parts. It lives here because the read policy is part of the workspace
- * security model even though the apps pack stores it as document metadata.
+ * project workspace), and `fields`/`sections` name the parts the owner
+ * marks as stable. TE-0875: the parts are a stability mark in an open
+ * workspace and the exact projection parts in a private one. It lives here
+ * because the read policy is part of the workspace security model even
+ * though the apps pack stores it as document metadata.
  */
 const PublicationNames = z.union([z.string(), z.array(z.string())]);
 export const AppPublicationGrant = z
@@ -141,6 +143,23 @@ export const AppPublicationGrant = z
 export type AppPublicationGrant = z.infer<typeof AppPublicationGrant>;
 export const AppPublication = z.union([AppPublicationGrant, z.array(AppPublicationGrant)]);
 export type AppPublication = z.infer<typeof AppPublication>;
+
+/**
+ * TE-0875: the workspace privacy flag, read as a policy input rather than a
+ * schema gate. `true` closes foreign App reads; absent or `false` leaves them
+ * open. Any other value fails closed here and is a validation finding, so a
+ * typo can never open the workspace by accident.
+ */
+export interface WorkspacePrivacy {
+  closed: boolean;
+  malformed: boolean;
+}
+
+export function workspacePrivacy(value: unknown): WorkspacePrivacy {
+  if (value === undefined) return { closed: false, malformed: false };
+  if (typeof value === "boolean") return { closed: value, malformed: false };
+  return { closed: true, malformed: true };
+}
 
 /** `<plans>/workspace.yaml` (DESIGN §4). */
 /**
@@ -546,6 +565,13 @@ export const WorkspaceConfig = z
      * source workspace. Read-only — memories are never written back.
      */
     memory_from: z.array(z.string()).default([]),
+    /**
+     * TE-0875: `true` closes this workspace's Apps to foreign reads — the
+     * publishes grants then decide what crosses, as before. Absent or `false`
+     * leaves foreign App reads open. Any other value fails closed and is a
+     * validation finding. Parsed as unknown so a typo never fails the load.
+     */
+    private: z.unknown().optional(),
   })
   .passthrough();
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfig>;

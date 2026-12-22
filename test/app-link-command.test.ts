@@ -70,6 +70,8 @@ let ctx: DaemonCtx;
 let client: Client;
 let consumerStore: PlansStore;
 let ownerStore: PlansStore;
+let openStore: PlansStore;
+let openPath: string;
 let consumerPath: string;
 let producerPath: string;
 const realWriteFile = appLinkWriteDeps.writeFile;
@@ -135,9 +137,10 @@ beforeAll(async () => {
   };
 
   const registry: Record<string, { root: string }> = {};
-  for (const [name, prefix] of [
-    ["consumer", "C"],
-    ["owner", "O"],
+  for (const [name, prefix, extraYaml] of [
+    ["consumer", "C", ""],
+    ["owner", "O", "private: true\n"],
+    ["open", "P", ""],
   ] as const) {
     const root = join(home, name);
     const plans = join(root, ".teamengage");
@@ -145,12 +148,13 @@ beforeAll(async () => {
     mkdirSync(join(root, "apps"), { recursive: true });
     writeFileSync(
       join(plans, "workspace.yaml"),
-      `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n`,
+      `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n${extraYaml}`,
     );
     registry[name] = { root };
     const store = new PlansStore(resolveWorkspace(root, { home }), "test");
     if (name === "consumer") consumerStore = store;
-    else ownerStore = store;
+    else if (name === "owner") ownerStore = store;
+    else openStore = store;
     ctx.workspaces.set(name, { ws: store.ws, store });
   }
   mkdirSync(join(home, ".teamengage"), { recursive: true });
@@ -158,9 +162,15 @@ beforeAll(async () => {
 
   consumerPath = join(home, "consumer", "apps", "adapter.app.md");
   producerPath = join(home, "owner", "apps", "sim.app.md");
+  openPath = join(home, "open", "apps", "web.app.md");
   resetDocuments();
+  writeFileSync(
+    openPath,
+    `---\nid: web\ntitle: Web\nstatus: active\nkind: module\nversion: 1\n---\n\n## Endpoints\nhttp endpoints\n`,
+  );
   await consumerStore.init();
   await ownerStore.init();
+  await openStore.init();
 
   daemon = await startDaemon({
     home,
@@ -228,6 +238,24 @@ describe("te apps link (TE-0874)", () => {
     expect(second.text).toContain("no file changed");
     expect(readFileSync(consumerPath, "utf8")).toBe(consumerAfterFirst);
     expect(readFileSync(producerPath, "utf8")).toBe(producerBefore);
+  });
+
+  it("an open producer workspace never prints the unpublished hint (TE-0875)", async () => {
+    const result = await runLink(["adapter", "open:web", "--ws", "consumer"]);
+    expect(result.code).toBe(0);
+    expect(result.text).not.toContain("content is not published");
+    expect(result.text).not.toContain("publish it with");
+    // the link write itself is unchanged
+    const meta = metaOf(readFileSync(consumerPath, "utf8"));
+    expect(meta.links).toEqual([{ name: "web", target: "open:web" }]);
+
+    // the private producer still prints it
+    resetDocuments();
+    await reloadDocuments();
+    const closed = await runLink(["adapter", "owner:sim", "--ws", "consumer"]);
+    expect(closed.code).toBe(0);
+    expect(closed.text).toContain("content is not published");
+    expect(closed.text).toContain("publish it with: te apps link adapter owner:sim");
   });
 
   it("keeps CRLF line endings in the edited document", async () => {

@@ -79,13 +79,13 @@ const commitAll = (dir: string, message: string): string => {
   return gitIn(dir, ["rev-parse", "HEAD"]).trim();
 };
 
-async function workspace(name: string, prefix: string, file: string, text: string, useGit = false) {
+async function workspace(name: string, prefix: string, file: string, text: string, useGit = false, extraYaml = "") {
   const root = join(home, name);
   mkdirSync(join(root, ".teamengage", "claims"), { recursive: true });
   mkdirSync(join(root, "apps"), { recursive: true });
   writeFileSync(
     join(root, ".teamengage", "workspace.yaml"),
-    `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n`,
+    `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n${extraYaml}`,
   );
   writeFileSync(join(root, file), text);
   if (useGit) gitIn(root, ["init", "-q", "-b", "main"]);
@@ -160,7 +160,7 @@ beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "te-app-revisions-"));
   // the owner history: revision 1 committed, then revision 2 committed on top
   v1Text = ownerDoc(1, "connect v1");
-  owner = await workspace("owner", "O", "apps/sim.app.md", v1Text, true);
+  owner = await workspace("owner", "O", "apps/sim.app.md", v1Text, true, "private: true\n");
   v1Commit = commitAll(ownerRoot(), "sim revision 1");
   v1Sha = sha256Of(v1Text);
   const v2Text = ownerDoc(2, "connect v2");
@@ -507,13 +507,13 @@ describe("pinned link lines on the MCP brief (TE-0865)", () => {
       sessions: new SessionRegistry("test"),
       bus: new EventBus(),
     } as DaemonCtx;
-    const add = async (name: string, prefix: string, apps: Record<string, string>, useGit = false) => {
+    const add = async (name: string, prefix: string, apps: Record<string, string>, useGit = false, extraYaml = "") => {
       const root = join(surfaceHome, name);
       mkdirSync(join(root, ".teamengage", "claims"), { recursive: true });
       mkdirSync(join(root, "apps"), { recursive: true });
       writeFileSync(
         join(root, ".teamengage", "workspace.yaml"),
-        `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n`,
+        `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n${extraYaml}`,
       );
       for (const [id, text] of Object.entries(apps)) {
         writeFileSync(join(root, "apps", `${id}.app.md`), text);
@@ -527,7 +527,7 @@ describe("pinned link lines on the MCP brief (TE-0865)", () => {
 
     // the owner history: revision 1 committed, then revision 2 on top
     const v1 = ownerDoc(1, "connect v1");
-    surfaceOwner = await add("owner", "O", { sim: v1 }, true);
+    surfaceOwner = await add("owner", "O", { sim: v1 }, true, "private: true\n");
     surfaceOwnerRoot = join(surfaceHome, "owner");
     firstCommit = commitAll(surfaceOwnerRoot, "sim revision 1");
     pinnedSha = sha256Of(v1);

@@ -1,25 +1,35 @@
 import { tryParseAppRef } from "../../core/address/app-ref.js";
 import type { Section } from "../../core/model/item.js";
-import { AppPublication, type AppPublicationGrant } from "../../core/model/workspace.js";
+import {
+  AppPublication,
+  workspacePrivacy,
+  type AppPublicationGrant,
+} from "../../core/model/workspace.js";
 import { APPS_PACK } from "../../core/pack/load.js";
 import { appDocumentTypeIds } from "../../core/ops/apps.js";
 import type { Index, IndexedItem } from "../../core/index/index.js";
-import { sameWorkspaceName } from "../../core/config/config.js";
+import { loadWorkspaceConfig, sameWorkspaceName } from "../../core/config/config.js";
 import { AppDirectory, type AppDirectoryEntry, type AppDirectorySource } from "./app-directory.js";
 
 /**
  * TE-0862 / E6-06: the federated App read policy. This class is the read-only
  * boundary beside the write path: it gets live indexes, never WorkspaceRuntime
- * or WorkspaceOps, and it returns discovery data or a published projection.
+ * or WorkspaceOps, and it returns discovery data or a read projection.
  * The active write workspace stays outside the object.
  *
- * Discovery and published-read are separate rights. Every registered project
- * App may be visible as a name; a foreign document's fields and sections move
- * only when the producer App's `publishes:` grant names the consumer workspace
- * (or `*`). No grant, a malformed grant, `links:` and `memory_from:` all mean
- * the same thing for content: deny. A local read is the owner reading its own
- * workspace and may see the local projection; it grants nothing across a
- * workspace boundary.
+ * TE-0875: foreign reads are open by default. An open workspace answers a
+ * foreign read with every stored field and section of the App document,
+ * except `links` (the producer's own consumer notes) and `publishes` (the
+ * owner's publication policy). A `publishes:` grant no longer limits the
+ * read there — it marks the parts the owner calls stable for that consumer.
+ *
+ * A workspace with `private: true` in its workspace.yaml keeps the TE-0862
+ * rule: a foreign document's fields and sections move only when the producer
+ * App's `publishes:` grant names the consumer workspace (or `*`). No grant,
+ * a malformed grant, `links:` and `memory_from:` all mean the same thing for
+ * content there: deny. A private value that is not a boolean fails closed.
+ * A local read is the owner reading its own workspace and may see the local
+ * projection; it grants nothing across a workspace boundary.
  */
 
 /** The read-only facts a request carries — never a workspace runtime or ops object. */
@@ -37,17 +47,31 @@ export interface AppReadRequestContext {
   };
 }
 
-/** The published projection of one App document. Discovery facts sit outside `fields`. */
+/** The parts of one App a matching publishes grant names — stored spellings. */
+export interface AppPublishedParts {
+  fields: string[];
+  sections: string[];
+}
+
+/** The read projection of one App document. Discovery facts sit outside `fields`. */
 export interface AppReadProjection {
   workspace: string;
   id: string;
   qualified: string;
   kind?: string;
   aliases: string[];
-  /** granted frontmatter fields only, keyed by their stored spelling */
+  /** visible frontmatter fields, keyed by their stored spelling */
   fields: Record<string, unknown>;
-  /** granted document sections only, in document order */
+  /** visible document sections, in document order */
   sections: Section[];
+  /**
+   * TE-0875: set on a foreign read of an open workspace — every stored part
+   * is visible there, so the reader cannot tell a missing part from an
+   * unshared one. The publishes grants then only mark stable parts.
+   */
+  workspaceOpen?: boolean;
+  /** TE-0875: the parts a publishes grant names for this reader, in an open workspace */
+  published?: AppPublishedParts;
 }
 
 export type AppReadFailureCode = "USAGE" | "NOT_FOUND" | "FORBIDDEN" | "UNAVAILABLE";
@@ -230,9 +254,10 @@ export class AppAccess {
   }
 
   /**
-   * Read one qualified App. Foreign reads re-check the producer's current
-   * publication grant on every call; no projection is cached here, so a
-   * revoked or narrowed grant takes effect on the next read.
+   * Read one qualified App. Foreign reads re-check the producer workspace's
+   * privacy and its current publication grants on every call; no projection
+   * is cached here, so a changed flag, a revoked grant or a narrowed grant
+   * takes effect on the next read.
    */
   read(ref: string, request: AppReadRequestContext): AppReadResult {
     const parsed = tryParseAppRef(ref);
@@ -248,13 +273,14 @@ export class AppAccess {
       return failure("NOT_FOUND", "app reference not visible");
     }
 
-    let item: IndexedItem | undefined;
+    let node: { item: IndexedItem; index: Index } | undefined;
     try {
-      item = this.itemOf(entry);
+      node = this.nodeOf(entry);
     } catch {
       return failure("UNAVAILABLE", "app source unavailable");
     }
-    if (!item) return failure("NOT_FOUND", "app reference not visible");
+    if (!node) return failure("NOT_FOUND", "app reference not visible");
+    const { item, index } = node;
 
     // A live read may consume only as the workspace whose write authority the
     // session already holds. A mismatch is a confused-deputy attempt: fail
@@ -284,6 +310,29 @@ export class AppAccess {
     const grants = publicationGrants(meta).filter((g) =>
       grantMatches(g, request.consumerWorkspace),
     );
+
+    // TE-0875: an open workspace answers with every stored part except links
+    // (the producer's own consumer notes) and publishes (the owner's policy).
+    // The grants no longer narrow the read — they mark the stable parts. A
+    // missing or unreadable workspace.yaml holds no private key, so the
+    // workspace is open; only a present value can close it.
+    if (!producerWorkspaceClosed(index)) {
+      const fields = selectedFields(
+        meta,
+        Object.keys(meta).filter((k) => !["links", "publishes"].includes(k.toLowerCase())),
+      );
+      const out = projection(
+        entry,
+        fields,
+        item.sections.map((s) => ({ heading: s.heading, body: projectionBody(s.body) })),
+      );
+      out.workspaceOpen = true;
+      const published = publishedParts(meta, item, grants);
+      if (published) out.published = published;
+      return { ok: true, projection: out };
+    }
+
+    // a private workspace keeps the grant gate: no matching grant, no content
     if (!grants.length) {
       return failure(
         "FORBIDDEN",
@@ -302,7 +351,7 @@ export class AppAccess {
   }
 
   /** The live indexed node for a directory entry, resolved inside the boundary. */
-  private itemOf(entry: AppDirectoryEntry): IndexedItem | undefined {
+  private nodeOf(entry: AppDirectoryEntry): { item: IndexedItem; index: Index } | undefined {
     // Prefer the directory's own source: LinkedWorkspaces wraps it with the
     // availability probe, while a caller-built source list can be a bare
     // store getter that would answer stale bytes during a filesystem outage.
@@ -311,6 +360,43 @@ export class AppAccess {
       sourceFor?.call(this.directory, entry.workspace) ??
       this.sources.find((s) => sameWorkspaceName(s.workspace, entry.workspace));
     if (!source) return undefined;
-    return appNode(source.index(), entry.id);
+    const index = source.index();
+    const item = appNode(index, entry.id);
+    return item ? { item, index } : undefined;
   }
+}
+
+/**
+ * TE-0875: the producer workspace's privacy, re-read on every foreign read so
+ * a changed flag takes effect like a changed grant. A missing or unreadable
+ * workspace.yaml holds no private key — the open default applies. A present
+ * non-boolean value fails closed.
+ */
+function producerWorkspaceClosed(index: Index): boolean {
+  try {
+    return workspacePrivacy(loadWorkspaceConfig(index.plansDir).private).closed;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * TE-0875: the parts the matching grants name, in stored spellings — the
+ * stability marks of an open read. Only parts the document really holds can
+ * be marked; a grant that names a missing part marks nothing there.
+ */
+function publishedParts(
+  meta: Record<string, unknown>,
+  item: IndexedItem,
+  grants: AppPublicationGrant[],
+): AppPublishedParts | undefined {
+  if (!grants.length) return undefined;
+  const fields = Object.keys(
+    selectedFields(meta, grants.flatMap((g) => nameList(g.fields))),
+  ).filter((k) => k.toLowerCase() !== "links");
+  const sections = selectedSections(item, grants.flatMap((g) => nameList(g.sections))).map(
+    (s) => s.heading,
+  );
+  if (!fields.length && !sections.length) return undefined;
+  return { fields, sections };
 }

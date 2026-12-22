@@ -43,13 +43,13 @@ const consumerDoc = (extra = "") =>
   `---\nid: adapter\ntitle: Adapter\nstatus: active\nkind: module\nrepo: adapter\nuses: [sitl]\n` +
   `links:\n  - name: sitl\n    target: OWNER:Sim\n${LINK_NOTES}${extra}---\n\n## Notes\nlocal text\n`;
 
-async function workspace(name: string, prefix: string, file: string, text: string) {
+async function workspace(name: string, prefix: string, file: string, text: string, extraYaml = "") {
   const root = join(home, name);
   mkdirSync(join(root, ".teamengage", "claims"), { recursive: true });
   mkdirSync(join(root, "apps"), { recursive: true });
   writeFileSync(
     join(root, ".teamengage", "workspace.yaml"),
-    `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n`,
+    `name: ${name}\nprefix: ${prefix}\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n${extraYaml}`,
   );
   writeFileSync(join(root, file), text);
   const store = new PlansStore(resolveWorkspace(root, { home }), "test");
@@ -84,7 +84,7 @@ const value = (parts: SourcedPart[], name: string) => parts.find((p) => p.name =
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "te-app-overlay-"));
-  owner = await workspace("owner", "O", "apps/sim.app.md", ownerDoc(1, "connect v1"));
+  owner = await workspace("owner", "O", "apps/sim.app.md", ownerDoc(1, "connect v1"), "private: true\n");
   consumer = await workspace("consumer", "C", "apps/adapter.app.md", consumerDoc());
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
