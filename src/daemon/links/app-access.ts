@@ -95,8 +95,14 @@ function grantMatches(grant: AppPublicationGrant, consumerWorkspace: string): bo
   return nameList(grant.to).some((to) => to === "*" || sameWorkspaceName(to, consumerWorkspace));
 }
 
+/**
+ * The values the document itself holds. The index fills schema defaults
+ * (`version: 1`), and a default is not a fact the owner published.
+ */
 function indexedValues(item: IndexedItem): Record<string, unknown> {
-  return item.meta as unknown as Record<string, unknown>;
+  const meta = item.meta as unknown as Record<string, unknown>;
+  const stored = item.stored_fields;
+  return stored ? Object.fromEntries(Object.entries(meta).filter(([k]) => stored.has(k))) : meta;
 }
 
 /** Select granted frontmatter fields by exact name first, then case-insensitively. */
