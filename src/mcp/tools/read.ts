@@ -215,6 +215,19 @@ function appReadSources(
     workspace: name,
     index: () => wsr.store.idx,
   }));
+  // a workspace that failed at daemon load can hold consumers too — keep it
+  // as an unreadable source so the derivation answers partial, never clean-empty
+  for (const [name, error] of ctx.loadErrors ?? []) {
+    const loaded = [...ctx.workspaces.keys()].some((existing) => sameWorkspaceName(existing, name));
+    if (!loaded) {
+      sources.push({
+        workspace: name,
+        index: () => {
+          throw new Error(error || "workspace unavailable");
+        },
+      });
+    }
+  }
   // TE-0859 already derives the shared directory when the daemon loads links;
   // reuse its live-index cache where the runtime carries it.
   const directory =

@@ -284,6 +284,19 @@ describe("federated App consumers (TE-0866)", () => {
     expect(r.entries.length).toBeGreaterThan(0);
   });
 
+  it("a workspace that failed to load marks the brief list partial", async () => {
+    ctx.loadErrors = new Map([["gone", "bad root"]]);
+    try {
+      const r = await call("brief", { id: "owner:sim" });
+      expect(r.error).toBe(false);
+      expect(r.text).toContain("(some consumers are not visible to you)");
+    } finally {
+      ctx.loadErrors.delete("gone");
+    }
+    const clean = await call("brief", { id: "owner:sim" });
+    expect(clean.text).not.toContain("(some consumers are not visible to you)");
+  });
+
   it("removing the uses edge removes the consumer on the next read", async () => {
     const file = join(home, "consumer", "apps", "bridge.app.md");
     writeFileSync(
