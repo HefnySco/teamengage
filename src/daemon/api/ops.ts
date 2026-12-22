@@ -394,6 +394,7 @@ import type { AskHuman, Question } from "../../core/model/item.js";
 import type { Event } from "../../core/model/event.js";
 import { DecisionMeta, type DecisionDoc } from "../../core/model/decision.js";
 import { renumber as doRenumber } from "../../core/address/renumber.js";
+import { parseAppRef } from "../../core/address/app-ref.js";
 import {
   plannedPaths,
   setupWork,
@@ -421,6 +422,7 @@ import {
   resourceRoots,
   resolveRepoDir,
   resolveRepoDirs,
+  sameWorkspaceName,
   teHome,
 } from "../../core/config/config.js";
 import type { WorkspaceRuntime } from "../server/context.js";
@@ -440,6 +442,11 @@ import {
   type ComposedAppLink,
   type ProducerRead,
 } from "../links/app-overlay.js";
+import {
+  writeAppLink,
+  type AppLinkWriteInput,
+  type AppLinkWriteResult,
+} from "../links/app-link-write.js";
 
 /**
  * Workspace operations shared by MCP tools (compact text) and the human REST
@@ -3121,6 +3128,33 @@ export class WorkspaceOps {
     return appLinkOverlays(`${this.wsr.ws.name}:${node.meta.id}`, node.meta).map((o) =>
       composeAppLink(o, read),
     );
+  }
+
+  /**
+   * TE-0874: the human's two-workspace App-link write. The route owns the
+   * human-only gate; this operation owns target resolution and delegates the
+   * validated two-file transaction to the links helper.
+   */
+  async linkApps(input: AppLinkWriteInput): Promise<AppLinkWriteResult> {
+    if (!this.workspaces) {
+      throw new ConflictError("App links need the daemon workspace registry");
+    }
+    const targetRef = parseAppRef(input.target);
+    const entries = [...this.workspaces.entries()];
+    const producerEntry = entries.find(([name]) => sameWorkspaceName(name, targetRef.workspace));
+    if (!producerEntry) {
+      throw new NotFoundError(`workspace '${targetRef.workspace}' is not registered on this machine`);
+    }
+    const consumerWorkspace =
+      entries.find(([, wsr]) => wsr === this.wsr)?.[0] ?? this.wsr.ws.name;
+    return writeAppLink({
+      consumer: this.wsr,
+      consumerWorkspace,
+      producer: producerEntry[1],
+      producerWorkspace: producerEntry[0],
+      workspaces: this.workspaces,
+      input,
+    });
   }
 
   // ---- mandates (TE-0593 / DC4) ------------------------------------------

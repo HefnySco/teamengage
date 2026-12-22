@@ -180,6 +180,37 @@ function workspaceNamed(ctx: DaemonCtx, name: string): WorkspaceRuntime | undefi
   return undefined;
 }
 
+/** The registry key and runtime a workspace name resolves to — exact, then case-insensitive. */
+function workspaceEntryNamed(
+  ctx: DaemonCtx,
+  name: string,
+): { name: string; wsr: WorkspaceRuntime } | undefined {
+  const exact = ctx.workspaces.get(name);
+  if (exact) return { name, wsr: exact };
+  const lower = name.toLowerCase();
+  for (const [key, wsr] of ctx.workspaces) {
+    if (key.toLowerCase() === lower) return { name: key, wsr };
+  }
+  return undefined;
+}
+
+/** A human command's consumer workspace: the named one, or the only registered one. */
+function workspaceEntryForCommand(
+  ctx: DaemonCtx,
+  name?: string,
+): { name: string; wsr: WorkspaceRuntime } {
+  if (name !== undefined) {
+    const hit = workspaceEntryNamed(ctx, name);
+    if (!hit) throw new NotFoundError(`workspace '${name}' is not registered on this machine`);
+    return hit;
+  }
+  if (ctx.workspaces.size === 1) {
+    const [key, wsr] = [...ctx.workspaces.entries()][0];
+    return { name: key, wsr };
+  }
+  throw workspaceSelectError(ctx, name);
+}
+
 /**
  * TE-0795: the workspace runtime a session-focus event logs to — the focus
  * target first, then where the session sits, then any loaded workspace.
@@ -3564,6 +3595,59 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       });
       const ops = opsFor(ctx, wsOf(req.query));
       return await deltaReply(ops, () => ops.propose(items, "human"));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /**
+   * TE-0874: the human's App-link write. The route is deliberately outside
+   * the agent surface: a session header is refused, and no MCP tool calls it.
+   */
+  app.post("/api/apps/link", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError(
+          "apps link is human-only — ask the human to run te apps link <app> <workspace:app>",
+        );
+      }
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      if (typeof b.consumer_app !== "string" || !b.consumer_app.trim()) {
+        throw new TeError("USAGE", "apps link needs {consumer_app,target}");
+      }
+      if (typeof b.target !== "string" || !b.target.trim()) {
+        throw new TeError("USAGE", "apps link needs {consumer_app,target}");
+      }
+      const list = (value: unknown, field: string): string[] | undefined => {
+        if (value === undefined) return undefined;
+        if (!Array.isArray(value) || value.some((x) => typeof x !== "string")) {
+          throw new ValidationError(`${field} must be a list of strings`);
+        }
+        return value as string[];
+      };
+      const stringValue = (value: unknown, field: string): string | undefined => {
+        if (value === undefined) return undefined;
+        if (typeof value !== "string") throw new ValidationError(`${field} must be a string`);
+        return value;
+      };
+      const publish = list(b.publish, "publish");
+      const publishFields = list(b.publish_fields, "publish_fields");
+      const name = stringValue(b.name, "name");
+      const purpose = stringValue(b.purpose, "purpose");
+      if (b.dry_run !== undefined && typeof b.dry_run !== "boolean") {
+        throw new ValidationError("dry_run must be a boolean");
+      }
+      const consumer = workspaceEntryForCommand(ctx, wsOf(req.query));
+      const ops = opsFor(ctx, consumer.name);
+      return await ops.linkApps({
+        consumerApp: b.consumer_app.trim(),
+        target: b.target.trim(),
+        ...(name !== undefined ? { name } : {}),
+        ...(purpose !== undefined ? { purpose } : {}),
+        ...(publish !== undefined ? { publishSections: publish } : {}),
+        ...(publishFields !== undefined ? { publishFields } : {}),
+        ...(b.dry_run === true ? { dryRun: true } : {}),
+      });
     } catch (e) {
       return sendErr(reply, e);
     }

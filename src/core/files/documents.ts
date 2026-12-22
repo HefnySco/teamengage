@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
+import YAML from "yaml";
+import { ParseError } from "../model/errors.js";
 import { parsePackDocFile } from "./markdown.js";
 import { globToRegExp } from "./source.js";
 import { initialStatusOf, type Pack } from "../pack/index.js";
@@ -89,6 +91,72 @@ export function documentNodeFromText(
   meta.targets ??= [];
   meta.domains ??= [];
   return { meta, source, storedFields, preamble: doc.preamble, sections: doc.sections, sha256 };
+}
+
+export interface FrontmatterEdit<T> {
+  /** the edited file text, or the original text when the metadata did not change */
+  text: string;
+  /** true when the edit changed the frontmatter value */
+  changed: boolean;
+  /** the callback's return value */
+  value: T;
+}
+
+const stableYamlValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(stableYamlValue);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = stableYamlValue((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+};
+
+const stableYaml = (value: unknown): string => JSON.stringify(stableYamlValue(value)) ?? "";
+
+/**
+ * Edit the frontmatter of a markdown document through the yaml AST. The
+ * markdown body is copied byte for byte, comments survive the edit, and a
+ * semantically unchanged edit returns the original bytes. Only the yaml
+ * frontmatter is serialized again when the edit changes its value.
+ */
+export function editDocumentFrontmatter<T>(
+  text: string,
+  edit: (document: YAML.Document) => T,
+  path?: string,
+): FrontmatterEdit<T> {
+  const open = /^---\r?\n/.exec(text);
+  if (!open) throw new ParseError("missing frontmatter (expected leading '---')", path);
+  const rest = text.slice(open[0].length);
+  const close = /^---[ \t]*\r?\n/m.exec(rest) ?? /^---[ \t]*$/m.exec(rest);
+  if (!close) throw new ParseError("unterminated frontmatter", path);
+  const frontmatter = rest.slice(0, close.index);
+  const body = rest.slice(close.index + close[0].length);
+  const document = YAML.parseDocument(frontmatter);
+  if (document.errors.length) {
+    throw new ParseError(`frontmatter does not parse: ${document.errors[0].message}`, path);
+  }
+  if (!YAML.isMap(document.contents)) throw new ParseError("frontmatter root must be a mapping", path);
+  let before: string;
+  try {
+    before = stableYaml(document.toJS() ?? {});
+  } catch (e) {
+    throw new ParseError(`frontmatter cannot be inspected: ${(e as Error).message}`, path);
+  }
+  const value = edit(document);
+  let after: string;
+  try {
+    after = stableYaml(document.toJS() ?? {});
+  } catch (e) {
+    throw new ParseError(`frontmatter cannot be inspected: ${(e as Error).message}`, path);
+  }
+  if (before === after) return { text, changed: false, value };
+  let yamlText = document.toString();
+  if (!yamlText.endsWith("\n")) yamlText += "\n";
+  if (text.includes("\r\n")) yamlText = yamlText.replace(/\n/g, "\r\n");
+  return { text: open[0] + yamlText + close[0] + body, changed: true, value };
 }
 
 export interface ScannedDocument {

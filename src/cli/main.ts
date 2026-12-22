@@ -163,6 +163,8 @@ const USAGE_ALL = `te — every command
   demo --list | demo <name> [--reset] [--port n]   start a demo in a throwaway workspace under ~/.teamengage/demos
   apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
                    install facts for one app on every machine, or the differing facts on two
+  apps link <app> <workspace:app> [--name n] [--purpose text] [--publish sections] [--publish-fields fields] [--dry-run] [--ws w]
+                   link an App to an App in another workspace (human only)
   route [--cwd <path>] [--json] <text…>   which workspace and Apps a chat text or folder is about
   focus <session> [<ws>[/<app>,...]] [--lock|--unlock|--clear] [--json]
                    set, lock or clear a live session's focus (te focus --help)
