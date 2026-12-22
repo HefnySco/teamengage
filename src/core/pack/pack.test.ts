@@ -1562,6 +1562,12 @@ describe("artifact viewer declarations (TE-0851)", () => {
     );
   });
 
+  it("names the viewer when the declaration fails the schema", () => {
+    const bad = raw();
+    bad.viewers = [{ id: "proto", kind: "interactif", extensions: ["html"] }];
+    expect(() => validatePack(bad, resolvePackPath())).toThrow(/viewer 'proto' invalid/);
+  });
+
   it("rejects a duplicate viewer id, case-insensitively", () => {
     const r = raw();
     r.viewers = [

@@ -651,7 +651,19 @@ export function validatePack(raw: unknown, path: string): Pack {
   const parsed = PackSpec.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    fail(path, `invalid — ${issue.path.join(".") || "<root>"}: ${issue.message}`);
+    const at = issue.path.join(".") || "<root>";
+    const viewerIndex = issue.path[0] === "viewers" ? issue.path[1] : undefined;
+    const viewerId =
+      typeof viewerIndex === "number" &&
+      typeof raw === "object" &&
+      raw !== null &&
+      Array.isArray((raw as { viewers?: unknown }).viewers)
+        ? (((raw as { viewers: unknown[] }).viewers[viewerIndex] as { id?: unknown })?.id)
+        : undefined;
+    if (typeof viewerId === "string" && viewerId) {
+      fail(path, `viewer '${viewerId}' invalid — ${at}: ${issue.message}`);
+    }
+    fail(path, `invalid — ${at}: ${issue.message}`);
   }
   const pack = parsed.data;
 
