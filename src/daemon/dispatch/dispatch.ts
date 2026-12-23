@@ -1456,9 +1456,9 @@ export class Dispatcher {
   }
 
   /** TE-0877: the configured reviewers this item permits — down state is availability, not permission. */
-  private permittedReviewerCommands(item: RunItem, resolved: ResolvedCommands): ResolvedCommand[] {
+  private permittedReviewerCommands(item: RunItem, reviewers: ResolvedCommand[]): ResolvedCommand[] {
     if (item.reviewer_selection?.kind === "human") return [];
-    return resolved.reviewers.filter((entry) => {
+    return reviewers.filter((entry) => {
       const excluded = new Set((entry.actor.exclude_domains ?? []).map((domain) => normalizeDomain(domain)));
       const domainHit = (item.domains ?? [])
         .map((domain) => normalizeDomain(domain))
@@ -1484,7 +1484,7 @@ export class Dispatcher {
     const item = this.reviewerItemSnapshot(ops, itemId);
     if (!item) return false;
     const counts = this.reviewerItemFailures.get(itemId);
-    return this.permittedReviewerCommands(item, resolved).some(
+    return this.permittedReviewerCommands(item, resolved.reviewers).some(
       (entry) => (counts?.get(entry.command) ?? 0) === 0,
     );
   }
@@ -1570,8 +1570,14 @@ export class Dispatcher {
     const counts = this.reviewerItemFailures.get(pick.id);
     const exhausted = (entry: ResolvedCommand) => (counts?.get(entry.command) ?? 0) >= 2;
     if (!exhausted(chosen)) return chosen;
+    // An untried permitted backup can still recover. While the item waits for
+    // it, even a due down-probe of the exhausted reviewer is not its review run.
+    const untriedPermitted = this.permittedReviewerCommands(item, pool).some(
+      (entry) => (counts?.get(entry.command) ?? 0) === 0,
+    );
     // a down command whose backoff is due still owns its one probe run
     if (
+      !untriedPermitted &&
       this.commandDowns.has(this.commandStateKey("reviewer", chosen.command)) &&
       this.commandDownReason("reviewer", chosen.command) === undefined
     ) {
@@ -1585,6 +1591,7 @@ export class Dispatcher {
       pick.reasons = answer.reasons;
       return entry;
     }
+    if (untriedPermitted) return undefined;
     return chosen;
   }
 
@@ -2219,9 +2226,10 @@ export class Dispatcher {
     // seeded with the live children so the cap answer stays dispatch's own:
     // a simulated work pick does not set pendingClaim (the dry loop does
     // not either) — the claim lands seconds later and frees the next pick
+    let pickableItems = [...items];
     while (next.length < 3 && simOnline.size < this.maxIssues) {
       // TE-0707: the simulated pick sees the same down-role gate tick() does
-      const gated = this.gateDownRoleItems(items, ready, resolved);
+      const gated = this.gateDownRoleItems(pickableItems, ready, resolved);
       const pick = pickNext(
         runCfg,
         state,
@@ -2233,7 +2241,15 @@ export class Dispatcher {
         this.filter,
         admission,
       );
-      if (!pick || !pushNext(pick)) break;
+      if (!pick) break;
+      if (!pushNext(pick)) {
+        // a review item that waits for an untried down backup has no command
+        // now; leave it out of this simulation and look behind it in the queue
+        const before = pickableItems.length;
+        pickableItems = pickableItems.filter((entry) => entry.id !== pick.id);
+        if (pickableItems.length === before) break;
+        continue;
+      }
       simOnline.add(pick.id);
       state.running.set(pick.id, pick.mode);
       if (pick.mode === "work") state.started++;
@@ -2618,10 +2634,11 @@ export class Dispatcher {
     };
     const admission = this.admissionCtx(resolved, ops);
 
+    let pickableItems = [...items];
     while (this.enabled && onlineIds.size < this.maxIssues) {
       // TE-0707: a down role's items stay out of the pick — recomputed each
       // pass so a probe just started locks the role's other items again
-      const gated = this.gateDownRoleItems(items, ready, resolved);
+      const gated = this.gateDownRoleItems(pickableItems, ready, resolved);
       const pick = pickNext(
         runCfg,
         state,
@@ -2647,7 +2664,14 @@ export class Dispatcher {
               admission,
             )
           : this.commandForActor(pool, pick.actor);
-      if (!cmdSpec) break;
+      if (!cmdSpec) {
+        // TE-0879: a review item can wait for an untried down backup. It must
+        // not become a head-of-line block for every later pick in the queue.
+        const before = pickableItems.length;
+        pickableItems = pickableItems.filter((entry) => entry.id !== pick.id);
+        if (pickableItems.length === before) break;
+        continue;
+      }
       const atStart = ops.index.get(pick.id);
       const startVersion = atStart?.meta.version ?? 0;
       const startAttempts = atStart?.meta.attempts ?? 0;

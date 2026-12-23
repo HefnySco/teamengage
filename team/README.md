@@ -52,11 +52,17 @@ every permitted reviewer has failed on the item, the accumulated failed runs
 can block it under the normal item breaker. A down reviewer that has never
 failed on the item is still untried there. The item waits for its recovery
 or for another untried permitted reviewer. It does not take the automatic
-block. If an automatic block breaks this rule, a later dispatch sweep
+block. A reviewer already exhausted on that item does not start again while
+it waits. If an automatic block breaks this rule, a later dispatch sweep
 lifts it. A `dispatch_blocked` record set by hand is never lifted
-automatically. When one reviewer command fails
-repeatedly, only that command goes down. A permitted backup can start instead.
-The reviewer role is down only when every entry is down. Reviewer entries in
+automatically.
+When one reviewer command fails repeatedly, only that command goes down. A
+permitted backup can start instead. The reviewer role is down only when every
+entry is down. The repair sweep reads reviewer failure memory on its own
+machine. That memory is not shared. A dispatcher on a second machine can
+treat every reviewer as untried and lift a valid automatic block. This is a
+known multi-machine limit.
+Reviewer entries in
 `workspace.yaml` under `dispatch.agents` take priority over this
 `machine.yaml` list in the daemon dispatcher and in `te run`. When one or
 more reviewer entries are present, both paths use that ordered list. A legacy

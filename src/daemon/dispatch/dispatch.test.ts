@@ -4586,6 +4586,18 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     }
     expect(ops.index.get("WS-0005")?.meta.dispatch_blocked).toBeUndefined();
 
+    // Extra ticks must wait too: the down backup is untried, so the exhausted
+    // default is not a fallback. Before the fix each tick started that default
+    // again and could take its command down for every item.
+    const startsWhileDown = dispatchStarts().length;
+    const commandDownsWhileDown = events.filter((entry) => entry.kind === "dispatch_command_down").length;
+    for (let tick = 0; tick < 2; tick++) {
+      d.tick();
+      await sleep(200);
+    }
+    expect(dispatchStarts().length).toBe(startsWhileDown);
+    expect(events.filter((entry) => entry.kind === "dispatch_command_down").length).toBe(commandDownsWhileDown);
+
     // A stale block from the old decision is repaired too: the same untried
     // backup makes it invalid, so the next sweep lifts it before the retry.
     const stale = ops.index.get("WS-0005")!;
@@ -4618,6 +4630,56 @@ describe("ordered run.reviewer backups (TE-0872)", () => {
     await untilEvent("dispatch_command_up", upsBefore + 1);
     expect(events.filter((entry) => entry.kind === "dispatch_command_up").length).toBe(upsBefore + 1);
     expect(ops.index.get("WS-0005")?.meta.dispatch_blocked).toBeUndefined();
+  });
+
+  it("a review item waiting for a down backup does not block the next pick", async () => {
+    const gate = join(home, `gate-${Math.random().toString(36).slice(2, 7)}`);
+    const backupScript = join(home, `backup-${Math.random().toString(36).slice(2, 7)}.sh`);
+    writeFileSync(backupScript, `[ -f "${gate}" ] || exit 1
+sleep 30
+`);
+    const defaultScript = join(home, `default-${Math.random().toString(36).slice(2, 7)}.sh`);
+    writeFileSync(defaultScript, `[ "$TE_ITEM" = "WS-0005" ] && exit 1
+sleep 30
+`);
+    const defaultReviewer = `sh ${defaultScript} --model claude-sonnet-5-6`;
+    const backup = `sh ${backupScript} --model swe-2-1-high`;
+    writeMachineReviewers([defaultReviewer, backup]);
+    const seedIds = ["WS-0002", "WS-0003", "WS-0004"];
+    const wsr = await makeWs(
+      `dispatch:
+  enabled: true
+  filter: "*"
+  max_issues: 1
+`,
+      [
+        ...seedIds.map((id) => ({ id, status: "in_review", submittedModel: "claude-sonnet-5-6" })),
+        { id: "WS-0005", status: "in_review", submittedModel: "gemini-3-pro" },
+        { id: "WS-0006", status: "in_review", submittedModel: "gemini-3-pro" },
+      ],
+      newLifeClock(),
+    );
+    await claimReviews(wsr, [...seedIds, "WS-0005", "WS-0006"]);
+    const d = dispatcher(wsr, { roleDownBackoffMs: [1_000, 2_000, 3_000] });
+
+    // The seeds put the backup down without involving WS-0005, then the
+    // default fails twice there and is exhausted on that item.
+    await failNextRun(d);
+    await failNextRun(d);
+    await failNextRun(d);
+    expect(events.some((entry) => entry.kind === "dispatch_command_down")).toBe(true);
+    await failNextRun(d);
+    await failNextRun(d);
+    expect(dispatchStarts().slice(-2).map((start) => start.data.id)).toEqual(["WS-0005", "WS-0005"]);
+
+    // WS-0005 waits for the untried down backup, but the queue behind it can
+    // still use the default reviewer.
+    const startsBefore = dispatchStarts().length;
+    d.tick();
+    await untilEvent("dispatch_start", startsBefore + 1);
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.id).toBe("WS-0006");
+    expect(dispatchStarts().at(-1)?.data.command).toBe(defaultReviewer);
   });
 
   it("keeps the item's reviewer command memory over a restart", async () => {
