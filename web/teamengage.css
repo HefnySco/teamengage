@@ -2495,7 +2495,7 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   flex-direction: column;
   gap: 7px;
 }
-.of-stewardcard:not(.of-card-idle) { border-color: color-mix(in srgb, var(--ac) 62%, var(--of-line)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac) 20%, transparent); }
+.of-stewardcard.of-card-active { border-color: color-mix(in srgb, var(--ac) 62%, var(--of-line)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac) 20%, transparent); }
 .of-slot-light { --ac: var(--of-stew-light); }
 .of-slot-full { --ac: var(--of-stew-full); }
 .of-slot-custom { --ac: var(--of-stew-custom); }

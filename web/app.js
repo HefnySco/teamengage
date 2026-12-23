@@ -1859,6 +1859,7 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
     }
   };
   const current = row.run?.items?.[0];
+  const activeCard = row.state === "active" && !row.off && (row.scope ?? "").trim() !== "";
   const stateText = row.state === "paused"
     ? tk("stewardPaused")
     : visual === "working"
@@ -1868,7 +1869,7 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
         : row.off
           ? tk("stewardOff")
           : tk("stewardStandby");
-  return html`<article class=${"of-stewardcard of-slot-" + row.slot + (visual === "idle" ? " of-card-idle" : "") }>
+  return html`<article class=${"of-stewardcard of-slot-" + row.slot + (activeCard ? " of-card-active" : "") + (visual === "idle" ? " of-card-idle" : "") }>
     <div class="of-scard-top">
       <${FixedStewardHolo} visual=${visual} pile=${pile} off=${row.off} />
       <div class="of-scard-id">
@@ -1908,8 +1909,8 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
       ${message.items?.length ? html`<div class="of-srefitems">${message.items.map((id) => html`<span key=${id}>${id}</span>`)}</div>` : ""}
     </div>`}
     <div class="of-scard-actions">
-      ${row.state === "active" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-pause" title=${t("pause")} onClick=${() => mandateLever(row, "pause", undefined, onDone)}>❚❚ ${tk("pause")}</button>`}
-      ${row.state === "paused" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-resume" title=${t("resume")} onClick=${() => mandateLever(row, "resume", undefined, onDone)}>▶ ${tk("resume")}</button>`}
+      ${row.id && row.state === "active" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-pause" title=${t("pause")} onClick=${() => mandateLever(row, "pause", undefined, onDone)}>❚❚ ${tk("pause")}</button>`}
+      ${row.id && row.state === "paused" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-resume" title=${t("resume")} onClick=${() => mandateLever(row, "resume", undefined, onDone)}>▶ ${tk("resume")}</button>`}
       ${run?.log
         ? html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-log" title=${tk("stewardRunLog")} onClick=${() => onLog?.(run.run)}>${tk("stewardRunLog")}</button>`
         : html`<span class="of-snolog">${tk("stewardNoLog")}</span>`}

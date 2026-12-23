@@ -101,6 +101,8 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
     expect(fixedCard).toContain("steward-log");
     expect(fixedCard).toContain("onLog?.(run.run)");
     expect(fixedCard).toContain("stewardNoLog");
+    expect(fixedCard).toContain('row.id && row.state === "active"');
+    expect(fixedCard).toContain('row.id && row.state === "paused"');
   });
 
   it("draws the seated desks, the pile, the slot colors and the reduced-motion stop", () => {
@@ -108,7 +110,8 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
     expect(app).toContain("of-sdeskfront");
     expect(stewards).toContain("fixedStewardState(row, items");
     expect(stewards).toContain("stewardPile(previews[row.slot])");
-    for (const cls of [".of-stewards", ".of-stewardcard", ".of-slot-light", ".of-slot-full", ".of-slot-custom", ".of-sfig", ".of-sdeskfront", ".of-slab", ".of-sspark", ".of-sscreen", ".of-sreview-prop"]) {
+    expect(fixedCard).toContain('" of-card-active"');
+    for (const cls of [".of-stewards", ".of-stewardcard", ".of-card-active", ".of-slot-light", ".of-slot-full", ".of-slot-custom", ".of-sfig", ".of-sdeskfront", ".of-slab", ".of-sspark", ".of-sscreen", ".of-sreview-prop"]) {
       expect(css).toContain(cls);
     }
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.of-sholo-stage \.of-sfig[\s\S]*?animation:\s*none !important/);
