@@ -109,13 +109,6 @@ A stale, duplicated or superseded task is not yours to delete —
 `POST $B/flag_drop/GL-0061 -d '{"reason":"superseded by GL-0070"}'`.
 The human drops or keeps it.
 
-## Team rules
-
-A rule about how the team works → `POST /agent/remember`
-`{text, kind: "rule", domain?, scope?}` — the human approves it. Never
-write rule text or rule names into a task; the brief's rules: block
-comes from approved records, not task files.
-
 ## Code map (graphify)
 
 When a repo a task will touch has `graphify-out/graph.json`, the

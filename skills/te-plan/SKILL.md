@@ -40,9 +40,8 @@ do not reuse them across items.
 - Read the project folder's README / PHASE / MEGAPLAN files. Read the
   code you will point at — acceptance and `touches` must name real
   files, commands, test names.
-- A repo with `graphify-out/graph.json` → graphify lookups
-  (`affected`, `callers`, `tests`, `importers`, `outline`) write narrow,
-  real `touches` (MORE.md).
+- A repo with `graphify-out/graph.json` → graphify lookups write
+  narrow, real `touches` (MORE.md).
 - Unclear goal or a real design choice → `ask` the human (on a related
   item) or ask in chat **before** proposing. Don't encode a guess.
 
@@ -87,9 +86,8 @@ that change the kernel (`src/core`, `src/daemon`, `src/mcp`,
 ## 5. Touches and tier
 
 - `touches` lists `repo: path-glob` — as narrow as you can honestly be.
-  An App with `owner:` naming another workspace is foreign: Touches on
-  only foreign Apps refuse — plan it in the owner workspace, or add the
-  own App that the integration changes.
+  An App with `owner:` in another workspace is foreign — Touches on only
+  foreign Apps refuse: plan in the owner workspace or add an own App.
 - `tier` = the **least capable model that can do it well**: `light` for
   mechanical one-file work, `standard` for a normal feature or fix (the
   default), `heavy` for cross-cutting design or a task that already
@@ -121,8 +119,7 @@ Fields: `domains` (≥1, or inferred; a fix always gets `#bug`),
 `title` (imperative, keep the project's numbering style), `summary`
 (what+why with the facts an agent needs), `simple` (STE plain-English),
 `sections`, `folder` — a folder id when the human names one (`te
-folders list <set>` prints ids; `query`/`search` take `folder=`,
-`set=`, `unfiled`; an epic files under `plan_folders`). Write every
+folders list <set>` prints ids; an epic files under `plan_folders`). Write every
 field in STE.
 
 `simple` fills the approval card — say what approval buys:
@@ -132,6 +129,11 @@ field in STE.
 > Approve and an agent builds it (mavlink repo). Refuse — nothing
 > changes.
 
+A rule about how the team works → `POST /agent/remember`
+`{text, kind: "rule", domain?, scope?}` — the human approves it. Never
+write rule text or rule names into a task; the brief's rules: block
+comes from approved records, not task files.
+
 ## 7. After proposing
 
 Everything lands as a **draft** — tell the human the ids and the order
@@ -139,5 +141,4 @@ you suggest; they approve, reorder or drop. Under `autonomy: solo` a
 task whose `depends_on` names an existing task lands `ready` — say
 which. Do not claim your own drafts, edit `te:` lines, or move files;
 later edits stay additive (`## Acceptance`, `## Notes`) with `log`, or
-rewrite a draft with `edit` (MORE.md). Execute with te-work; plan
-from ideas/discussions via MORE.md.
+rewrite a draft with `edit` (MORE.md). Execute with te-work.
