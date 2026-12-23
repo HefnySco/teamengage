@@ -5,6 +5,7 @@ import htm from "htm";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeDocument, FakeElement, type FakeNode } from "./fake-dom.js";
+import { tk, tfk } from "../web/i18n.js";
 import { localizeMarkup, setLang, UI_STRINGS } from "../web/i18n.js";
 
 const doc = new FakeDocument();
@@ -77,6 +78,8 @@ const graphComponent = (api: (path: string) => Promise<unknown>): GraphComponent
     "ZOOM_MAX",
     "sessionStorage",
     "refreshDomains",
+    "tk",
+    "tfk",
     `${js.slice(start, end)}; return Graph;`,
   ) as (...args: unknown[]) => GraphComponent;
   return factory(
@@ -103,6 +106,8 @@ const graphComponent = (api: (path: string) => Promise<unknown>): GraphComponent
     16,
     sessionStorage,
     async () => {},
+    tk,
+    tfk,
   );
 };
 

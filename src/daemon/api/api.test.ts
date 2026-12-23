@@ -1259,13 +1259,23 @@ describe("graph search", () => {
       ],
       human,
     );
-    const r = (await (await api(`/api/graph?under=${ids[0]}`)).json()) as { kinds: Record<string, string>; tiers: Record<string, string> };
+    const r = (await (await api(`/api/graph?under=${ids[0]}`)).json()) as {
+      kinds: Record<string, string>;
+      tiers: Record<string, string>;
+      titles: Record<string, string>;
+    };
     expect(r.kinds[ids[0]]).toBe("plan");
     expect(r.kinds[ids[1]]).toBe("task");
     expect(r.tiers[ids[0]]).toBe("light");
     expect(r.tiers[ids[1]]).toBe("standard");
+    expect(r.titles[ids[0]]).toBe("kind plan");
+    expect(r.titles[ids[1]]).toBe("kind task");
     // under= scopes to the plan subtree — the loose nodes need the wide graph
-    const all = (await (await api("/api/graph?max=all")).json()) as { kinds: Record<string, string>; tiers: Record<string, string> };
+    const all = (await (await api("/api/graph?max=all")).json()) as {
+      kinds: Record<string, string>;
+      tiers: Record<string, string>;
+      titles: Record<string, string>;
+    };
     expect(all.kinds[ids[2]]).toBe("idea");
     expect(all.tiers[ids[2]]).toBe("heavy");
     expect(all.tiers[ids[3]]).toBeUndefined();
@@ -1273,6 +1283,8 @@ describe("graph search", () => {
     expect(all.kinds[ids[4]]).toBe("feature");
     expect(all.kinds[ids[5]]).toBe("bug"); // type bug
     expect(all.kinds[ids[6]]).toBe("bug"); // a task tagged #bug
+    expect(all.titles[ids[2]]).toBe("kind idea");
+    expect(all.titles[ids[6]]).toBe("kind tagged");
   });
 });
 

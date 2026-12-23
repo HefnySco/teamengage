@@ -2111,9 +2111,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             : 80;
       // kinds: id → kind of every shown node (TE-0276) — the web graph turns
       // it into a per-node tooltip naming the type (the ItemKindIcon text);
-      // tiers is the same decoration channel for the board's L/S/H chip
+      // tiers is the same decoration channel for the board's L/S/H chip, and
+      // titles carries the full title when a compact label drops it
       const kinds: Record<string, ItemKind> = {};
       const tiers: Record<string, string> = {};
+      const titles: Record<string, string> = {};
       // under=<id>: the plan's own subtree — a root-search would also pull in
       // the epic's ancestors and dependents, which is not the plan's graph
       if (q.under) {
@@ -2128,7 +2130,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           count: ops.query(filter).filter((i) => scope.has(i.meta.id)).length,
           kinds,
           tiers,
-          mermaid: ops.graph({ roots: [...scope], depth: 0, filter, maxNodes, kinds, tiers }),
+          titles,
+          mermaid: ops.graph({ roots: [...scope], depth: 0, filter, maxNodes, kinds, tiers, titles }),
         };
       }
       // linked=1: the matches plus everything one step away (deps, dependents,
@@ -2139,8 +2142,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           count: hits.length,
           kinds,
           tiers,
+          titles,
           mermaid: hits.length
-            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds, tiers, highlight: hits })
+            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds, tiers, titles, highlight: hits })
             : 'flowchart LR\n  none["no matches"]',
         };
       }
@@ -2149,6 +2153,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         count,
         kinds,
         tiers,
+        titles,
         mermaid: ops.graph({
           roots: q.root ? [q.root] : undefined,
           depth: q.depth ? Number(q.depth) : undefined,
@@ -2156,6 +2161,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           maxNodes,
           kinds,
           tiers,
+          titles,
         }),
       };
     } catch (e) {

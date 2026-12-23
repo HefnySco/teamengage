@@ -1,6 +1,6 @@
 import { matchesItem, type Index, type IndexedItem, type QueryFilter } from "../index/index.js";
 import { parseItemRef } from "../address/refs.js";
-import { PACK } from "../model/item.js";
+import { PACK, metaTitleText } from "../model/item.js";
 import { typeSpec, phaseOf, flagOf, initialStatusOf } from "../pack/load.js";
 import { kindOf } from "../files/template.js";
 
@@ -26,6 +26,9 @@ export interface MermaidOpts {
   /** out-param: filled with id → tier for every tiered shown node — the web
    * graph draws the board's one-letter chip without scraping the label text */
   tiers?: Record<string, string>;
+  /** out-param: filled with id → full title for every shown node — compact
+   * labels still need a full-title tooltip */
+  titles?: Record<string, string>;
 }
 
 // the kind an item shows as — the pack's display.kind vocabulary
@@ -173,6 +176,23 @@ function reviewMark(it: IndexedItem, opts: MermaidOpts): string {
   return ` · AI ${rv.verdict === "ok" ? "✓" : "✗"}${rv.needs_human ? " ⚑" : ""}${opts.autoAcceptAt?.(it) ? " ⏱" : ""}`;
 }
 
+// Mermaid rejects a source by its total character count, so labels lose
+// detail as the number of drawn nodes grows. The count is the number of
+// shown nodes after maxNodes folds the rest into '+N more' — not the picker
+// value that produced it.
+function titleCharacters(shownNodes: number): number {
+  if (shownNodes <= 200) return Number.POSITIVE_INFINITY;
+  if (shownNodes <= 350) return 60;
+  if (shownNodes <= 500) return 28;
+  return 0;
+}
+
+function compactTitle(title: string, characters: number): string {
+  if (title.length <= characters) return title;
+  if (characters <= 1) return title.slice(0, characters);
+  return `${title.slice(0, characters - 1)}…`;
+}
+
 export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
   const max = opts.maxNodes ?? 40;
   const highlight = new Set(opts.highlight ?? []);
@@ -183,6 +203,8 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
   const shown = all.slice(0, max);
   const hidden = all.length - shown.length;
   const shownSet = new Set(shown);
+  const titleLimit = titleCharacters(shown.length);
+  const fullDetail = titleLimit === Number.POSITIVE_INFINITY;
 
   const lines: string[] = ["flowchart LR"];
   const epicClasses: string[] = [];
@@ -190,19 +212,24 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
     const it = index.items.get(id)!;
     const cls = statusClass(it.meta.status);
     const kind = itemKind(it);
+    const title = metaTitleText(it.meta);
     if (opts.kinds) opts.kinds[id] = kind;
     if (opts.tiers && it.meta.tier) opts.tiers[id] = it.meta.tier;
+    if (opts.titles) opts.titles[id] = title;
+    const nodeTitle = titleLimit === 0 ? "" : ` ${compactTitle(title, titleLimit)}`;
+    const review = fullDetail ? reviewMark(it, opts) : "";
     if (typeSpec(PACK, it.meta.type)?.container === true) {
       // plans wear a badge: a stacked-documents shape (folder / book-cover
       // silhouette) + the board's plan-chip fraction — instantly distinct
       // from plain task boxes. @{ } can't take :::class, so the status
       // colour is assigned with a `class` statement instead
       const p = index.planProgress(id);
-      const label = `${KIND_MARK[kind]} ${id} ${it.meta.title} · ${p?.done ?? 0}/${p?.total ?? 0}${reviewMark(it, opts)}`;
+      const progress = fullDetail ? ` · ${p?.done ?? 0}/${p?.total ?? 0}` : "";
+      const label = `${KIND_MARK[kind]} ${id}${nodeTitle}${progress}${review}`;
       lines.push(`  ${nodeId(id)}@{ shape: docs, label: "${escLabel(label)}" }`);
       epicClasses.push(`  class ${nodeId(id)} ${cls}`);
     } else {
-      lines.push(`  ${nodeId(id)}["${escLabel(`${KIND_MARK[kind] ?? KIND_MARK.task} ${id} ${it.meta.title}${reviewMark(it, opts)}`)}"]:::${cls}`);
+      lines.push(`  ${nodeId(id)}["${escLabel(`${KIND_MARK[kind] ?? KIND_MARK.task} ${id}${nodeTitle}${review}`)}"]:::${cls}`);
     }
   }
   if (hidden > 0) lines.push(`  more["+${hidden} more"]:::${FALLBACK_STATUS}`);

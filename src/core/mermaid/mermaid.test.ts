@@ -8,19 +8,29 @@ import { renderMermaid, type MermaidOpts, type ItemKind } from "./mermaid.js";
 let dir: string;
 let plans: string;
 
-function item(id: string, fields: Record<string, string> = {}) {
+function writeItem(base: string, id: string, fields: Record<string, string> = {}) {
   const prefix = id.split("-")[0];
-  mkdirSync(join(plans, "items", prefix), { recursive: true });
+  mkdirSync(join(base, "items", prefix), { recursive: true });
   const meta = { status: "ready", type: "task", title: `"${id}"`, version: "1", ...fields };
   writeFileSync(
-    join(plans, "items", prefix, `${id}.md`),
+    join(base, "items", prefix, `${id}.md`),
     `---\n${Object.entries({ id, ...meta })
       .map(([k, v]) => `${k}: ${v}`)
       .join("\n")}\n---\n`,
   );
 }
 
+function item(id: string, fields: Record<string, string> = {}) {
+  writeItem(plans, id, fields);
+}
+
 let idx: Index;
+let largeDir: string;
+let largeIdx: Index;
+
+const longTitle = (n: number) =>
+  `Long graph node title ${n} with enough characters to pass every compact detail boundary`;
+
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "te-mm-"));
   plans = join(dir, ".teamengage");
@@ -45,8 +55,28 @@ beforeAll(async () => {
   item("GL-0009", { type: "feature" });
   item("GL-0010", { domains: "[bug]" });
   idx = await Index.load(plans);
+
+  largeDir = mkdtempSync(join(tmpdir(), "te-mm-large-"));
+  const largePlans = join(largeDir, ".teamengage");
+  writeItem(largePlans, "AA-1000", { type: "epic", status: "draft", title: `"${longTitle(0)}"` });
+  for (let n = 1; n <= 501; n++) {
+    const fields: Record<string, string> = {
+      status: n <= 200 ? "done" : "ready",
+      title: `"${longTitle(n)}"`,
+    };
+    if (n <= 2) fields.parent = "AA-1000";
+    if (n === 1) fields.tier = "standard";
+    if (n === 2) {
+      fields.ai_review = '{verdict: "ok", reviewed_by: "bot@m#1", reviewed_at: "2026-01-01T00:00:00Z"}';
+    }
+    writeItem(largePlans, `GL-${1000 + n}`, fields);
+  }
+  largeIdx = await Index.load(largePlans);
 });
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+  rmSync(largeDir, { recursive: true, force: true });
+});
 
 describe("renderMermaid", () => {
   it("is deterministic — same input, byte-identical output", () => {
@@ -181,6 +211,59 @@ describe("renderMermaid", () => {
     expect(out).toContain("GL_0002 ==> GL_0006");
   });
 
+  it("keeps full titles through 200 shown nodes — the shown count decides, not maxNodes", () => {
+    const full = longTitle(1);
+    const capped = renderMermaid(largeIdx, { maxNodes: 200 });
+    expect(capped).toContain(`GL_1001["📄 GL-1001 ${full}"]`);
+    // exactly 200 done items pass this filter: maxNodes=350 must not compact them
+    const filtered = renderMermaid(largeIdx, { maxNodes: 350, filter: { status: "done" } });
+    expect(filtered).toContain(`GL_1001["📄 GL-1001 ${full}"]`);
+  });
+
+  it("shortens titles to 60 characters at the 350-node detail level and drops node decorations", () => {
+    const cropped = `${longTitle(1).slice(0, 59)}…`;
+    expect(cropped).toHaveLength(60);
+    const out = renderMermaid(largeIdx, { maxNodes: 350 });
+    expect(out).toContain(`GL_1001["📄 GL-1001 ${cropped}"]`);
+    expect(out).not.toContain(`GL_1001["📄 GL-1001 ${longTitle(1)}"]`);
+    const plan = out.split("\n").find((line) => line.includes("AA_1000@"));
+    const review = out.split("\n").find((line) => line.includes("GL_1002["));
+    expect(renderMermaid(largeIdx, { maxNodes: 200 })).toContain(" · 2/2");
+    expect(renderMermaid(largeIdx, { maxNodes: 200 })).toContain(" · AI ✓");
+    expect(plan).toBeDefined();
+    expect(plan).not.toContain("2/2");
+    expect(review).toBeDefined();
+    expect(review).not.toContain("AI ✓");
+  });
+
+  it("shortens titles to 28 characters at the 500-node detail level", () => {
+    const cropped = `${longTitle(1).slice(0, 27)}…`;
+    expect(cropped).toHaveLength(28);
+    const out = renderMermaid(largeIdx, { maxNodes: 500 });
+    expect(out).toContain(`GL_1001["📄 GL-1001 ${cropped}"]`);
+    expect(out).not.toContain(longTitle(1));
+  });
+
+  it("uses kind plus id only above 500 shown nodes and keeps edges, colours and tiers", () => {
+    const tiers: Record<string, string> = {};
+    const out = renderMermaid(largeIdx, { maxNodes: 501, tiers });
+    expect(out).toContain('GL_1001["📄 GL-1001"]:::done');
+    expect(out).toContain('AA_1000@{ shape: docs, label: "📋 AA-1000" }');
+    expect(out).toContain("AA_1000 -.-> GL_1001");
+    expect(out).toContain("class AA_1000 draft");
+    expect(tiers["GL-1001"]).toBe("standard");
+    expect(out).not.toContain("Long graph node title");
+    expect(out).not.toContain("AI ✓");
+  });
+
+  it("fills the titles out-param with the full title of each shown node", () => {
+    const titles: Record<string, string> = {};
+    renderMermaid(largeIdx, { maxNodes: 501, titles });
+    expect(titles["GL-1001"]).toBe(longTitle(1));
+    expect(titles["AA-1000"]).toBe(longTitle(0));
+    expect(titles["GL-1501"]).toBeUndefined(); // folded into '+1 more'
+  });
+
   it("output parses as a real mermaid flowchart (CR-0010)", async () => {
     // node exposes dompurify's factory, not the browser instance mermaid
     // expects — stub the sanitize surface so grammar parsing runs headless
@@ -201,6 +284,10 @@ describe("renderMermaid", () => {
       { maxNodes: 2 },
     ] satisfies MermaidOpts[]) {
       const parsed = await mermaid.parse(renderMermaid(idx, opts));
+      expect(parsed.diagramType).toBe("flowchart-v2");
+    }
+    for (const maxNodes of [200, 350, 500, 501]) {
+      const parsed = await mermaid.parse(renderMermaid(largeIdx, { maxNodes }));
       expect(parsed.diagramType).toBe("flowchart-v2");
     }
   });
