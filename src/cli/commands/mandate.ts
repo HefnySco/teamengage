@@ -1,4 +1,5 @@
 import { daemonApi } from "../client.js";
+import { fixedMandateSlotOf } from "../../core/mandate/mandate.js";
 
 /**
  * `te mandate` — the human's lever on mandate records (TE-0593 / DC4).
@@ -42,6 +43,7 @@ interface MandateView {
   request: string;
   scope: string;
   powers: string[];
+  fixed?: string;
   budget?: { max_runs?: number; max_hours?: number; max_cost?: number };
   stop?: { no_progress?: number };
   escalate?: string[];
@@ -69,6 +71,7 @@ const line = (m: MandateView): string => {
   return (
     `${m.id} [${m.state}] ${m.request}\n` +
     `  scope: ${m.scope}  powers: ${m.powers.join(",")}` +
+    `${m.fixed ? `  slot: ${m.fixed}` : ""}` +
     `${m.escalate?.length ? `  escalate: ${m.escalate.join(",")}` : ""}` +
     `${budget ? `  budget: ${budget}` : ""}${stop}` +
     `  used: ${m.runs} run(s), cost ${m.cost}` +
@@ -180,7 +183,103 @@ export async function mandateProposeCmd(args: string[], home?: string): Promise<
   }
 }
 
-/** `te mandate <sub> …` — list/show/propose and the human's lifecycle levers. */
+interface MandateAmendMove {
+  item?: string;
+  from?: string;
+  to?: string;
+  message?: string;
+}
+
+interface MandateAmendRefusal {
+  item?: string;
+  steward?: string;
+  message?: string;
+}
+
+interface MandateAmendResult {
+  mandate?: MandateView;
+  moves?: MandateAmendMove[];
+  refusals?: MandateAmendRefusal[];
+  dry_run?: boolean;
+  amended?: string[];
+}
+
+/** A slot name resolves through the stored fixed record; an M-id only case-converts. */
+async function mandateAmendTargetId(
+  target: string,
+  args: string[],
+  home?: string,
+): Promise<string> {
+  const raw = target.trim();
+  const slot = fixedMandateSlotOf(raw);
+  if (!slot) return raw.toUpperCase();
+  const r = (await daemonApi("GET", `/api/mandates${wsQ(args)}`, undefined, home)) as {
+    mandates?: MandateView[];
+  };
+  const found = (r.mandates ?? []).find((m) => m.fixed === slot);
+  if (!found) throw new Error(`no fixed steward slot '${slot}'`);
+  return found.id;
+}
+
+const amendMoveText = (move: MandateAmendMove): string =>
+  move.message ?? `moved ${move.item ?? "?"} from ${move.from ?? "?"} to ${move.to ?? "?"}`;
+
+const amendRefusalText = (refusal: MandateAmendRefusal): string =>
+  refusal.message ??
+  `${refusal.item ?? "item"} already belongs to ${refusal.steward ?? "another steward"}`;
+
+/** `te mandate amend` — the fixed steward edit route, with slot-name lookup. */
+export async function mandateAmendCmd(args: string[], home?: string): Promise<number> {
+  const [target] = positional(args);
+  const scope = opt(args, "--scope");
+  const powersRaw = opt(args, "--powers");
+  if (!target || (scope === undefined && powersRaw === undefined)) {
+    process.stderr.write(
+      'usage: te mandate amend <light|full|custom|M-NNNN> --scope "<selector>" [--powers a,b] [--dry-run] [--ws <name>]\n',
+    );
+    return 2;
+  }
+  try {
+    const id = await mandateAmendTargetId(target, args, home);
+    const r = (await daemonApi(
+      "POST",
+      `/api/mandates/${encodeURIComponent(id)}/amend${wsQ(args)}`,
+      {
+        ...(scope !== undefined ? { scope } : {}),
+        ...(powersRaw !== undefined
+          ? {
+              powers: powersRaw
+                .split(",")
+                .map((x) => x.trim())
+                .filter(Boolean),
+            }
+          : {}),
+        ...(args.includes("--dry-run") ? { dry_run: true } : {}),
+      },
+      home,
+    )) as MandateAmendResult;
+    if (args.includes("--json")) {
+      process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+      return 0;
+    }
+    const lines = [
+      `${r.mandate?.id ?? id} ${r.dry_run === true ? "dry run — nothing written" : "amended"}`,
+    ];
+    for (const move of r.moves ?? []) lines.push(`  ${amendMoveText(move)}`);
+    for (const refusal of r.refusals ?? []) lines.push(`  refused: ${amendRefusalText(refusal)}`);
+    if (!(r.moves?.length ?? 0) && !(r.refusals?.length ?? 0)) lines.push("  no item moves");
+    if (r.dry_run !== true && r.amended?.length) {
+      lines.push(`  written: ${[...new Set(r.amended)].join(", ")}`);
+    }
+    process.stdout.write(`${lines.join("\n")}\n`);
+    return 0;
+  } catch (e) {
+    process.stderr.write(`te mandate amend: ${(e as Error).message}\n`);
+    return 2;
+  }
+}
+
+/** `te mandate <sub> …` — list/show/propose/amend and the human's lifecycle levers. */
 export async function mandateCmd(args: string[], home?: string): Promise<number> {
   const [sub, ...rest] = args;
   switch (sub) {
@@ -191,6 +290,8 @@ export async function mandateCmd(args: string[], home?: string): Promise<number>
       return mandateShowCmd(rest, home);
     case "propose":
       return mandateProposeCmd(rest, home);
+    case "amend":
+      return mandateAmendCmd(rest, home);
     case "confirm":
     case "pause":
     case "resume":
@@ -199,7 +300,7 @@ export async function mandateCmd(args: string[], home?: string): Promise<number>
       return mandateLeverCmd(sub, rest, home);
     default:
       process.stderr.write(
-        "usage: te mandate list|show <M-NNNN>|propose --request … --scope … --powers …|confirm|pause|resume|end|ack <M-NNNN>\n",
+        "usage: te mandate list|show <M-NNNN>|propose --request … --scope … --powers …|amend <light|full|custom|M-NNNN> --scope …|confirm|pause|resume|end|ack <M-NNNN>\n",
       );
       return 2;
   }

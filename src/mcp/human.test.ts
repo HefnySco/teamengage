@@ -42,6 +42,7 @@ const HUMAN_TOOLS = [
   "dispatch_stop",
   "dispatch_unblock",
   "mandate_ack",
+  "mandate_amend",
   "mandate_confirm",
   "mandate_end",
   "mandate_list",
@@ -191,6 +192,8 @@ describe("human MCP profile (TE-0592)", () => {
       expect(text(r as never)).toContain("ERROR UNAUTHORIZED");
       const s = await c.callTool({ name: "status", arguments: {} });
       expect(text(s as never)).toContain("ERROR UNAUTHORIZED");
+      const a = await c.callTool({ name: "mandate_amend", arguments: { id: "light", scope: "" } });
+      expect(text(a as never)).toContain("ERROR UNAUTHORIZED");
     } finally {
       await c.close();
     }
@@ -272,6 +275,54 @@ describe("human MCP profile (TE-0592)", () => {
       await sleep(40);
     }
     expect(dispatcher.status().running.some((x) => x.id === stoppedId)).toBe(false);
+  });
+
+  it("mandate_amend takes a slot in any case, writes scope and prints the outcome", async () => {
+    dispatcher.pause("mandate amend test");
+    const c = await connect("human");
+    try {
+      const list = await c.callTool({ name: "mandate_list", arguments: {} });
+      const lightId = /^(M-\d+) \[active\] fixed light steward/m.exec(text(list as never))?.[1];
+      if (!lightId)
+        throw new Error(`fixed light steward missing from mandate_list: ${text(list as never)}`);
+
+      const amended = await c.callTool({
+        name: "mandate_amend",
+        arguments: { id: "LIGHT", scope: "WS-0001" },
+      });
+      const amendedText = text(amended as never);
+      expect(amendedText).toContain(`${lightId} amended`);
+      expect(amendedText).toContain("no item moves");
+
+      const shown = await c.callTool({ name: "mandate_show", arguments: { id: lightId } });
+      const record = JSON.parse(text(shown as never)) as {
+        scope: string;
+        history?: Array<{ field: string; old_value: unknown; new_value: unknown }>;
+      };
+      expect(record.scope).toBe("WS-0001");
+      expect(record.history?.at(-1)).toMatchObject({
+        field: "scope",
+        old_value: "",
+        new_value: "WS-0001",
+      });
+
+      const badPowers = await c.callTool({
+        name: "mandate_amend",
+        arguments: { id: "full", powers: ["accept"] },
+      });
+      expect(text(badPowers as never)).toContain("ERROR FORBIDDEN");
+      expect(text(badPowers as never)).toContain("only the custom slot amends powers");
+
+      const off = await c.callTool({
+        name: "mandate_amend",
+        arguments: { id: lightId, scope: "" },
+      });
+      expect(text(off as never)).toContain(`${lightId} amended`);
+      const shownOff = await c.callTool({ name: "mandate_show", arguments: { id: lightId } });
+      expect((JSON.parse(text(shownOff as never)) as { scope: string }).scope).toBe("");
+    } finally {
+      await c.close();
+    }
   });
 
   it("status reports the inbox and answer records the human's reply", async () => {

@@ -45,6 +45,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te vision` — feature quality + graph gaps | cli/commands/vision.test.ts › "prints one line per feature with headline, progress, open problems and unfinished parts" |
 | `te dispatch on\|off\|status` — daemon agent launcher | daemon/dispatch/dispatch.test.ts › "te dispatch on/set/status/off supports --max and --filter and prints issues, filter, matched, and running" |
 | `te dispatch reviewer-conflicts` · `te dispatch reviewer-select` — list and answer grouped reviewer-selection questions | daemon/api/reviewer-selection.test.ts › "lists one grouped inbox entry, refuses agents and stewards, and applies the te command answer" |
+| `te mandate list\|show\|propose\|confirm\|pause\|resume\|end\|ack\|amend` — mandate records and the fixed stewards: every workspace carries the light, full and custom slots; list marks each slot; amend accepts a slot name in any case and prints the exclusive-filter move or refusal; an empty scope = off; every amend lands in the mandate's amend history | test/mandate.test.ts › "te mandate list marks the fixed stewards with their slots" · "te mandate amend converts a slot's case and prints the exclusive move" · "te mandate amend prints the exclusive-filter refusal" · test/fixed-steward.test.ts › "amend changes a fixed steward's scope, accepts an empty scope, and records both in history" |
 | `te discover` — reattach orphaned agents | daemon/api/api.test.ts › "reattaches an orphan over a real /proc scan — session live, claim adopted, old token answers again" |
 | `te approve` / `te claim` / `te release` | daemon/api/api.test.ts › "human actions: approve → reject → drop lifecycle" · daemon/effects/effects.test.ts › "human claim is refused when it overlaps a live agent claim" · core/state/machine.test.ts › "releases a claim but keeps branches, never merges, clears the question" |
 | `te accept` — take the work, merge its branch | daemon/effects/effects.test.ts › "agent commits in the worktree; accept merges --no-ff, cleans up, records delivery" |
@@ -228,6 +229,13 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/sync` | daemon/sync/sync.test.ts › "reports ahead/behind vs upstream" |
 | `GET /api/handoff` | daemon/sync/handoff.test.ts › "reports a claim pushed from the laptop that the desktop has not pulled" |
 
+### mandates
+
+| route | test |
+|---|---|
+| `GET /api/mandates` · `GET /api/mandates/:id` · `POST /api/mandates` — mandate records: propose is inert until confirm, scope selects the covered items, powers are the only grantable seat actions, and budget stops end the mandate with one inbox notice | test/mandate.test.ts › "a proposed mandate is unusable until the human confirms; confirm is human-only" · "runs powered actions under the mandate, logs 'under M-NNNN', and the budget stop ends it with one inbox line" |
+| `POST /api/mandates/:id/confirm\|pause\|resume\|end\|ack` · `POST /api/mandates/:id/amend` — human-only lifecycle levers. Fixed stewards are the permanent light, full and custom slots; their scope filters are exclusive, an exact item move adds the exclusion on the old slot, an overlapping pattern refuses before any write, an empty scope = off, powers amend only on custom, and every accepted amend appends old/new scope or powers to the amend history | test/fixed-steward.test.ts › "daemon start creates the light, full and custom slots once, active and off" · "amend changes a fixed steward's scope, accepts an empty scope, and records both in history" · "moves an explicitly named item, excludes it on the old steward, and writes both histories" · "refuses a pattern that covers items another fixed steward covers, naming each item and steward" |
+
 ### dispatch
 
 | route | test |
@@ -376,6 +384,7 @@ MCP server features:
 | skills extension — `skills/list` · `skills/get` | mcp/mcp.test.ts › "skills/list returns frontmatter and a sha256 manifest per skill" · "skills/get returns one skill's entry by uri" |
 | initialize — instructions + capabilities | mcp/mcp.test.ts › "server instructions carry the protocol and authoring rules" · "initialize advertises the resources capability and the skills extension" |
 | tool profiles — `core` default, `?profile=`, NOT_IN_PROFILE + config line, `mcp_default_profile` | mcp/mcp.test.ts › "a connection with no profile lists the core tools only" · "a tool outside the profile answers NOT_IN_PROFILE with the selecting config line" · "mcp_default_profile: full serves every tool to a connection with no profile" · mcp/budget.test.ts › "the default (no-profile) core tools/list stays under 6,000 chars (TE-0353)" |
+| human profile mandate tools — `mandate_list`, `mandate_show`, the lifecycle levers and `mandate_amend`; amend accepts M-NNNN or light/full/custom in any case, follows the fixed-steward rules (exclusive filters, empty scope = off, powers only on custom, amend history), and an agent session token is refused | mcp/human.test.ts › "te mcp --human lists exactly the human-seat tools" · "a human-seat call carrying an agent session token is refused UNAUTHORIZED" · "mandate_amend takes a slot in any case, writes scope and prints the outcome" |
 | stdio shim (`te mcp`) — daemon auto-start, liveness | mcp/shim/shim.test.ts › "runningDaemon reports the live instance so two shims start only one daemon" · mcp/shim/shim-liveness.test.ts › "a second live window of the same agent cannot take the first window's claim" |
 
 ## web — UI views (web/*.js, hash routes)

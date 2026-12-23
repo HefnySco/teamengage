@@ -2,11 +2,13 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx, WorkspaceRuntime } from "../../daemon/server/context.js";
 import type { Dispatcher } from "../../daemon/dispatch/dispatch.js";
-import { WorkspaceOps } from "../../daemon/api/ops.js";
+import { WorkspaceOps, type MandateAmendOutcome } from "../../daemon/api/ops.js";
 import { inboxSections } from "../../daemon/api/api.js";
 import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
 import { pickWorkspace, type AgentBinding } from "../server/mcp.js";
 import { errText, errFrom, okText, type ToolResult } from "../format.js";
+import { fixedMandateSlotOf } from "../../core/mandate/mandate.js";
+import { NotFoundError } from "../../core/model/errors.js";
 
 /**
  * TE-0592: the human-seat tools — registered only on the `human` MCP
@@ -282,6 +284,29 @@ export function registerHumanTools(server: McpServer, binding: AgentBinding, ctx
   };
   const mandateId = (raw: string) => raw.trim().toUpperCase();
 
+  /** Slot names resolve through the stored fixed record; an M-id only case-converts. */
+  const mandateAmendTargetId = (ops: WorkspaceOps, raw: string): string => {
+    const target = raw.trim();
+    const slot = fixedMandateSlotOf(target);
+    if (!slot) return mandateId(target);
+    const found = ops.mandates.list().find((m) => m.fixed === slot);
+    if (!found) throw new NotFoundError(`no fixed steward slot '${slot}'`);
+    return found.id;
+  };
+
+  const mandateAmendText = (outcome: MandateAmendOutcome): string => {
+    const lines = [
+      `${outcome.mandate.id} ${outcome.dry_run ? "dry run — nothing written" : "amended"}`,
+    ];
+    for (const move of outcome.moves) lines.push(`  ${move.message}`);
+    for (const refusal of outcome.refusals) lines.push(`  refused: ${refusal.message}`);
+    if (!outcome.moves.length && !outcome.refusals.length) lines.push("  no item moves");
+    if (!outcome.dry_run && outcome.changed.length) {
+      lines.push(`  written: ${[...new Set(outcome.changed.map((m) => m.id))].join(", ")}`);
+    }
+    return lines.join("\n");
+  };
+
   server.registerTool(
     "mandate_list",
     {
@@ -326,6 +351,46 @@ export function registerHumanTools(server: McpServer, binding: AgentBinding, ctx
         const o = mandateOps(ws);
         if (isErr(o)) return o;
         return okText(JSON.stringify(o.mandates.require(mandateId(id)), null, 2));
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mandate_amend",
+    {
+      description:
+        "Amend a fixed steward — id may be M-NNNN or light/full/custom in any case. scope changes the exclusive filter (empty = off); powers change only the custom slot. Prints item moves or the refusal.",
+      inputSchema: {
+        id: z.string(),
+        scope: z.string().optional(),
+        powers: z.union([z.array(z.string()), z.string()]).optional(),
+        dry_run: z.boolean().optional(),
+        ws: z.string().optional(),
+      },
+    },
+    ({ id, scope, powers, dry_run, ws }) => {
+      const no = seatCheck(binding);
+      if (no) return no;
+      try {
+        if (scope === undefined && powers === undefined) {
+          return errText("USAGE", "mandate_amend needs scope or powers");
+        }
+        const o = mandateOps(ws);
+        if (isErr(o)) return o;
+        const target = mandateAmendTargetId(o, id);
+        const powerList = Array.isArray(powers) ? powers : powers?.split(",");
+        const outcome = o.mandateAmend(
+          target,
+          {
+            ...(scope !== undefined ? { scope } : {}),
+            ...(powerList !== undefined ? { powers: powerList } : {}),
+          },
+          { session: "human", machine: o.store.machine },
+          { dryRun: dry_run === true },
+        );
+        return okText(mandateAmendText(outcome));
       } catch (e) {
         return errFrom(e);
       }

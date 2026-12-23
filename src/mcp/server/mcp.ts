@@ -209,6 +209,7 @@ export const TOOL_PROFILES = {
     "answer",
     "mandate_list",
     "mandate_show",
+    "mandate_amend",
     "mandate_confirm",
     "mandate_pause",
     "mandate_resume",

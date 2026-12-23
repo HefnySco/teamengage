@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspace } from "../src/core/config/config.js";
-import { mandateShowCmd } from "../src/cli/commands/mandate.js";
+import { mandateAmendCmd, mandateListCmd, mandateShowCmd } from "../src/cli/commands/mandate.js";
 import { PlansStore } from "../src/daemon/store/store.js";
 import { SessionRegistry } from "../src/daemon/sessions/sessions.js";
 import { EventBus } from "../src/daemon/api/events.js";
@@ -114,6 +114,40 @@ async function captureStdout(fn: () => Promise<number>): Promise<{ code: number;
   } finally {
     process.stdout.write = origOut;
   }
+}
+
+async function captureStderr(fn: () => Promise<number>): Promise<{ code: number; text: string }> {
+  const origErr = process.stderr.write;
+  let text = "";
+  process.stderr.write = ((chunk: unknown) => {
+    text += String(chunk);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    return { code: await fn(), text };
+  } finally {
+    process.stderr.write = origErr;
+  }
+}
+
+/** CLI human levers must see no agent token here — the test runner itself may run inside one. */
+async function withoutAgentSession<T>(fn: () => Promise<T>): Promise<T> {
+  const token = process.env.TE_SESSION;
+  delete process.env.TE_SESSION;
+  try {
+    return await fn();
+  } finally {
+    if (token !== undefined) process.env.TE_SESSION = token;
+  }
+}
+
+async function fixedMandateId(slot: string): Promise<string> {
+  const body = (await (await get("/api/mandates")).json()) as {
+    mandates: Array<{ id: string; fixed?: string }>;
+  };
+  const found = body.mandates.find((m) => m.fixed === slot);
+  if (!found) throw new Error(`fixed steward ${slot} missing`);
+  return found.id;
 }
 
 describe("mandates (TE-0593)", () => {
@@ -352,5 +386,53 @@ describe("mandates (TE-0593)", () => {
     expect(text).toContain("escalate: hold");
     expect(text).toContain("hours≤3");
     expect(text).toContain("no_progress≤2");
+  });
+
+  it("te mandate list marks the fixed stewards with their slots", async () => {
+    const { code, text } = await captureStdout(() => mandateListCmd([], home));
+    expect(code).toBe(0);
+    for (const slot of ["light", "full", "custom"]) {
+      expect(text).toContain(`slot: ${slot}`);
+    }
+  });
+
+  it("te mandate amend converts a slot's case and prints the exclusive move", async () => {
+    const lightId = await fixedMandateId("light");
+    const fullId = await fixedMandateId("full");
+    try {
+      const first = await captureStdout(() =>
+        withoutAgentSession(() => mandateAmendCmd(["light", "--scope", "WS-0701"], home)),
+      );
+      expect(first.code).toBe(0);
+      expect(first.text).toContain(`${lightId} amended`);
+
+      const moved = await captureStdout(() =>
+        withoutAgentSession(() => mandateAmendCmd(["FULL", "--scope", "WS-0701"], home)),
+      );
+      expect(moved.code).toBe(0);
+      expect(moved.text).toContain(`${fullId} amended`);
+      expect(moved.text).toContain("moved WS-0701 from light to full");
+      expect(moved.text).toContain("written:");
+    } finally {
+      await post(`/api/mandates/${fullId}/amend`, { scope: "" });
+      await post(`/api/mandates/${lightId}/amend`, { scope: "" });
+    }
+  });
+
+  it("te mandate amend prints the exclusive-filter refusal", async () => {
+    const lightId = await fixedMandateId("light");
+    try {
+      const set = await post(`/api/mandates/${lightId}/amend`, { scope: "*" });
+      expect(set.status).toBe(200);
+
+      const refused = await captureStderr(() =>
+        withoutAgentSession(() => mandateAmendCmd(["full", "--scope", "WS-*"], home)),
+      );
+      expect(refused.code).toBe(2);
+      expect(refused.text).toContain("te mandate amend: mandate amend refused");
+      expect(refused.text).toContain("covered by light");
+    } finally {
+      await post(`/api/mandates/${lightId}/amend`, { scope: "" });
+    }
   });
 });
