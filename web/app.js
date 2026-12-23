@@ -5719,7 +5719,10 @@ const Graph = ({ onOpen, id }) => {
   const [src, setSrc] = useState("");
   const [kinds, setKinds] = useState({}); // id → kind, for the node tooltips
   const [tiers, setTiers] = useState({}); // id → light/standard/heavy, for the node chips
+  const [titles, setTitles] = useState({}); // id → full title, for compact-node tooltips
   const [count, setCount] = useState(null);
+  const [graphWarning, setGraphWarning] = useState("");
+  const MERMAID_TEXT_LIMIT = 250000; // bounded maxTextSize — Mermaid counts every source character
 
   // scope zoom: { id, depth } — the graph becomes the node's neighbourhood,
   // depth hops over deps (both directions) and parent/children. Set by
@@ -5786,14 +5789,36 @@ const Graph = ({ onOpen, id }) => {
     let live = true;
     api(`/api/graph${qs ? "?" + qs : ""}`).then(async (r) => {
       if (!live) return;
-      setSrc(r.mermaid);
+      const source = r.mermaid ?? "";
+      setSrc(source);
       setCount(r.count ?? null);
       setKinds(r.kinds ?? {});
       setTiers(r.tiers ?? {});
+      setTitles(r.titles ?? {});
+      // Mermaid answers an over-limit source by drawing its own pink error
+      // diagram. Refuse it before render instead, and keep the message plain.
+      if (source.length > MERMAID_TEXT_LIMIT) {
+        setSvg("");
+        setGraphWarning(tfk("graphTooLarge", { characters: source.length, limit: MERMAID_TEXT_LIMIT }));
+        return;
+      }
       const { default: mermaid } = await import("mermaid");
-      mermaid.initialize({ startOnLoad: false, theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default" });
-      const { svg } = await mermaid.render("g" + Date.now(), r.mermaid);
-      if (live) setSvg(svg);
+      mermaid.initialize({
+        startOnLoad: false,
+        maxTextSize: MERMAID_TEXT_LIMIT,
+        suppressErrorRendering: true,
+        theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default",
+      });
+      try {
+        const { svg } = await mermaid.render("g" + Date.now(), source);
+        if (!live) return;
+        setGraphWarning("");
+        setSvg(svg);
+      } catch {
+        if (!live) return;
+        setSvg("");
+        setGraphWarning(tk("graphRenderFailed"));
+      }
     }).then(
       () => (refreshDone.current?.(), (refreshDone.current = null)),
       () => (refreshDone.current?.(), (refreshDone.current = null)),
@@ -5853,10 +5878,11 @@ const Graph = ({ onOpen, id }) => {
       const k = itemId && kinds[itemId];
       if (!k) continue;
       const t = document.createElementNS("http://www.w3.org/2000/svg", "title");
-      t.textContent = pack.typeLabel(pack.typeForKind(k)) || k;
+      const fullTitle = titles[itemId];
+      t.textContent = `${pack.typeLabel(pack.typeForKind(k)) || k}${fullTitle ? `\n${fullTitle}` : ""}`;
       g.prepend(t);
     }
-  }, [svg, kinds, tiers]);
+  }, [svg, kinds, tiers, titles]);
   const pan = useRef(null);
   const panSuppressUntil = useRef(0);
   const panStart = (e) => {
@@ -5978,6 +6004,7 @@ const Graph = ({ onOpen, id }) => {
       ${count !== null && !focus && html`<span class="text-secondary small" title="search matches plus the linked neighbours visible in this graph">${count} match${count === 1 ? "" : "es"}${linkedActive && count > 0 ? ` + ${linkedCount} linked` : ""}${count > (applied.max || Infinity) ? ` — showing ${applied.max || count}, narrow the search or raise the node limit` : ""}</span>`}
     </div>
     <div class="graph-wrap">
+      ${graphWarning && html`<div class="alert alert-warning small py-2 px-3 graph-warning" role="alert">${graphWarning}</div>`}
       <div class="graph-tools btn-group btn-group-sm">
         <button class="btn btn-outline-secondary bg-body" title="zoom out" disabled=${zoom <= ZOOM_MIN}
           onClick=${() => applyZoom(Math.max(ZOOM_MIN, +(zoomRef.current / 1.25).toFixed(2)))}>−</button>
