@@ -6532,11 +6532,16 @@ const ArtInteractivePane = ({ a }) => {
     setBusy(true);
     setError(null);
     try {
+      const shown = state;
       let s = await api(`/api/artifacts/approval?path=${encodeURIComponent(a.path)}`);
+      if (!shown || s?.sha256 !== shown.sha256 || Boolean(s?.approved) !== Boolean(shown.approved)) {
+        setState(s);
+        return;
+      }
       if (!s?.approved) {
         s = await post("/api/artifacts/approval", {
           path: a.path,
-          ...(s?.sha256 ? { sha256: s.sha256 } : {}),
+          ...(shown.sha256 ? { sha256: shown.sha256 } : {}),
         });
       }
       setState(s);

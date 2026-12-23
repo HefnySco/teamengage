@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { h, render } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import htm from "htm";
 import {
   mkdtempSync,
   rmSync,
@@ -13,6 +16,7 @@ import YAML from "yaml";
 import { loadPack } from "../src/core/pack/load.js";
 import { artifactViewer, setPackData } from "../web/pack.js";
 import { UI_STRINGS } from "../web/i18n.js";
+import { FakeDocument, FakeElement, type FakeNode } from "./fake-dom.js";
 
 /**
  * TE-0851 — artifact viewer resolution. A fixture pack declares
@@ -25,6 +29,52 @@ import { UI_STRINGS } from "../web/i18n.js";
  */
 
 const REPO = process.cwd();
+
+// TE-0876 — app.js draws the board when imported, so the mounted pane test
+// evaluates only the real ArtInteractivePane declaration and gives it the
+// same htm/preact, hook and network surface app.js gives it. The component
+// itself, not a copied snapshot, renders into the tiny fake DOM.
+const doc = new FakeDocument();
+(globalThis as Record<string, unknown>).document = doc;
+const html = htm.bind(h);
+const tick = () => new Promise((r) => setTimeout(r, 60));
+const settle = async () => {
+  await tick();
+  await tick();
+};
+const all = (n: FakeNode): FakeElement[] =>
+  n.childNodes.flatMap((c) => (c.nodeType === 1 ? [c as FakeElement, ...all(c)] : []));
+
+type ApprovalState = { approved?: boolean; sha256?: string; [key: string]: unknown };
+type ApiFn = (path: string) => Promise<ApprovalState>;
+type PostFn = (path: string, body: Record<string, unknown>) => Promise<ApprovalState>;
+type InteractivePaneComponent = (props: { a: { path: string; caption?: string } }) => unknown;
+
+const interactivePane = (api: ApiFn, post: PostFn): InteractivePaneComponent => {
+  const js = readFileSync(join(REPO, "web", "app.js"), "utf8");
+  const start = js.indexOf("const ArtInteractivePane");
+  const end = js.indexOf("const ArtViewer", start);
+  if (start < 0 || end < 0) throw new Error("ArtInteractivePane declaration not found");
+  const factory = new Function(
+    "useState",
+    "useEffect",
+    "api",
+    "post",
+    "html",
+    "tk",
+    "artInteractiveUrl",
+    `${js.slice(start, end)}; return ArtInteractivePane;`,
+  ) as (...args: unknown[]) => InteractivePaneComponent;
+  return factory(
+    useState,
+    useEffect,
+    api,
+    post,
+    html,
+    (key: string) => key,
+    (path: string) => `/artifact?path=${encodeURIComponent(path)}&mode=interactive`,
+  );
+};
 
 // the fixture pack: the shipped teamengage pack plus a viewers list —
 // loaded through the real pack pipeline, served like /api/pack serves it
@@ -196,6 +246,43 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
     }
     expect(UI_STRINGS.artInteractiveSafety.en).toContain("navigate this frame to an external address");
     expect(UI_STRINGS.artInteractiveSafety.ar).toContain("عنوان خارجي");
+  });
+
+  it("a changed file version does not approve or run on the stale pane state", async () => {
+    let current: ApprovalState = { approved: true, sha256: "sha-old" };
+    const postCalls: { path: string; body: Record<string, unknown> }[] = [];
+    const api: ApiFn = async () => ({ ...current });
+    const post: PostFn = async (path, body) => {
+      postCalls.push({ path, body });
+      current = { ...current, approved: true };
+      return { ...current };
+    };
+    const Pane = interactivePane(api, post);
+    const host = new FakeElement("div", doc);
+    render(
+      h(Pane as never, { a: { path: "ui/prototype.html", caption: "Prototype" } }) as never,
+      host as never,
+    );
+    await settle();
+    const runButton = () => {
+      const el = all(host).find((x) => x.localName === "button");
+      if (!el) throw new Error("Run button not mounted");
+      return el;
+    };
+    const frame = () => all(host).some((el) => el.localName === "iframe");
+    expect(frame()).toBe(false);
+
+    current = { approved: false, sha256: "sha-new" };
+    runButton().fire("click");
+    await settle();
+    expect(postCalls).toHaveLength(0);
+    expect(frame()).toBe(false);
+
+    runButton().fire("click");
+    await settle();
+    expect(postCalls).toHaveLength(1);
+    expect(postCalls[0]?.body.sha256).toBe("sha-new");
+    expect(frame()).toBe(true);
   });
 
   it("the shipped teamengage pack keeps htm and svg native while html is interactive", () => {
