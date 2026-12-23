@@ -4703,7 +4703,7 @@ sleep 30
     expect(dispatchStarts().at(-1)?.data.command).toBe("sleep 30 --model swe-2-1-high");
   });
 
-  it("an item that fails under every permitted reviewer command still earns its breaker block", async () => {
+  it("an item that exhausts every permitted reviewer command still earns its breaker block", async () => {
     writeMachineReviewers([
       "false --model claude-sonnet-5-6",
       "false --model swe-2-1-high",
@@ -4718,9 +4718,11 @@ sleep 30
     await failNextRun(d);
     await failNextRun(d);
     await failNextRun(d);
+    await failNextRun(d);
     expect(dispatchStarts().map((start) => start.data.command)).toEqual([
       "false --model claude-sonnet-5-6",
       "false --model claude-sonnet-5-6",
+      "false --model swe-2-1-high",
       "false --model swe-2-1-high",
     ]);
 
@@ -5871,6 +5873,63 @@ describe("reviewer conflict escalation (TE-0873)", () => {
     await untilEvent("dispatch_start", startsBefore + 1);
     expect(dispatchStarts().length).toBe(startsBefore + 1);
     expect(dispatchStarts().at(-1)?.data.command).toBe(reviewer);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+  });
+
+  it("asks for a lone item after the default and the backup each fail twice, and the selection starts the backup", async () => {
+    writeMachineReviewers([
+      "false --model claude-sonnet-5-6",
+      "false --model swe-2-1-high",
+    ]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "gemini-3-pro" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+
+    await failNextRun(d);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+    await failNextRun(d);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+    await failNextRun(d);
+
+    const earlyBlockDeadline = Date.now() + 500;
+    while (!ops.index.get("WS-0001")?.meta.dispatch_blocked && Date.now() < earlyBlockDeadline) {
+      await sleep(40);
+    }
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked).toBeUndefined();
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+
+    await failNextRun(d);
+    expect(dispatchStarts().map((start) => start.data.command)).toEqual([
+      "false --model claude-sonnet-5-6",
+      "false --model claude-sonnet-5-6",
+      "false --model swe-2-1-high",
+      "false --model swe-2-1-high",
+    ]);
+
+    const blockDeadline = Date.now() + 8000;
+    while (!ops.index.get("WS-0001")?.meta.dispatch_blocked && Date.now() < blockDeadline) {
+      await sleep(40);
+    }
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked?.reason).toContain("two failed dispatch runs");
+
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].item_ids).toEqual(["WS-0001"]);
+    expect(conflicts[0].reviewers).toHaveLength(2);
+    expect(conflicts[0].reviewers[0].reason).toContain("failed twice on this item");
+    expect(conflicts[0].reviewers[1].reason).toContain("failed twice on this item");
+
+    const startsBefore = dispatchStarts().length;
+    await d.applyReviewerSelection(ops, conflicts[0], "r2");
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked).toBeUndefined();
+    d.tick();
+    await untilEvent("dispatch_start", startsBefore + 1);
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe("false --model swe-2-1-high");
     expect(d.reviewerConflicts(ops)).toEqual([]);
   });
 

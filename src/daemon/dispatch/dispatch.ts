@@ -1457,11 +1457,11 @@ export class Dispatcher {
 
   /**
    * TE-0877: a reviewer failure is not yet the item's fault while a permitted
-   * command has never failed on this item. A down command still counts as
-   * untried: its down state is not a failure on this item, and its recovery
-   * can still review it.
+   * command has not exhausted its two item runs. A down command still counts:
+   * its down state is not a failure on this item, and its recovery can still
+   * review it.
    */
-  private untriedPermittedReviewerExists(
+  private unexhaustedPermittedReviewerExists(
     itemId: string,
     ops: WorkspaceOps,
     resolved = this.resolveCommands(),
@@ -1470,17 +1470,17 @@ export class Dispatcher {
     if (!item) return false;
     const counts = this.reviewerItemFailures.get(itemId);
     return this.permittedReviewerCommands(item, resolved.reviewers).some(
-      (entry) => (counts?.get(entry.command) ?? 0) === 0,
+      (entry) => (counts?.get(entry.command) ?? 0) < 2,
     );
   }
 
   /**
    * TE-0879: repair an automatic review block that violates the backup rule.
-   * The block is valid only after every permitted reviewer has failed on the
-   * item; while one remains untried the block lifts and the normal queue can
-   * wait for that reviewer or try it after recovery.
+   * The block is valid only after every permitted reviewer has exhausted its
+   * two item runs; while one can still retry the block lifts and the normal
+   * queue can wait for that reviewer or try it after recovery.
    */
-  private liftUntriedReviewerBlocks(
+  private liftUnexhaustedReviewerBlocks(
     items: RunItem[],
     ops: WorkspaceOps,
     resolved: ResolvedCommands,
@@ -1490,14 +1490,14 @@ export class Dispatcher {
       const block = ops.index.get(item.id)?.meta.dispatch_blocked;
       if (!isAutomaticItemBlock(block)) continue;
       if (this.reviewerBlockLifts.has(item.id)) continue;
-      if (!this.untriedPermittedReviewerExists(item.id, ops, resolved)) continue;
+      if (!this.unexhaustedPermittedReviewerExists(item.id, ops, resolved)) continue;
       this.reviewerBlockLifts.add(item.id);
       void (async () => {
         try {
           const current = ops.index.get(item.id);
           const currentBlock = current?.meta.dispatch_blocked;
           if (!current || !isAutomaticItemBlock(currentBlock)) return;
-          if (!this.untriedPermittedReviewerExists(item.id, ops)) return;
+          if (!this.unexhaustedPermittedReviewerExists(item.id, ops)) return;
           await ops.store.perform(current.meta.id, current.meta.version, this.daemonActor(), {
             type: "dispatch_unblock",
           });
@@ -1522,7 +1522,7 @@ export class Dispatcher {
     this.reviewerItemFailures.set(itemId, counts);
   }
 
-  /** TE-0877: count the run against the item, but hold its breaker while a permitted backup is untried. */
+  /** TE-0877: count the run against the item, but hold its breaker while a permitted backup can still retry it. */
   private recordRunItemFailure(
     role: "coder" | "reviewer",
     itemId: string,
@@ -1535,7 +1535,7 @@ export class Dispatcher {
       return;
     }
     this.noteReviewerItemFailure(itemId, command);
-    this.recordItemFailure(itemId, why, this.untriedPermittedReviewerExists(itemId, ops));
+    this.recordItemFailure(itemId, why, this.unexhaustedPermittedReviewerExists(itemId, ops));
   }
 
   /**
@@ -1555,14 +1555,14 @@ export class Dispatcher {
     const counts = this.reviewerItemFailures.get(pick.id);
     const exhausted = (entry: ResolvedCommand) => (counts?.get(entry.command) ?? 0) >= 2;
     if (!exhausted(chosen)) return chosen;
-    // An untried permitted backup can still recover. While the item waits for
-    // it, even a due down-probe of the exhausted reviewer is not its review run.
-    const untriedPermitted = this.permittedReviewerCommands(item, pool).some(
-      (entry) => (counts?.get(entry.command) ?? 0) === 0,
+    // An unexhausted permitted backup can still recover. While the item waits
+    // for it, even a due down-probe of the exhausted reviewer is not its review run.
+    const unexhaustedPermitted = this.permittedReviewerCommands(item, pool).some(
+      (entry) => (counts?.get(entry.command) ?? 0) < 2,
     );
     // a down command whose backoff is due still owns its one probe run
     if (
-      !untriedPermitted &&
+      !unexhaustedPermitted &&
       this.commandDowns.has(this.commandStateKey("reviewer", chosen.command)) &&
       this.commandDownReason("reviewer", chosen.command) === undefined
     ) {
@@ -1576,7 +1576,7 @@ export class Dispatcher {
       pick.reasons = answer.reasons;
       return entry;
     }
-    if (untriedPermitted) return undefined;
+    if (unexhaustedPermitted) return undefined;
     return chosen;
   }
 
@@ -2598,7 +2598,7 @@ export class Dispatcher {
     }
 
     const { items, ready, onlineIds, tried } = this.collectBoard(ops);
-    this.liftUntriedReviewerBlocks(items, ops, resolved);
+    this.liftUnexhaustedReviewerBlocks(items, ops, resolved);
     const runningModes = new Map<string, Mode>();
     for (const [id, entry] of this.children) {
       runningModes.set(id, entry.mode);

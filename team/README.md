@@ -48,13 +48,13 @@ item. When one reviewer command fails twice on the same item, dispatch tries
 the next permitted entry for that item before it writes the item's
 `dispatch_blocked`. This exhaustion is item-local: the command can still
 review other items, and only its own repeated failures mark it down. When
-every permitted reviewer has failed on the item, the accumulated failed runs
-can block it under the normal item breaker. A down reviewer that has never
-failed on the item is still untried there. The item waits for its recovery
-or for another untried permitted reviewer. It does not take the automatic
-block. A reviewer already exhausted on that item does not start again while
-it waits. If an automatic block breaks this rule, a later dispatch sweep
-lifts it. A `dispatch_blocked` record set by hand is never lifted
+every permitted reviewer has exhausted its two item runs, the accumulated
+failed runs can block it under the normal item breaker. A down reviewer with
+fewer than two failures on the item can still retry there. The item waits for
+its recovery or for another unexhausted permitted reviewer. It does not take
+the automatic block. A reviewer already exhausted on that item does not start
+again while it waits. If an automatic block breaks this rule, a later dispatch
+sweep lifts it. A `dispatch_blocked` record set by hand is never lifted
 automatically.
 When one reviewer command fails repeatedly, only that command goes down. A
 permitted backup can start instead. The reviewer role is down only when every
