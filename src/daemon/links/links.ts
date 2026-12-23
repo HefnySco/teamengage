@@ -44,14 +44,17 @@ interface DocumentInputFile {
 /**
  * The file inputs a source's document index depends on: metadata that moves
  * when bytes change, plus the document-file paths the live index must cover.
- * The split signatures let a read tell a document edit from a sibling file
- * it cannot prove (for example a machine overlay file).
+ * Only document types that declare a derived content hash are scanned: a
+ * type without one can never prove its currency, so watching it turns
+ * normal work in a healthy workspace into a false outage. Sibling files of
+ * the glob directories are not inputs either — the federated read path
+ * serves self-contained documents, and a dead watcher is still caught by a
+ * document move or the path-coverage check.
  */
 interface DocumentInputScan {
   signature: string;
   workspaceSignature: string;
   documentSignature: string;
-  otherSignature: string;
   /** document-file paths relative to the plans dir, with `/` separators */
   paths: Set<string>;
   files: Map<string, DocumentInputFile>;
@@ -331,7 +334,11 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     const globs = new Set<string>();
     for (const pack of index.loadedPacks()) {
       for (const type of pack.types) {
-        if (type.files !== undefined) globs.add(type.files);
+        // Only a type whose document form derives a content hash can prove
+        // its currency against the live index. Watching any other type makes
+        // its normal edits look like outages the proof cannot answer.
+        if (type.files !== undefined && type.document?.sha256 !== undefined)
+          globs.add(type.files);
       }
     }
     this.documentGlobs = [...globs];
@@ -355,9 +362,9 @@ class TrackedWorkspaceSource implements AppDirectorySource {
    * True when the shared live index already holds the exact bytes of every
    * document whose metadata moved. Adds and content edits prove through the
    * document's derived content hash; removes prove through the absence of
-   * that file's node. A workspace config move, a sibling-file move or a
-   * document type without a derived content hash cannot prove currency and
-   * stays on the reload path.
+   * that file's node. A workspace config move cannot prove currency and
+   * stays on the reload path; document types without a derived content hash
+   * are never scanned, so every scanned document carries one.
    */
   private sharedIndexHasCurrentDocuments(inputs: DocumentInputScan): boolean {
     const previous = this.inputScan;
@@ -396,7 +403,6 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     return (
       previous !== undefined &&
       inputs.workspaceSignature === previous.workspaceSignature &&
-      inputs.otherSignature === previous.otherSignature &&
       inputs.documentSignature !== previous.documentSignature
     );
   }
@@ -550,16 +556,15 @@ class TrackedWorkspaceSource implements AppDirectorySource {
 
   /**
    * Read the document input tree. Matched document files keep per-path
-   * metadata for the currency proof; sibling files stay in one separate
-   * signature because some document forms read them too (machine overlays),
-   * and an unexplained move there is not proof of currency.
+   * metadata for the currency proof. Files the globs do not match are not
+   * inputs: no scanned document form reads them, and an edit there says
+   * nothing about the live index.
    */
   private readDocumentInputs(plansDir: string): DocumentInputScan {
     const root = taskFolderOf(plansDir);
     const paths = new Set<string>();
     const files = new Map<string, DocumentInputFile>();
     const documentParts: string[] = [];
-    const otherParts: string[] = [];
     let workspaceSignature: string;
     try {
       const st = statSync(join(plansDir, "workspace.yaml"));
@@ -599,8 +604,6 @@ class TrackedWorkspaceSource implements AppDirectorySource {
                 paths.add(relPlans);
                 files.set(relPlans, stat);
               }
-            } else {
-              otherParts.push(stamp);
             }
           }
         }
@@ -608,18 +611,15 @@ class TrackedWorkspaceSource implements AppDirectorySource {
       walk(documentGlobDir(root, glob));
     }
     const documentSignature = documentParts.sort().join("|");
-    const otherSignature = otherParts.sort().join("|");
     const globSignature = (this.documentGlobs ?? []).slice().sort().join("&");
     return {
       signature: [
         `globs:${globSignature}`,
         workspaceSignature,
         `docs:${documentSignature}`,
-        `other:${otherSignature}`,
       ].join(";"),
       workspaceSignature,
       documentSignature,
-      otherSignature,
       paths,
       files,
     };

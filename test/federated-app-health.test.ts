@@ -651,6 +651,48 @@ describe("real source outage and late recovery (TE-0868)", () => {
     }
   }, 20_000);
 
+  it("a normal guideline add in a healthy producer never reloads the store", async () => {
+    const h = await realOwnerHarness();
+    const file = join(h.owner.root, "guidelines", "g1.guideline.md");
+    try {
+      mkdirSync(join(h.owner.root, "guidelines"), { recursive: true });
+      writeFileSync(
+        file,
+        "---\nid: g1\ntitle: g1 title\nstatus: proposed\n---\n\n## Notes\n\ng1 body\n",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      // A guideline is not an input an App read depends on: the unchanged
+      // App stays readable and the live index pays no full reload.
+      const unchanged = h.read("owner:sim");
+      expect(unchanged.ok).toBe(true);
+      expect(h.reloads()).toBe(0);
+      const up = await h.ops.findings();
+      expect(findingsFor(up, "hub", "sim")).toHaveLength(0);
+      expect(h.reloads()).toBe(0);
+    } finally {
+      rmSync(file, { force: true });
+      await h.close();
+    }
+  }, 20_000);
+
+  it("a plain file in apps/ in a healthy producer never reloads the store", async () => {
+    const h = await realOwnerHarness();
+    const file = join(h.owner.root, "apps", "README.md");
+    try {
+      writeFileSync(file, "# owner apps\n\nplain notes, not a document\n");
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      const unchanged = h.read("owner:sim");
+      expect(unchanged.ok).toBe(true);
+      expect(h.reloads()).toBe(0);
+      const up = await h.ops.findings();
+      expect(findingsFor(up, "hub", "sim")).toHaveLength(0);
+      expect(h.reloads()).toBe(0);
+    } finally {
+      rmSync(file, { force: true });
+      await h.close();
+    }
+  }, 20_000);
+
   it("a fast unseen folder rename stays correct when the producer later changes", async () => {
     const h = await realOwnerHarness();
     const away = `${h.owner.root}-away`;
