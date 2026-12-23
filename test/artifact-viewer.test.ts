@@ -79,6 +79,8 @@ const usePlain = () => {
   delete noViewers.viewers;
   setPackData({ primary: "teamengage", packs: { teamengage: noViewers }, kernel: { finding_states: [] } });
 };
+const useShipped = () =>
+  setPackData({ primary: "teamengage", packs: { teamengage: plainSpec }, kernel: { finding_states: [] } });
 
 describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
   it("a fixture pack changes the preferred viewer — no product name in kernel or web", () => {
@@ -194,6 +196,15 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
     }
     expect(UI_STRINGS.artInteractiveSafety.en).toContain("navigate this frame to an external address");
     expect(UI_STRINGS.artInteractiveSafety.ar).toContain("عنوان خارجي");
+  });
+
+  it("the shipped teamengage pack keeps htm and svg native while html is interactive", () => {
+    useShipped();
+    expect(artifactViewer({ path: "a.htm" }).kind).toBe("native");
+    expect(artifactViewer({ path: "a.svg" }).kind).toBe("native");
+    const target = artifactViewer({ path: "a.html" });
+    expect(target.kind).toBe("interactive");
+    expect(target.viewer?.id).toBe("interactive-html");
   });
 
   it("a pack with no viewers keeps the legacy behavior — native for everything", () => {

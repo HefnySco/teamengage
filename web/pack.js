@@ -176,7 +176,7 @@ export const ART_TEXT_EXTS = new Set([
   "md", "markdown", "txt", "log", "json", "yaml", "yml", "csv",
   "ts", "tsx", "js", "jsx", "sh", "py", "ini", "toml", "xml", "css", "po", "diff",
 ]);
-const NATIVE_PREVIEW_EXTS = new Set([...ART_IMAGE_EXTS, "html", "pdf", ...ART_TEXT_EXTS]);
+const NATIVE_PREVIEW_EXTS = new Set([...ART_IMAGE_EXTS, "html", "htm", "pdf", ...ART_TEXT_EXTS]);
 
 const artifactExt = (path) => {
   const base = String(path ?? "").split("/").pop() ?? "";
