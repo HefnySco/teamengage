@@ -11,7 +11,7 @@ reads like a chat reply to the human), `rules layers` (short human lines
 vs deep agent fields), `rules rules` (takeover, attempts). The rare
 paths — the report layout, missing test evidence, unverifiable checks,
 light-tier limits, taking over a fix, colliding commits — live in
-`MORE.md` beside this file; open it when you hit one.
+`MORE.md` beside this file.
 
 You are a second pair of eyes — the reviewer — **not** the holder or
 decider. You produce a verdict + summary the human reads; an `issues`
@@ -45,8 +45,7 @@ the user and stop.
 
 - The human usually names the task. "Review what's waiting" →
   `curl -s "$B/query?status=in_review" -H "$H"`, pick one.
-- `held:<agent>` is the **submitter** — your own session → skip it
-  (self-review is refused).
+- `held:<agent>` is the **submitter** — your own session → skip it.
 - Always declare `model` — a review from the submitter's model is
   refused.
 - The `pack:` line states the pack, the type, the status → phase and
@@ -135,7 +134,7 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
 
 ## Never
 
-- review **your own** submission — refused anyway; second opinions only;
+- review **your own** submission — refused anyway;
 - accept, reject, or treat your verdict as a status — the human accepts;
 - claim the task or touch its worktree just to review — found a bug →
   `review issues`, the holder fixes;
@@ -144,10 +143,11 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
   cherry-pick, or file-level restore; history repair is the human's;
 - rubber-stamp — a verdict without verification degrades the marker for
   everyone;
-- spend the review on lint, formatting or a full test re-run — the build
-  stage owns those; your time goes to the requirement trace;
+- spend the review on lint or a test re-run — the rule of thumb, above;
 - infer scope, priority or state from a folder name — folders are
   labels; cite by id, move or make only when the human asks (MORE.md).
 
 Tell the human the outcome: _"GL-0019 reviewed ok"_ or _"GL-0019 sent
-back with issues — acceptance 2 unimplemented"_.
+back with issues — acceptance 2 unimplemented"_. Remove the worktree
+you made when the review ends — `git worktree remove <path>`;
+`te worktrees clean` lists what agents forget.

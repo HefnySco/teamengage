@@ -10,8 +10,7 @@ description: Implement, continue or pick up a task from a TeamEngage-tracked tas
 human reads is ASD-STE100), `rules layers` (short human lines vs deep
 agent fields), `rules rules` (claims, scope, reviews, takeovers). The
 rare paths — a refused or stale claim, mail, attach, simple, release,
-withdraw, lessons, repo_context — live in `MORE.md` beside this file;
-open it on demand.
+withdraw, lessons, repo_context — live in `MORE.md` beside this file.
 
 Everything is plain HTTP — no MCP needed:
 
@@ -122,7 +121,9 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
   one waits as a pending lesson (MORE.md).
 
 Then tell the human it is in review. An acceptance item you could not
-verify → say so in `notes` (and why); never claim it passed.
+verify → say so in `notes` (and why); never claim it passed. Remove the
+worktree you made when your work ends — `git worktree remove <path>`;
+`te worktrees clean` lists what agents forget.
 
 ## 5. Stuck? Stop and hand off — don't spiral
 
@@ -147,8 +148,7 @@ don't reclaim it here. Can't finish but not stuck →
 - mark a task done, approve, or accept — the human does;
 - review your own submission — second opinions only;
 - `git push`, or move files (into `done/` or anywhere);
-- `git reset --hard`/`HEAD^` or any command that drops or rewrites
-  commits — `git revert` / file-level `git restore`, or `ask`;
+- rewrite or drop commits — the repair paths are in section 2;
 - edit files under `Tasks/.teamengage/` or a task's `te:` line;
 - start without a claim, or keep working after `ask` until answered;
 - create task files by hand — new work found along the way → `propose`
@@ -156,5 +156,4 @@ don't reclaim it here. Can't finish but not stuck →
 - infer scope, priority or state from a folder name — folders are
   labels; cite by id, move or make only when the human asks (MORE.md).
 
-A guard hook may enforce these rules — a refused edit comes back with
-the reason; follow it rather than working around it.
+A guard hook may enforce these — a refused edit names the reason; follow it.

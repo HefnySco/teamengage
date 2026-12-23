@@ -68,6 +68,7 @@ import { parseTouches } from "../../core/index/overlap.js";
 import { planPauseReason } from "../../core/index/pause.js";
 import { evidenceCommits } from "../../core/index/history.js";
 import { claimBranch, newestItemBranch, worktreePath, type MergeRepoSpec } from "../effects/effects.js";
+import { cleanWorkspaceWorktrees, removeWorkspaceWorktree, scanWorkspaceWorktrees } from "../effects/worktree-clean.js";
 import { git, GitError, isDirty, isRepo } from "../../resources/git/git.js";
 import {
   commandModel,
@@ -158,6 +159,17 @@ const PolicySetPost = z.object({
   fields: z.record(z.unknown()),
 });
 const PolicyClearPost = z.object({ target: z.string().min(1) });
+
+/** TE-0889: POST /api/worktrees/clean — the dry-run scan or the safe removal pass. */
+const WorktreeCleanPost = z.object({
+  apply: z.boolean().optional(),
+  grace: z.string().optional(),
+});
+/** TE-0889: POST /api/worktrees/remove — the human's one-worktree override. */
+const WorktreeRemovePost = z.object({
+  path: z.string().min(1),
+  confirm: z.boolean().optional(),
+});
 
 function wsrFor(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
   let wsr: WorkspaceRuntime | undefined;
@@ -1567,6 +1579,13 @@ function mandateCostOf(body: Record<string, unknown>): number | undefined {
 }
 
 export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
+  // TEO-0008: every workspace carries its three fixed steward slots from
+  // daemon start. ensureFixed is idempotent, so a restart adds nothing.
+  for (const wsr of ctx.workspaces.values()) {
+    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+    ops.ensureFixedStewards({ session: "daemon", machine: ops.store.machine });
+  }
+
   // ---- reads --------------------------------------------------------------
   app.get("/api/items", async (req, reply) => {
     try {
@@ -2145,6 +2164,60 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const b = (req.body ?? {}) as { apply?: boolean };
       const ops = opsFor(ctx, wsOf(req.query));
       return await deltaReply(ops, () => ops.artifactsImport(b.apply === true, "human"));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  // TE-0889: worktree cleanup. The scan is a read; the removal rules live
+  // in effects/worktree-clean.ts. `remove` is human-only — an agent session
+  // is refused, the same guard artifact approval uses.
+  app.get("/api/worktrees", async (req, reply) => {
+    try {
+      const wsr = wsrFor(ctx, wsOf(req.query));
+      return await scanWorkspaceWorktrees(wsr, { home: ctx.home });
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  app.post("/api/worktrees/clean", async (req, reply) => {
+    try {
+      const b = WorktreeCleanPost.parse(req.body ?? {});
+      let graceMs: number | undefined;
+      if (b.grace !== undefined) {
+        try {
+          graceMs = parseDuration(b.grace);
+        } catch {
+          throw new ValidationError(`bad grace duration '${b.grace}' (expected e.g. 24h, 30m, 7d)`);
+        }
+      }
+      const wsr = wsrFor(ctx, wsOf(req.query));
+      const token = req.headers["x-te-session"] as string | undefined;
+      const session = token ? ctx.sessions.sessionForToken(token) : undefined;
+      return await cleanWorkspaceWorktrees(wsr, {
+        apply: b.apply === true,
+        ...(graceMs !== undefined ? { graceMs } : {}),
+        home: ctx.home,
+        actor: session?.id ?? "human",
+        ...(session ? { session: session.id } : {}),
+      });
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  app.post("/api/worktrees/remove", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("worktree removal is human-only");
+      }
+      const b = WorktreeRemovePost.parse(req.body ?? {});
+      const wsr = wsrFor(ctx, wsOf(req.query));
+      return await removeWorkspaceWorktree(wsr, b.path, {
+        confirm: b.confirm === true,
+        home: ctx.home,
+      });
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2731,6 +2804,41 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/mandates/:id/resume", mandateRoute("resume", (ops, id) => ops.mandateResume(id)));
   app.post("/api/mandates/:id/end", mandateRoute("end", (ops, id, reason) => ops.mandateEnd(id, reason)));
   app.post("/api/mandates/:id/ack", mandateRoute("ack", (ops, id) => ops.mandateAck(id)));
+  // TEO-0008: amend is a lifecycle lever too — the fixed steward's scope
+  // (and the custom slot's powers) are the human's, never an agent session's.
+  app.post("/api/mandates/:id/amend", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("mandate amend is human-only");
+      }
+      const { id } = IdParam.parse(req.params);
+      const body = (req.body ?? {}) as { scope?: unknown; powers?: unknown };
+      const input: { scope?: string; powers?: string[] } = {};
+      if (body.scope !== undefined) {
+        if (typeof body.scope !== "string") {
+          throw new ValidationError("mandate.scope must be a string");
+        }
+        input.scope = body.scope;
+      }
+      if (body.powers !== undefined) {
+        const arr = Array.isArray(body.powers)
+          ? body.powers
+          : typeof body.powers === "string"
+            ? body.powers.split(",")
+            : null;
+        if (!arr) throw new ValidationError("mandate.powers must be a list");
+        input.powers = arr.map((x) => String(x).trim()).filter(Boolean);
+      }
+      const ops = opsFor(ctx, wsOf(req.query));
+      const m = ops.mandateAmend(id, input, {
+        session: "human",
+        machine: ops.store.machine,
+      });
+      return { mandate: m };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
 
   /**
    * TE-0778: the steward's decision log — every steward_decision event,

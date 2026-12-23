@@ -401,6 +401,13 @@ export const WorkspaceConfig = z
     /** Duration string like `24h`, `30m`, `7d`. */
     stale_after: z.string().default("24h"),
     /**
+     * TE-0889: the daemon's daily worktree cleanup — `off` never scans,
+     * `report` scans and logs but removes nothing, `auto` removes the
+     * worktrees that pass every safety check (the same rules as
+     * `te worktrees clean --apply`).
+     */
+    worktree_cleanup: z.enum(["off", "report", "auto"]).default("off"),
+    /**
      * brief: the line cap on each inherited context block — the parent
      * plan's summary/architecture and each relates source's digest
      * (TE-0179). Longer text stops at the cap with a `more` hint.

@@ -49,6 +49,7 @@ const SCHEDULE_CMD = Object.keys({ schedule: 0 })[0];
 import { discoverCmd } from "./commands/discover.js";
 import { digestCmd } from "./commands/digest.js";
 import { pruneCmd } from "./commands/prune.js";
+import { worktreesCmd } from "./commands/worktrees.js";
 import { adviseCmd } from "./commands/advise.js";
 import { memoryCmd } from "./commands/memory.js";
 import { machinesCmd, envCmd, ENV_COMMAND } from "./commands/machines.js";
@@ -188,6 +189,10 @@ const USAGE_ALL = `te — every command
   digest [--since 24h]            finished / stuck / waits-for-you since your last action
   prune [(<ID> | --plan <ID> | --older <dur>)] [--apply] [--json]
                    move mechanical done-item records to the archive (dry run unless --apply)
+  worktrees clean [--apply] [--grace 24h] [--json] [--ws w]
+                   scan linked worktrees of the workspace repos; --apply removes the safe ones
+  worktrees remove <path> [--yes] [--ws w]
+                   remove one kept worktree after a confirmation (human only)
   advise [--run] [--ws w]         the daily advice — what to accept, approve, drop, answer; --run starts the advisor agent
   memory list|show|approve|drop|edit|retire|import [args] [--ws w] [--json]
                    the memory records — lessons, preferences, facts, rules;
@@ -377,6 +382,8 @@ async function main(argv: string[]): Promise<number> {
       return digestCmd(rest, home);
     case "prune":
       return pruneCmd(rest, home);
+    case "worktrees":
+      return worktreesCmd(rest, home);
     case "advise":
       return adviseCmd(rest, home);
     case "memory":

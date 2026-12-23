@@ -45,6 +45,7 @@ import { registerWriteTools } from "../mcp/tools/write.js";
 import { parseDuration } from "../core/model/workspace.js";
 import { reconcile, pushPlansAuto } from "./sync/sync.js";
 import { WorkspaceOps } from "./api/ops.js";
+import { runWorkspaceWorktreeCleanup } from "./effects/worktree-clean.js";
 import { fireNotify, notifyKind } from "./effects/notify.js";
 import { loadPack, type Pack } from "../core/pack/index.js";
 import {
@@ -697,6 +698,7 @@ async function main(): Promise<number | undefined> {
   // duration (strict workspaces / unset keys return nothing); a plan whose
   // parts and problems are all finished is marked done on the same sweep
   const digestSent = new Map<string, string>(); // workspace → last UTC day a digest alert went out
+  const worktreeCleanupSent = new Map<string, string>(); // workspace → last UTC day the worktree cleanup ran
   const autoTimer = setInterval(() => {
     for (const [name, wsr] of ctx.workspaces) {
       const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
@@ -789,6 +791,20 @@ async function main(): Promise<number | undefined> {
         ops.digest()
           .then((d) => fireNotify(wsr.ws, "digest", { digest: d }))
           .catch((err: Error) => ctx.bus.notify("notify", { workspace: name, message: `digest notify failed: ${err.message}` }));
+      }
+      // TE-0889: worktree_cleanup report/auto — one scan per UTC day; auto
+      // removes only the worktrees passing every safety check
+      const cleanupMode = wsr.ws.config.worktree_cleanup;
+      if (cleanupMode !== "off" && worktreeCleanupSent.get(name) !== day) {
+        worktreeCleanupSent.set(name, day);
+        runWorkspaceWorktreeCleanup(wsr, cleanupMode, { home: ctx.home })
+          .then((report) => {
+            ctx.bus.notify("worktree_cleanup", {
+              workspace: name,
+              message: `worktree cleanup (${cleanupMode}): ${report.rows.length} linked, ${report.rows.filter((r) => r.decision === "remove").length} removable${cleanupMode === "auto" ? `, ${report.removed} removed` : ""}`,
+            });
+          })
+          .catch((err: Error) => ctx.bus.notify("worktree_cleanup", { workspace: name, message: `worktree cleanup failed: ${err.message}` }));
       }
     }
   }, 60_000);

@@ -117,6 +117,12 @@ export interface WorktreeEntry {
   path: string;
   head: string;
   branch?: string;
+  /** `git worktree lock`d — removal needs --force, cleanup never touches it */
+  locked?: boolean;
+  /** pruneable marker git prints for an entry whose folder is gone */
+  prunable?: string;
+  detached?: boolean;
+  bare?: boolean;
 }
 
 export async function worktreeList(repo: string): Promise<WorktreeEntry[]> {
@@ -127,6 +133,10 @@ export async function worktreeList(repo: string): Promise<WorktreeEntry[]> {
     if (line.startsWith("worktree ")) cur = { path: line.slice(9) };
     else if (line.startsWith("HEAD ")) cur.head = line.slice(5);
     else if (line.startsWith("branch ")) cur.branch = line.slice(7).replace("refs/heads/", "");
+    else if (line === "locked" || line.startsWith("locked ")) cur.locked = true;
+    else if (line === "detached") cur.detached = true;
+    else if (line === "bare") cur.bare = true;
+    else if (line.startsWith("prunable")) cur.prunable = line.slice(8).trim();
     else if (line === "" && cur.path) {
       entries.push(cur as WorktreeEntry);
       cur = {};
