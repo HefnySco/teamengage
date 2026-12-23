@@ -129,7 +129,11 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
       "stewardReviewing",
       "stewardStandby",
       "stewardOff",
+      "stewardFilterPlaceholder",
+      "stewardApplying",
       "stewardApplyDone",
+      "stewardCoveredBy",
+      "stewardPileCount",
       "stewardNoLog",
     ]) {
       expect(i18n).toContain(`${key}:`);

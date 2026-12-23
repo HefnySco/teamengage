@@ -1770,7 +1770,7 @@ const SeatedStewardFigure = ({ reviewing }) => {
   </div>`;
 };
 
-const StewardPileView = ({ pile }) => html`<div class="of-spile" title=${pile.count ? `${pile.count} item(s)` : undefined}>
+const StewardPileView = ({ pile }) => html`<div class="of-spile" title=${pile.count ? tkf("stewardPileCount", { n: pile.count }) : undefined}>
   ${pile.ids.map((id) => html`<span class="of-slab" key=${id}>${id}</span>`)}
   ${pile.more > 0 && html`<span class="of-slab of-slab-more">+${pile.more}</span>`}
 </div>`;
@@ -1848,7 +1848,7 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
         const itemsRefused = [...new Set(refusals.map((r) => r.item).filter(Boolean))];
         setMessage({
           kind: "refused",
-          text: refusals.map((r) => r.message ?? `${r.item} is covered by ${r.steward}`).join("; "),
+          text: refusals.map((r) => r.message ?? tkf("stewardCoveredBy", { item: r.item, steward: r.steward })).join("; "),
           items: itemsRefused,
         });
       } else {
@@ -1897,11 +1897,11 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
         suggest=${(v) => filterSug(v, sugTasks, sugPlans)}
         onPick=${pickScope}
         onEnter=${apply}
-        placeholder="TE-0001, plan:TEO-0007, #teamengage…"
+        placeholder=${tk("stewardFilterPlaceholder")}
         ariaLabel=${tk("stewardFilter")}
         wrapStyle=${{ flex: "1", minWidth: "10rem" }}
       />
-      <button type="button" class="btn btn-sm btn-primary steward-apply" disabled=${!canApply} onClick=${apply}>${busy ? t("starting…") : tk("apply")}</button>
+      <button type="button" class="btn btn-sm btn-primary steward-apply" disabled=${!canApply} onClick=${apply}>${busy ? tk("stewardApplying") : tk("apply")}</button>
     </div>
     ${message &&
     html`<div class=${"of-sapplymsg of-sapply-" + message.kind} role=${message.kind === "refused" ? "alert" : "status"}>
