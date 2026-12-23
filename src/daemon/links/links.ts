@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Index, type IndexedItem } from "../../core/index/index.js";
 import {
@@ -59,6 +60,8 @@ interface DocumentInputScan {
 /** One watcher turn: debounce plus write-stability time, with a bounded poll interval. */
 const SHARED_INDEX_CATCH_UP_MS = 750;
 const SHARED_INDEX_CATCH_UP_POLL_MS = 50;
+/** The health-pass id of the current async operation — reads outside it never reuse its scan. */
+const inputScanPassContext = new AsyncLocalStorage<number>();
 
 /** Hash a file only when it stayed still for the read; otherwise the hash proves nothing. */
 function stableFileSha256(path: string): string | undefined {
@@ -527,8 +530,9 @@ class TrackedWorkspaceSource implements AppDirectorySource {
   private scanDocumentInputs(plansDir: string, fresh = false): DocumentInputScan {
     // Cache only inside an explicit pass. A time-based cache can serve a scan
     // taken before the caller's write; a read outside every pass stats fresh.
+    const contextPass = inputScanPassContext.getStore();
     const passId =
-      this.inputScanPasses.size === 1 ? this.inputScanPasses.values().next().value : undefined;
+      contextPass !== undefined && this.inputScanPasses.has(contextPass) ? contextPass : undefined;
     const hit = this.inputScanCache;
     if (
       !fresh &&
@@ -806,10 +810,11 @@ export class LinkedWorkspaces implements Links {
     for (const source of new Set(this.trackedSources)) source.endInputScanPass(passId);
   }
 
-  private withInputScanPass<T>(run: () => T): T {
+  /** Run one health pass behind one input-scan snapshot per source. */
+  async withHealthPass<T>(run: () => Promise<T>): Promise<T> {
     const passId = this.beginInputScanPass();
     try {
-      return run();
+      return await inputScanPassContext.run(passId, run);
     } finally {
       this.endInputScanPass(passId);
     }
@@ -830,18 +835,16 @@ export class LinkedWorkspaces implements Links {
 
   /** TE-0868: the consumer's declared App links checked against the live directory. */
   appHealth(index: Index, workspace: string): Finding[] {
-    return this.withInputScanPass(() =>
-      appLinkHealthFindings(
-        index,
-        this.appDirectory,
-        new AppAccess(this.appSources, this.appDirectory),
-        workspace,
-      ),
+    return appLinkHealthFindings(
+      index,
+      this.appDirectory,
+      new AppAccess(this.appSources, this.appDirectory),
+      workspace,
     );
   }
 
   /** TE-0868: the foreign-index signature the findings cache must watch. */
   appHealthSignature(index: Index): string {
-    return this.withInputScanPass(() => appLinkHealthSignature(index, this.appDirectory));
+    return appLinkHealthSignature(index, this.appDirectory);
   }
 }

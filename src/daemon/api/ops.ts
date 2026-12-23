@@ -465,6 +465,8 @@ export interface Links {
   missing(): string[];
   /** TE-0868: probe and reload linked or registered sources — findings await it. */
   refresh?(): Promise<void>;
+  /** TE-0868: one health pass shares one document-input scan per source. */
+  withHealthPass?<T>(run: () => Promise<T>): Promise<T>;
   /** TE-0868: health findings for the consumer's declared App links. */
   appHealth?(index: Index, workspace: string): Finding[];
   /** TE-0868: foreign-index inputs those findings read — busts the findings cache. */
@@ -7271,6 +7273,11 @@ export class WorkspaceOps {
    * whole-key cache.
    */
   async findings(): Promise<Finding[]> {
+    const run = async () => this.findingsInner();
+    return this.links?.withHealthPass ? this.links.withHealthPass(run) : run();
+  }
+
+  private async findingsInner(): Promise<Finding[]> {
     // TE-0868: every linked or registered source gets one bounded probe here,
     // so a returned source clears its finding without a consumer edit.
     await this.links?.refresh?.();
