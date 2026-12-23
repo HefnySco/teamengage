@@ -5,7 +5,7 @@ import { expandTilde, type LoadedWorkspace } from "../../core/config/config.js";
 import type { Index } from "../../core/index/index.js";
 import { eventFileName } from "../../core/events/log.js";
 import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
-import { ForbiddenError, NotFoundError } from "../../core/model/errors.js";
+import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { git, GitError, worktreeList, worktreeRemove, type WorktreeEntry } from "../../resources/git/git.js";
 import { itemOfWorkBranch } from "./effects.js";
 import { isTerminal } from "../pack.js";
@@ -104,7 +104,9 @@ function samePath(a: string, b: string): boolean {
 
 /** `<prefix><digits>` or `<prefix>-<digits>` at the start of a folder name — te0880-parity is TE-0880. */
 function itemIdFromName(name: string): string | undefined {
-  const m = /^([A-Za-z]{1,6})[-_]?(\d{2,5})(?:[-_]|$)/.exec(name);
+  const separated = /^([A-Za-z][A-Za-z0-9]*)[-_](\d+)(?:[-_]|$)/.exec(name);
+  const compact = separated ? undefined : /^([A-Za-z]+)(\d+)(?:[-_]|$)/.exec(name);
+  const m = separated ?? compact;
   if (!m) return undefined;
   return `${m[1].toUpperCase()}-${m[2]}`;
 }
@@ -314,9 +316,9 @@ async function gradeWorktree(entry: WorktreeEntry, ctx: EvalContext): Promise<Wo
   if (row.foreign) return keep(row, "not a TeamEngage worktree");
   if (row.locked) return keep(row, "locked");
   if (missing) {
-    // the folder is already gone — removal only prunes git's entry for it
+    // the folder is already gone — removal only drops git's entry for it
     row.decision = "remove";
-    row.reason = "missing folder — prune the git entry";
+    row.reason = "missing folder — remove the git entry";
     return row;
   }
 
@@ -413,7 +415,7 @@ function evalContext(
     cwds: scan.cwds,
     ...(scan.error ? { cwdsError: scan.error } : {}),
     graceMs: opts.graceMs ?? DEFAULT_GRACE_MS,
-    now: opts.now ?? Date.now(),
+    now: opts.now ?? (opts.clock ?? SYSTEM_CLOCK).now(),
   };
 }
 
@@ -563,17 +565,7 @@ export async function cleanWorkspaceWorktrees(
       continue;
     }
     try {
-      if (row.missing) {
-        // a dead entry: prune is git's tool for it — never rm, and locked
-        // entries survive the sweep, so a locked missing entry stays
-        await git(row.repo_path, ["worktree", "prune", "--expire", "now"]);
-        const left = await worktreeList(row.repo_path);
-        if (left.some((e) => samePath(e.path, row.path))) {
-          throw new Error("the entry survived git worktree prune");
-        }
-      } else {
-        await worktreeRemove(row.repo_path, row.path);
-      }
+      await worktreeRemove(row.repo_path, row.path);
     } catch (e) {
       row.decision = "keep";
       row.reason = `git worktree remove failed: ${(e as Error).message}`;
@@ -662,7 +654,7 @@ async function locateWorktree(
 export async function inspectWorktreeRemoval(
   wsr: WorkspaceRuntime,
   target: string,
-  opts: { home?: string; cwds?: string[] } = {},
+  opts: { home?: string; cwds?: string[]; cwdsError?: string } = {},
 ): Promise<RemovalInspection> {
   const { repo, entries, index, base } = await locateWorktree(wsr, target, opts.home);
   const entry = entries[index];
@@ -687,9 +679,15 @@ export async function inspectWorktreeRemoval(
     const rec = wsr.store.idx.getInsensitive(item);
     if (rec?.claim) inspection.in_use = `live claim by ${rec.claim.holder}`;
   }
+  const checkErrors: string[] = [];
   if (!inspection.in_use && !missing) {
-    const scan = opts.cwds !== undefined ? { cwds: opts.cwds } : scanProcessCwds();
-    if (scan.error) inspection.error = scan.error;
+    const scan =
+      opts.cwdsError !== undefined
+        ? { cwds: [], error: opts.cwdsError }
+        : opts.cwds !== undefined
+          ? { cwds: opts.cwds }
+          : scanProcessCwds();
+    if (scan.error) checkErrors.push(scan.error);
     const wtReal = realPath(entry.path);
     if ((scan.cwds ?? []).some((cwd) => cwd === wtReal || cwd.startsWith(wtReal + sep))) {
       inspection.in_use = "a process working directory is inside";
@@ -699,8 +697,9 @@ export async function inspectWorktreeRemoval(
   if (!missing) {
     const tree = await scanTree(entry.path);
     inspection.size_bytes = tree.size_bytes;
+    if (tree.error) checkErrors.push(`size scan failed: ${tree.error}`);
     const status = await scanStatus(entry.path);
-    if (status.error) inspection.error = `git status failed: ${status.error}`;
+    if (status.error) checkErrors.push(`git status failed: ${status.error}`);
     for (const ent of status.entries) {
       if (ent.xy === "!!") {
         if (!isBuildOutput(ent.path)) inspection.loss.ignored_unsafe.push(ent.path);
@@ -711,6 +710,7 @@ export async function inspectWorktreeRemoval(
       }
     }
   }
+  if (checkErrors.length > 0) inspection.error = checkErrors.join("; ");
   if (base && entry.head) {
     try {
       const out = await git(repo.path, [
@@ -744,17 +744,19 @@ export interface RemovalResult {
 export async function removeWorkspaceWorktree(
   wsr: WorkspaceRuntime,
   target: string,
-  opts: { confirm?: boolean; home?: string; cwds?: string[]; clock?: Clock } = {},
+  opts: { confirm?: boolean; home?: string; cwds?: string[]; cwdsError?: string; clock?: Clock } = {},
 ): Promise<RemovalResult> {
   const first = await inspectWorktreeRemoval(wsr, target, opts);
   if (first.is_main) throw new ForbiddenError("the main checkout is never removed");
   if (first.in_use) throw new ForbiddenError(`the worktree is in use — ${first.in_use}`);
+  if (first.error) throw new ValidationError(`worktree inspection failed: ${first.error}`);
   if (!opts.confirm) return { removed: false, needs_confirmation: true, inspection: first };
 
   // re-check between the confirmation read and the write
   const fresh = await inspectWorktreeRemoval(wsr, target, opts);
   if (fresh.is_main) throw new ForbiddenError("the main checkout is never removed");
   if (fresh.in_use) throw new ForbiddenError(`the worktree is in use — ${fresh.in_use}`);
+  if (fresh.error) throw new ValidationError(`worktree inspection failed: ${fresh.error}`);
   const { repo } = await locateWorktree(wsr, target, opts.home);
   await worktreeRemove(repo.path, fresh.path);
   let branchDeleted = false;

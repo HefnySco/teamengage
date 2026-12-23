@@ -22,7 +22,7 @@ import {
   scanProcessCwds,
   type WorktreeRow,
 } from "../src/daemon/effects/worktree-clean.js";
-import { formatWorktreeRows, formatSize } from "../src/cli/commands/worktrees.js";
+import { formatWorktreeRows, formatSize, worktreesCmd } from "../src/cli/commands/worktrees.js";
 import { git, worktreeList } from "../src/resources/git/git.js";
 import { ForbiddenError } from "../src/core/model/errors.js";
 
@@ -47,6 +47,21 @@ const FUTURE = () => Date.now() + 72 * 3_600_000;
 
 function sh(cmd: string, args: string[], cwd: string) {
   return execFileSync(cmd, args, { cwd }).toString();
+}
+
+async function capture(fn: () => Promise<number>): Promise<{ code: number; out: string; err: string }> {
+  let out = "";
+  let err = "";
+  const origOut = process.stdout.write;
+  const origErr = process.stderr.write;
+  process.stdout.write = ((c: unknown) => ((out += String(c)), true)) as typeof process.stdout.write;
+  process.stderr.write = ((c: unknown) => ((err += String(c)), true)) as typeof process.stderr.write;
+  try {
+    return { code: await fn(), out, err };
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+  }
 }
 
 function itemFile(id: string, status: string, extra = "") {
@@ -159,6 +174,7 @@ describe("item inference helpers", () => {
     expect(itemIdOfWorktree("te/TE-0880-interactive-artifacts", "/x/anything")).toBe("TE-0880");
     expect(itemIdOfWorktree(undefined, "/x/te0880-parity")).toBe("TE-0880");
     expect(itemIdOfWorktree(undefined, "/x/ws0001-manual")).toBe("WS-0001");
+    expect(itemIdOfWorktree(undefined, "/x/w2-0001-manual")).toBe("W2-0001");
     expect(itemIdOfWorktree(undefined, "/repo/.teamengage/worktrees/WS-0001/alpha")).toBe("WS-0001");
     expect(itemIdOfWorktree("feature-plain", "/x/plainworktree")).toBeUndefined();
     expect(itemIdOfWorktree(undefined, "/x/.claude/worktrees")).toBeUndefined();
@@ -336,23 +352,29 @@ describe("the remaining keep cases", () => {
     expect(existsSync(wt)).toBe(true);
   });
 
-  it("prunes a missing-folder entry but keeps a locked one", async () => {
+  it("removes the git entry of a missing folder but keeps a locked or foreign one", async () => {
     const gone = await addWt("WS-0014", "ws0014-gone");
     const lockedGone = await addWt("WS-0015", "ws0015-lockedgone");
+    const foreignGone = join(wtRoot, "foreigngone");
     await git(repoA, ["worktree", "lock", lockedGone]);
+    await git(repoA, ["worktree", "add", "-b", "feature-gone", foreignGone, "main"]);
     rmSync(gone, { recursive: true, force: true });
     rmSync(lockedGone, { recursive: true, force: true });
+    rmSync(foreignGone, { recursive: true, force: true });
 
     const dry = await scanWorkspaceWorktrees(wsr, { now: FUTURE(), cwds: [] });
     expect(rowOf(dry.rows, "ws0014-gone").decision).toBe("remove");
     expect(rowOf(dry.rows, "ws0014-gone").reason).toContain("missing folder");
     expect(rowOf(dry.rows, "ws0015-lockedgone").decision).toBe("keep");
     expect(rowOf(dry.rows, "ws0015-lockedgone").reason).toBe("locked");
+    expect(rowOf(dry.rows, "foreigngone").decision).toBe("keep");
+    expect(rowOf(dry.rows, "foreigngone").reason).toBe("not a TeamEngage worktree");
 
     await cleanWorkspaceWorktrees(wsr, { apply: true, now: FUTURE(), cwds: [] });
     const list = (await worktreeList(repoA)).map((w) => w.path);
     expect(list).not.toContain(gone);
     expect(list).toContain(lockedGone);
+    expect(list).toContain(foreignGone);
   });
 
   it("keeps every worktree when a check fails, with the error in the report", async () => {
@@ -419,6 +441,18 @@ describe("te worktrees remove <path>", () => {
     );
   });
 
+  it("refuses removal when an inspection check cannot run", async () => {
+    const target = join(wtRoot, "ws0002-changed");
+    const inspection = await inspectWorktreeRemoval(wsr, target, {
+      cwdsError: "proc scan broken in test",
+    });
+    expect(inspection.error).toContain("proc scan broken in test");
+    await expect(
+      removeWorkspaceWorktree(wsr, target, { confirm: true, cwdsError: "proc scan broken in test" }),
+    ).rejects.toThrow(/inspection failed/);
+    expect(existsSync(target)).toBe(true);
+  });
+
   it("removes a confirmed worktree and keeps an unmerged branch", async () => {
     const target = join(wtRoot, "ws0004-unmerged");
     const sha = sh("git", ["rev-parse", "te/WS-0004-ws0004-unmerged"], repoA).trim();
@@ -463,6 +497,40 @@ describe("te worktrees remove <path>", () => {
     expect(human.statusCode).toBe(200);
     expect(human.json().needs_confirmation).toBe(true);
     await app.close();
+  });
+});
+
+describe("the worktrees CLI confirmation", () => {
+  it("json remove prints the preview first and only --yes confirms", async () => {
+    const calls: Array<{ body?: unknown }> = [];
+    const api = async (_method: string, _path: string, body?: unknown) => {
+      calls.push({ body });
+      const confirm = (body as { confirm?: boolean }).confirm === true;
+      return {
+        removed: confirm,
+        needs_confirmation: !confirm,
+        inspection: {
+          path: "/tmp/json-target",
+          head: "abc123",
+          loss: { changed: [], untracked: [], ignored_unsafe: [], commits: [] },
+        },
+      };
+    };
+
+    const preview = await capture(() => worktreesCmd(["remove", "/tmp/json-target", "--json"], undefined, api));
+    expect(preview.code).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toMatchObject({ confirm: false });
+    expect(preview.out).toContain('"needs_confirmation": true');
+    expect(preview.err).toContain("confirmation required");
+
+    calls.length = 0;
+    const confirmed = await capture(() =>
+      worktreesCmd(["remove", "/tmp/json-target", "--json", "--yes"], undefined, api),
+    );
+    expect(confirmed.code).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toMatchObject({ confirm: true });
   });
 });
 

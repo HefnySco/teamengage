@@ -12,6 +12,8 @@ import type { WorktreeCleanReport, WorktreeRow, RemovalInspection, RemovalResult
  * the removal loses and asks before it writes.
  */
 
+type DaemonApi = typeof daemonApi;
+
 const opt = (args: string[], n: string) => {
   const i = args.indexOf(n);
   return i === -1 ? undefined : args[i + 1];
@@ -96,10 +98,10 @@ function printLoss(inspection: RemovalInspection): void {
   for (const line of lines) process.stdout.write(`${line}\n`);
 }
 
-async function cleanCmd(args: string[], home?: string): Promise<number> {
+async function cleanCmd(args: string[], home: string | undefined, api: DaemonApi): Promise<number> {
   const apply = flag(args, "--apply");
   const grace = opt(args, "--grace");
-  const report = (await daemonApi(
+  const report = (await api(
     "POST",
     `/api/worktrees/clean${wsQ(args)}`,
     { apply, ...(grace ? { grace } : {}) },
@@ -113,7 +115,7 @@ async function cleanCmd(args: string[], home?: string): Promise<number> {
   return 0;
 }
 
-async function removeCmd(args: string[], home?: string): Promise<number> {
+async function removeCmd(args: string[], home: string | undefined, api: DaemonApi): Promise<number> {
   const target = positional(args)[0];
   if (!target) {
     process.stderr.write("usage: te worktrees remove <path> [--yes] [--ws <name>] [--json]\n");
@@ -123,14 +125,19 @@ async function removeCmd(args: string[], home?: string): Promise<number> {
   const yes = flag(args, "--yes");
   const json = flag(args, "--json");
 
-  if (!yes && !json) {
+  if (!yes) {
     // first pass: what the removal loses, then the confirmation question
-    const preview = (await daemonApi(
+    const preview = (await api(
       "POST",
       `/api/worktrees/remove${wsQ(args)}`,
       { path: abs, confirm: false },
       home,
     )) as RemovalResult;
+    if (json) {
+      process.stdout.write(`${JSON.stringify(preview, null, 2)}\n`);
+      process.stderr.write("confirmation required — inspect the loss, then re-run with --yes\n");
+      return 1;
+    }
     printLoss(preview.inspection);
     const { createInterface } = await import("node:readline/promises");
     const rl = createInterface({ input: process.stdin, output: process.stderr });
@@ -139,7 +146,7 @@ async function removeCmd(args: string[], home?: string): Promise<number> {
     if (!/^y/i.test(answer.trim())) return 1;
   }
 
-  const result = (await daemonApi(
+  const result = (await api(
     "POST",
     `/api/worktrees/remove${wsQ(args)}`,
     { path: abs, confirm: true },
@@ -155,10 +162,14 @@ async function removeCmd(args: string[], home?: string): Promise<number> {
   return 0;
 }
 
-export async function worktreesCmd(args: string[], home?: string): Promise<number> {
+export async function worktreesCmd(
+  args: string[],
+  home?: string,
+  api: DaemonApi = daemonApi,
+): Promise<number> {
   const sub = args[0];
-  if (sub === "clean") return cleanCmd(args.slice(1), home);
-  if (sub === "remove") return removeCmd(args.slice(1), home);
+  if (sub === "clean") return cleanCmd(args.slice(1), home, api);
+  if (sub === "remove") return removeCmd(args.slice(1), home, api);
   process.stderr.write(
     "usage: te worktrees clean [--apply] [--grace 24h] [--json] [--ws <name>]\n" +
       "       te worktrees remove <path> [--yes] [--ws <name>] [--json]\n",
