@@ -5,6 +5,7 @@ import htm from "htm";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeDocument, FakeElement, type FakeNode } from "./fake-dom.js";
+import { localizeMarkup, setLang, UI_STRINGS } from "../web/i18n.js";
 
 const doc = new FakeDocument();
 (globalThis as Record<string, unknown>).document = doc;
@@ -148,8 +149,24 @@ describe("Graph size selector (TE-0882)", () => {
       "full",
     ]);
     expect(String(select.value)).toBe("80");
-    expect(select.getAttribute("title")).toContain("full can be slow");
+    const title = String(select.getAttribute("title"));
+    expect(title).toBe("most nodes the graph draws — the rest fold into a '+N more' node; full draws all nodes and can be slow");
+    expect(title.indexOf("the rest fold into")).toBeLessThan(title.indexOf("full draws all nodes"));
     expect(paths[0]).toBe("/api/graph");
+  });
+
+  it("keeps the Arabic strings aligned with the mounted English strings", () => {
+    const help = "most nodes the graph draws — the rest fold into a '+N more' node; full draws all nodes and can be slow";
+    expect(UI_STRINGS.mostNodesGraph.en).toBe(help);
+    expect(UI_STRINGS.nodes350.en).toBe("350 nodes");
+    setLang("ar");
+    try {
+      const localized = localizeMarkup(`<select title="${help}"><option>350 nodes</option></select>`);
+      expect(localized).toContain(`title="${UI_STRINGS.mostNodesGraph.ar}"`);
+      expect(localized).toContain(`>${UI_STRINGS.nodes350.ar}<`);
+    } finally {
+      setLang("en");
+    }
   });
 
   it("sends max=350 after the 350 nodes choice and the unlimited mode after full", async () => {
