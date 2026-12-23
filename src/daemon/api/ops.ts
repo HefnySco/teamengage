@@ -168,7 +168,7 @@ import {
   type UnblocksOn,
 } from "../pack.js";
 import { JobStore } from "../../core/ops/job.js";
-import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
+import { renderGraphData, renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import {
   MAX_AI_BOUNCES,
   availableActions,
@@ -7332,6 +7332,10 @@ export class WorkspaceOps {
 
   graph(opts: MermaidOpts): string {
     return renderMermaid(this.index, { ...opts, autoAcceptAt: (it) => this.autoAcceptAt(it) });
+  }
+
+  graphData(opts: MermaidOpts) {
+    return renderGraphData(this.index, { ...opts, autoAcceptAt: (it) => this.autoAcceptAt(it) });
   }
 
   /** All descendant ids of an item (children recursively, parent-cycle safe). */

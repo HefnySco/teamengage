@@ -1286,6 +1286,149 @@ describe("graph search", () => {
     expect(all.titles[ids[2]]).toBe("kind idea");
     expect(all.titles[ids[6]]).toBe("kind tagged");
   });
+
+  it("/api/graph/data returns deterministic structured nodes and edges", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "epic", title: "structured data plan", tier: "light" },
+        { type: "task", title: "structured data base", parent: "#0", tier: "standard" },
+        { type: "task", title: "structured data top", parent: "#0", depends_on: ["#1"], tier: "heavy" },
+        { type: "bug", title: "structured data problem", found_by: ["#1"] },
+      ],
+      human,
+    );
+    type Reply = {
+      count: number;
+      shown: number;
+      hidden: number;
+      highlight: string[];
+      nodes: Array<{
+        id: string;
+        title: string;
+        kind: string;
+        status: string;
+        tier?: string;
+        parent?: string;
+        plan_progress?: { done: number; total: number };
+      }>;
+      edges: Array<{ id: string; source: string; target: string; relation: string }>;
+    };
+    const g = async (qs: string) => (await (await api(`/api/graph/data?${qs}`)).json()) as Reply;
+
+    const first = await g(`under=${ids[0]}`);
+    const second = await g(`under=${ids[0]}`);
+    expect(second).toEqual(first);
+    expect(first.count).toBe(4);
+    expect(first.shown).toBe(4);
+    expect(first.hidden).toBe(0);
+
+    const nodes = new Map(first.nodes.map((node) => [node.id, node]));
+    expect(nodes.get(ids[0])).toMatchObject({
+      title: "structured data plan",
+      kind: "plan",
+      status: "draft",
+      tier: "light",
+      plan_progress: { done: 0, total: 2 },
+    });
+    expect(nodes.get(ids[1])).toMatchObject({
+      title: "structured data base",
+      kind: "task",
+      status: "draft",
+      tier: "standard",
+      parent: ids[0],
+    });
+    expect(nodes.get(ids[1])?.plan_progress).toBeUndefined();
+    expect(nodes.get(ids[2])?.tier).toBe("heavy");
+    expect(nodes.get(ids[3])?.kind).toBe("bug");
+
+    expect(first.edges).toHaveLength(4);
+    expect(first.edges).toEqual(
+      expect.arrayContaining([
+        { id: `depends_on:${ids[1]}->${ids[2]}`, source: ids[1], target: ids[2], relation: "depends_on" },
+        { id: `parent:${ids[0]}->${ids[1]}`, source: ids[0], target: ids[1], relation: "parent" },
+        { id: `parent:${ids[0]}->${ids[2]}`, source: ids[0], target: ids[2], relation: "parent" },
+        { id: `found_by:${ids[1]}->${ids[3]}`, source: ids[1], target: ids[3], relation: "found_by" },
+      ]),
+    );
+  });
+
+  it("/api/graph/data follows filter, linked, root and depth like /api/graph", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "task", title: "datafox base" },
+        { type: "task", title: "datafox top", depends_on: ["#0"], domains: ["datafoxdom"] },
+        { type: "task", title: "datalion after", depends_on: ["#1"] },
+      ],
+      human,
+    );
+    type Reply = {
+      count: number;
+      shown: number;
+      hidden: number;
+      highlight: string[];
+      nodes: Array<{ id: string }>;
+      edges: Array<{ source: string; target: string; relation: string }>;
+    };
+    const g = async (qs: string) => (await (await api(`/api/graph/data?${qs}`)).json()) as Reply;
+    const nodeIds = (r: Reply) => new Set(r.nodes.map((node) => node.id));
+
+    const filtered = await g("q=datafox");
+    expect(filtered.count).toBe(2);
+    expect(nodeIds(filtered)).toEqual(new Set([ids[0], ids[1]]));
+    expect((await g("domain=datafoxdom")).count).toBe(1);
+
+    const linked = await g("q=datafox%20top&linked=1");
+    expect(linked.count).toBe(1);
+    expect(nodeIds(linked)).toEqual(new Set(ids));
+    expect(linked.highlight).toEqual([ids[1]]);
+    expect(linked.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ source: ids[0], target: ids[1], relation: "depends_on" }),
+        expect.objectContaining({ source: ids[1], target: ids[2], relation: "depends_on" }),
+      ]),
+    );
+
+    const empty = await g("q=no-such-datafox&linked=1");
+    expect(empty).toMatchObject({ count: 0, shown: 0, hidden: 0, highlight: [], nodes: [], edges: [] });
+
+    const rootOnly = await g(`root=${ids[1]}&depth=0`);
+    expect(nodeIds(rootOnly)).toEqual(new Set([ids[1]]));
+    const oneStep = await g(`root=${ids[1]}&depth=1`);
+    expect(nodeIds(oneStep)).toEqual(new Set(ids));
+  });
+
+  it("/api/graph/data folds hidden nodes with max and sends no synthetic node", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const children = Array.from({ length: 10 }, (_, n) => ({
+      type: "task",
+      title: `data cap part ${n + 1}`,
+      parent: "#0",
+    }));
+    const { ids } = await store.createItems([{ type: "epic", title: "data cap plan" }, ...children], human);
+    type Reply = {
+      count: number;
+      shown: number;
+      hidden: number;
+      nodes: Array<{ id: string }>;
+    };
+    const g = async (qs: string) => (await (await api(`/api/graph/data?${qs}`)).json()) as Reply;
+
+    const capped = await g(`under=${ids[0]}&max=10`);
+    expect(capped.count).toBe(11);
+    expect(capped.shown).toBe(10);
+    expect(capped.hidden).toBe(1);
+    expect(capped.nodes).toHaveLength(10);
+    expect(capped.nodes.some((node) => node.id === "more")).toBe(false);
+
+    const all = await g(`under=${ids[0]}&max=all`);
+    expect(all.shown).toBe(11);
+    expect(all.hidden).toBe(0);
+  });
 });
 
 describe("TE-0259 stranded question", () => {

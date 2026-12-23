@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Index } from "../index/index.js";
-import { renderMermaid, type MermaidOpts, type ItemKind } from "./mermaid.js";
+import { renderGraphData, renderMermaid, type MermaidOpts, type ItemKind } from "./mermaid.js";
 
 let dir: string;
 let plans: string;
@@ -262,6 +262,43 @@ describe("renderMermaid", () => {
     expect(titles["GL-1001"]).toBe(longTitle(1));
     expect(titles["AA-1000"]).toBe(longTitle(0));
     expect(titles["GL-1501"]).toBeUndefined(); // folded into '+1 more'
+  });
+
+  it("renders deterministic structured data with node fields and relation edges", () => {
+    const opts: MermaidOpts = {
+      autoAcceptAt: (i) => (i.meta.id === "GL-0004" ? "2099-01-01T00:00:00Z" : undefined),
+    };
+    const data = renderGraphData(idx, opts);
+    expect(data).toEqual(renderGraphData(idx, opts));
+    expect(data.shown).toBe(11);
+    expect(data.hidden).toBe(0);
+
+    const nodes = new Map(data.nodes.map((node) => [node.id, node]));
+    expect(nodes.get("TE-0001")).toMatchObject({
+      title: "TE-0001",
+      kind: "plan",
+      status: "draft",
+      plan_progress: { done: 1, total: 2 },
+    });
+    expect(nodes.get("GL-0001")).toMatchObject({
+      title: "GL-0001",
+      kind: "task",
+      status: "done",
+      tier: "light",
+      parent: "TE-0001",
+    });
+    expect(nodes.get("GL-0004")?.ai_review).toEqual({ verdict: "ok", needs_human: true });
+    expect(nodes.get("GL-0004")?.auto_accept_at).toBe("2099-01-01T00:00:00Z");
+    expect(nodes.get("GL-0005")?.ai_review).toEqual({ verdict: "issues", needs_human: false });
+    expect(nodes.get("GL-0005")?.auto_accept_at).toBeUndefined();
+
+    expect(data.edges).toEqual(
+      expect.arrayContaining([
+        { id: "depends_on:GL-0001->GL-0002", source: "GL-0001", target: "GL-0002", relation: "depends_on" },
+        { id: "parent:TE-0001->GL-0002", source: "TE-0001", target: "GL-0002", relation: "parent" },
+        { id: "found_by:GL-0002->GL-0006", source: "GL-0002", target: "GL-0006", relation: "found_by" },
+      ]),
+    );
   });
 
   it("output parses as a real mermaid flowchart (CR-0010)", async () => {

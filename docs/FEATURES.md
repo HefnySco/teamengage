@@ -134,6 +134,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/glossary` | core/pack/glossary.test.ts › "every status, type, tier, verdict, human action and page has an entry" |
 | `GET /api/next` | daemon/api/api.test.ts › "role picks next's pool: reviewer sees others' submissions, no role sees ready items" |
 | `GET /api/graph` | daemon/api/api.test.ts › "under=<epic> scopes the graph to the plan subtree — no ancestors or outside dependents" |
+| `GET /api/graph/data` — deterministic structured nodes and edges for the same graph query, with count, shown, hidden and direct-search highlights | daemon/api/api.test.ts › "/api/graph/data returns deterministic structured nodes and edges" · "/api/graph/data follows filter, linked, root and depth like /api/graph" · "/api/graph/data folds hidden nodes with max and sends no synthetic node" |
 | `GET /api/findings` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `GET /api/sessions` | daemon/api/api.test.ts › "/api/sessions lists live sessions with their role" · "sessions list each live session's held items (GL-0329)" |
 | `GET /api/claims` | daemon/api/api.test.ts › "GET /api/claims serves the live claim records (TE-0266)" |

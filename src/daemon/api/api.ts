@@ -103,7 +103,7 @@ import {
 import type { GlossaryEntry } from "../../core/pack/schema.js";
 import type { Finding } from "../../core/validate/validate.js";
 import type { Message } from "../store/mail.js";
-import type { ItemKind } from "../../core/mermaid/mermaid.js";
+import type { ItemKind, MermaidOpts } from "../../core/mermaid/mermaid.js";
 import type { Ambiguity } from "../../import/import.js";
 
 /**
@@ -173,6 +173,64 @@ function opsFor(ctx: DaemonCtx, ws?: string): WorkspaceOps {
   // TE-0704: findings + mirror resolve `ws:ID` refs across the loaded set
   ops.workspaces = ctx.workspaces;
   return ops;
+}
+
+type GraphRequest = {
+  count: number;
+  opts: MermaidOpts;
+  empty: boolean;
+};
+
+function graphRequest(ops: WorkspaceOps, q: Record<string, string>): GraphRequest {
+  const filter = {
+    status: (q.status || undefined) as never,
+    project: q.project || undefined,
+    domain: q.domain || undefined,
+    q: q.q || undefined,
+  };
+  // max=<n>|all — node cap for the render (default 80, ceiling 20000)
+  const maxNodes =
+    q.max === "all"
+      ? Number.POSITIVE_INFINITY
+      : q.max
+        ? Math.min(Math.max(Number(q.max) || 80, 10), 20000)
+        : 80;
+  // under=<id>: the plan's own subtree — a root-search would also pull in
+  // the epic's ancestors and dependents, which is not the plan's graph
+  if (q.under) {
+    const root = ops.item(q.under).meta.id;
+    const scope = new Set([root, ...ops.descendants(root)]);
+    // problems found in the plan or any part join the graph — they sit
+    // outside the subtree but the problems chip counts them (DE-0134)
+    for (const nid of [...scope]) {
+      for (const f of ops.item(nid).found_here) scope.add(f.id);
+    }
+    return {
+      count: ops.query(filter).filter((i) => scope.has(i.meta.id)).length,
+      opts: { roots: [...scope], depth: 0, filter, maxNodes },
+      empty: false,
+    };
+  }
+  // linked=1: the matches plus everything one step away (deps, dependents,
+  // parent/children), whatever their status or text
+  if (q.linked === "1" && (filter.q || filter.domain || filter.status || filter.project)) {
+    const hits = ops.query(filter).map((i) => i.meta.id);
+    return {
+      count: hits.length,
+      opts: { roots: hits, depth: 1, maxNodes, highlight: hits },
+      empty: hits.length === 0,
+    };
+  }
+  return {
+    count: ops.query(filter).length,
+    opts: {
+      roots: q.root ? [q.root] : undefined,
+      depth: q.depth ? Number(q.depth) : undefined,
+      filter,
+      maxNodes,
+    },
+    empty: false,
+  };
 }
 
 /** TE-0795: the registered workspace a name resolves to — exact, then case-insensitive. */
@@ -2096,19 +2154,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const q = req.query as Record<string, string>;
       const ops = opsFor(ctx, q.ws);
-      const filter = {
-        status: (q.status || undefined) as never,
-        project: q.project || undefined,
-        domain: q.domain || undefined,
-        q: q.q || undefined,
-      };
-      // max=<n>|all — node cap for the render (default 80, ceiling 20000)
-      const maxNodes =
-        q.max === "all"
-          ? Number.POSITIVE_INFINITY
-          : q.max
-            ? Math.min(Math.max(Number(q.max) || 80, 10), 20000)
-            : 80;
+      const request = graphRequest(ops, q);
       // kinds: id → kind of every shown node (TE-0276) — the web graph turns
       // it into a per-node tooltip naming the type (the ItemKindIcon text);
       // tiers is the same decoration channel for the board's L/S/H chip, and
@@ -2116,54 +2162,29 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const kinds: Record<string, ItemKind> = {};
       const tiers: Record<string, string> = {};
       const titles: Record<string, string> = {};
-      // under=<id>: the plan's own subtree — a root-search would also pull in
-      // the epic's ancestors and dependents, which is not the plan's graph
-      if (q.under) {
-        const root = ops.item(q.under).meta.id;
-        const scope = new Set([root, ...ops.descendants(root)]);
-        // problems found in the plan or any part join the graph — they sit
-        // outside the subtree but the problems chip counts them (DE-0134)
-        for (const nid of [...scope]) {
-          for (const f of ops.item(nid).found_here) scope.add(f.id);
-        }
-        return {
-          count: ops.query(filter).filter((i) => scope.has(i.meta.id)).length,
-          kinds,
-          tiers,
-          titles,
-          mermaid: ops.graph({ roots: [...scope], depth: 0, filter, maxNodes, kinds, tiers, titles }),
-        };
-      }
-      // linked=1: the matches plus everything one step away (deps, dependents,
-      // parent/children), whatever their status or text
-      if (q.linked === "1" && (filter.q || filter.domain || filter.status || filter.project)) {
-        const hits = ops.query(filter).map((i) => i.meta.id);
-        return {
-          count: hits.length,
-          kinds,
-          tiers,
-          titles,
-          mermaid: hits.length
-            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds, tiers, titles, highlight: hits })
-            : 'flowchart LR\n  none["no matches"]',
-        };
-      }
-      const count = ops.query(filter).length;
       return {
-        count,
+        count: request.count,
         kinds,
         tiers,
         titles,
-        mermaid: ops.graph({
-          roots: q.root ? [q.root] : undefined,
-          depth: q.depth ? Number(q.depth) : undefined,
-          filter,
-          maxNodes,
-          kinds,
-          tiers,
-          titles,
-        }),
+        mermaid: request.empty
+          ? 'flowchart LR\n  none["no matches"]'
+          : ops.graph({ ...request.opts, kinds, tiers, titles }),
       };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  app.get("/api/graph/data", async (req, reply) => {
+    try {
+      const q = req.query as Record<string, string>;
+      const ops = opsFor(ctx, q.ws);
+      const request = graphRequest(ops, q);
+      if (request.empty) {
+        return { count: request.count, shown: 0, hidden: 0, highlight: [], nodes: [], edges: [] };
+      }
+      return { count: request.count, ...ops.graphData(request.opts) };
     } catch (e) {
       return sendErr(reply, e);
     }

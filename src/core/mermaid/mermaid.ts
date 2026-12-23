@@ -37,8 +37,41 @@ export interface MermaidOpts {
 // feature, bug, task.
 export type ItemKind = string;
 
+export type GraphRelation = string;
+
+export interface GraphDataNode {
+  id: string;
+  title: string;
+  kind: ItemKind;
+  status: string;
+  tier?: string;
+  parent?: string;
+  plan_progress?: { done: number; total: number };
+  ai_review?: { verdict: string; needs_human: boolean };
+  auto_accept_at?: string;
+}
+
+export interface GraphDataEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: GraphRelation;
+}
+
+export interface GraphData {
+  shown: number;
+  hidden: number;
+  highlight: string[];
+  nodes: GraphDataNode[];
+  edges: GraphDataEdge[];
+}
+
 /** The pack's problem type — its domain tag also marks a problem item. */
 const PROBLEM_TYPE = PACK.types.find((t) => t.problem)?.id ?? "";
+
+const BLOCKING_RELATION = PACK.relations?.find((r) => r.blocks !== undefined)?.id ?? "";
+const CHILD_RELATION = PACK.relations?.find((r) => r.child !== undefined)?.id ?? "";
+const ORIGIN_RELATION = PACK.relations?.find((r) => r.derives === "found_here")?.id ?? "";
 
 export function itemKind(it: IndexedItem): ItemKind {
   const spec = typeSpec(PACK, it.meta.type);
@@ -169,6 +202,59 @@ function collect(index: Index, opts: MermaidOpts): Set<string> {
   return out;
 }
 
+type CollectedEdge = GraphDataEdge & { line: string };
+
+function edgeId(relation: GraphRelation, source: string, target: string): string {
+  return `${relation}:${source}->${target}`;
+}
+
+function edgeLine(edge: GraphDataEdge): string {
+  const arrow = edge.relation === CHILD_RELATION ? "-.->" : edge.relation === ORIGIN_RELATION ? "==>" : "-->";
+  return `  ${nodeId(edge.source)} ${arrow} ${nodeId(edge.target)}`;
+}
+
+function addCollectedEdge(edges: CollectedEdge[], relation: GraphRelation, source: string, target: string): void {
+  const edge = { id: edgeId(relation, source, target), source, target, relation };
+  edges.push({ ...edge, line: edgeLine(edge) });
+}
+
+function collectGraph(index: Index, opts: MermaidOpts): { shown: string[]; hidden: number; edges: CollectedEdge[] } {
+  const max = opts.maxNodes ?? 40;
+  const all = [...collect(index, opts)];
+  // a scoped walk visits nearest-first — keep that order so the cap folds the
+  // periphery into '+N more', not whatever ids happen to sort last
+  if (!opts.roots?.length) all.sort();
+  const shown = all.slice(0, max);
+  const hidden = all.length - shown.length;
+  const shownSet = new Set(shown);
+  const edges: CollectedEdge[] = [];
+  for (const id of shown) {
+    const it = index.items.get(id)!;
+    for (const dep of it.meta.depends_on) {
+      try {
+        const p = parseItemRef(dep);
+        if (!p.workspace && shownSet.has(p.id)) addCollectedEdge(edges, BLOCKING_RELATION, p.id, id);
+      } catch { /* ignore */ }
+    }
+    if (it.meta.parent) {
+      try {
+        const p = parseItemRef(it.meta.parent);
+        if (!p.workspace && shownSet.has(p.id)) addCollectedEdge(edges, CHILD_RELATION, p.id, id);
+      } catch { /* ignore */ }
+    }
+    // found_by: a thick edge from the finding item to the problem — distinct
+    // from depends_on (solid) and parent (dotted)
+    for (const ref of it.meta.found_by ?? []) {
+      try {
+        const p = parseItemRef(ref);
+        if (!p.workspace && shownSet.has(p.id)) addCollectedEdge(edges, ORIGIN_RELATION, p.id, id);
+      } catch { /* ignore */ }
+    }
+  }
+  edges.sort((a, b) => (a.line < b.line ? -1 : a.line > b.line ? 1 : 0));
+  return { shown, hidden, edges };
+}
+
 // board/inbox vocabulary: AI ✓ | AI ✗ (+ ⚑ needs_human) + ⏱ auto-accept armed
 function reviewMark(it: IndexedItem, opts: MermaidOpts): string {
   const rv = it.meta.ai_review;
@@ -194,15 +280,10 @@ function compactTitle(title: string, characters: number): string {
 }
 
 export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
-  const max = opts.maxNodes ?? 40;
   const highlight = new Set(opts.highlight ?? []);
-  const all = [...collect(index, opts)];
-  // a scoped walk visits nearest-first — keep that order so the cap folds the
-  // periphery into '+N more', not whatever ids happen to sort last
-  if (!opts.roots?.length) all.sort();
-  const shown = all.slice(0, max);
-  const hidden = all.length - shown.length;
-  const shownSet = new Set(shown);
+  const collected = collectGraph(index, opts);
+  const shown = collected.shown;
+  const hidden = collected.hidden;
   const titleLimit = titleCharacters(shown.length);
   const fullDetail = titleLimit === Number.POSITIVE_INFINITY;
 
@@ -234,34 +315,48 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
   }
   if (hidden > 0) lines.push(`  more["+${hidden} more"]:::${FALLBACK_STATUS}`);
 
-  const edges: string[] = [];
-  for (const id of shown) {
-    const it = index.items.get(id)!;
-    for (const dep of it.meta.depends_on) {
-      try {
-        const p = parseItemRef(dep);
-        if (!p.workspace && shownSet.has(p.id)) edges.push(`  ${nodeId(p.id)} --> ${nodeId(id)}`);
-      } catch { /* ignore */ }
-    }
-    if (it.meta.parent) {
-      try {
-        const p = parseItemRef(it.meta.parent);
-        if (!p.workspace && shownSet.has(p.id)) edges.push(`  ${nodeId(p.id)} -.-> ${nodeId(id)}`);
-      } catch { /* ignore */ }
-    }
-    // found_by: a thick edge from the finding item to the problem — distinct
-    // from depends_on (solid) and parent (dotted)
-    for (const ref of it.meta.found_by ?? []) {
-      try {
-        const p = parseItemRef(ref);
-        if (!p.workspace && shownSet.has(p.id)) edges.push(`  ${nodeId(p.id)} ==> ${nodeId(id)}`);
-      } catch { /* ignore */ }
-    }
-  }
-  lines.push(...edges.sort());
+  lines.push(...collected.edges.map((edge) => edge.line));
   lines.push(...epicClasses);
   const searchHitIds = shown.filter((id) => highlight.has(id)).map(nodeId).sort();
   if (searchHitIds.length) lines.push(`  class ${searchHitIds.join(",")} searchHit`);
   lines.push(CLASS_DEFS + (searchHitIds.length ? `\n  classDef searchHit stroke:#d63384,stroke-width:3px` : ""));
   return lines.join("\n") + "\n";
+}
+
+export function renderGraphData(index: Index, opts: MermaidOpts = {}): GraphData {
+  const collected = collectGraph(index, opts);
+  const nodes = collected.shown.map((id) => {
+    const it = index.items.get(id)!;
+    const node: GraphDataNode = {
+      id,
+      title: metaTitleText(it.meta),
+      kind: itemKind(it),
+      status: it.meta.status,
+    };
+    if (it.meta.tier) node.tier = it.meta.tier;
+    if (it.meta.parent) node.parent = it.meta.parent;
+    const progress = index.planProgress(id);
+    if (progress) node.plan_progress = progress;
+    if (it.meta.ai_review) {
+      node.ai_review = {
+        verdict: it.meta.ai_review.verdict,
+        needs_human: it.meta.ai_review.needs_human === true,
+      };
+    }
+    const autoAcceptAt = opts.autoAcceptAt?.(it);
+    if (autoAcceptAt) node.auto_accept_at = autoAcceptAt;
+    return node;
+  });
+  return {
+    shown: nodes.length,
+    hidden: collected.hidden,
+    highlight: [...new Set(opts.highlight ?? [])],
+    nodes,
+    edges: collected.edges.map((edge) => ({
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      relation: edge.relation,
+    })),
+  };
 }
