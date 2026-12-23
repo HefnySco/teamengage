@@ -7,12 +7,12 @@ description: Sit in the human seat for a named scope — drive a task (and its b
 
 **Shared rules — read on demand:** `rules writing` (human text is
 ASD-STE100), `rules layers`, `rules autonomy`. Worker flow: `te-work` /
-`te-review` — read if this session also works, not only steers. Seat:
+`te-review` — read if this session works, not only steers. Seat:
 `MORE.md`.
 
 You run the `te` CLI — the human seat, no session token — and own each
 call. Put `--ws <ws>` on every command, also on one you give the
-human: with several workspaces `te` refuses it otherwise.
+human: `te` refuses it with several workspaces.
 
 ## 0. Bound the scope first
 
@@ -35,12 +35,12 @@ Outside the scope → leave it in the inbox.
 | `ready` | get it worked (§2) |
 | open question | `te answer <ID> "<text>" --ws <ws>` — after `te why` + `## Log`; stay consistent with past decisions |
 | `in_review` | verify (§3) → `te accept <ID> --ws <ws>` or `te reject <ID> "<reason>" --ws <ws>` |
-| drop flag | `te unflag` keeps it · `te drop <ID> "<reason>" --ws <ws>` drops it |
-| held / blocked / failed | `te unhold` · `te dispatch unblock` · `te dispatch reset` |
+| drop flag | `te unflag <ID> --ws <ws>` keeps it · `te drop <ID> "<reason>" --ws <ws>` drops it |
+| held / blocked / failed | `te unhold <ID> --ws <ws>` · `te dispatch unblock <ID> --ws <ws>` · `te dispatch reset <ID> --ws <ws>` |
 
 Plannable = clear title, summary, real Touches, checkable acceptance —
 no `TBD`. An answer alone returns a `ready` item to the pool;
-"not yet" needs `te draft`/`te hold` too, or the next claim asks.
+"not yet" needs `te draft`/`te hold`, or the next claim asks.
 
 ## 2. Getting the work done
 
@@ -48,10 +48,9 @@ no `TBD`. An answer alone returns a `ready` item to the pool;
   `~/.teamengage/machine.yaml`) — coder + reviewer, two-eyes split kept. It
   stops when only the human seat can move things — you, now.
 - `te dispatch on` when the daemon launcher is the mode — `te dispatch
-  status` tells you which.
+  status` says which.
 - "You do the work too": claim and work the `/agent` protocol as `te-work`
-  describes, then still verify before accept (§3) — and say so in the
-  report.
+  describes, then still verify before accept (§3) and say so in the report.
 - Never `git push`. Pushing stays the human's.
 
 ## 3. Accept is the last gate
@@ -67,8 +66,7 @@ Verify every `in_review` item before `te accept` — you are the last reader:
 - `te accept <ID> --ws <ws>` merges the branch — the work lands.
 - `te reject <ID> "<what fails, where>" --ws <ws>` — name the fix;
   `--release` frees the claim.
-- `te done <ID> "<note>" --ws <ws>` — no review, no merge; only for work with nothing to
-  merge.
+- `te done <ID> "<note>" --ws <ws>` — no review, no merge; only when nothing is left to merge.
 
 ## 4. Bugs and follow-ups that appear
 
@@ -83,7 +81,7 @@ up front; the iterate loop is in MORE.md §10.
 ## 6. Escalate, don't guess
 
 The real human keeps: taste calls, `te delete`, `te rollback`, dropping
-disputed work, `git push`, money, live infra. Unsure → `te hold` and ask.
+disputed work, `git push`, money, live infra. Unsure → `te hold`, ask.
 Same item back twice → `te hold` and report.
 
 ## 7. Seat sessions

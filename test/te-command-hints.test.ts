@@ -124,7 +124,7 @@ describe("source guard", () => {
   // the human's item commands; prose such as "te verify results" names no
   // item, so the guard looks for a command followed by an operand
   const COMMAND =
-    /\bte (?:done|accept|reject|approve|hold|unhold|draft|drop|answer|unflag|deps|mirror|verify|release)(?: again\b| after\b| \$\{| <|`|"|')/;
+    /\bte (?:done|accept|reject|approve|hold|unhold|draft|drop|answer|unflag|deps|mirror|verify|release|renumber|delete|delay|rollback|tell|star|dispatch|archive|attach|detach|dismiss|feature|found-by|key|relate|remind|reparent|set|snooze|supersede|tier|show)(?: again\b| after\b| \$\{| <|`|"|')/;
 
   const offenders = (text: string) =>
     text
@@ -137,6 +137,7 @@ describe("source guard", () => {
     expect(offenders("  : `if no code change was intended, run te done ${id}; or`;")).toHaveLength(1);
     expect(offenders('  ).withNext("te verify");')).toHaveLength(1);
     expect(offenders("  `result is stale — run te verify again`,")).toHaveLength(1);
+    expect(offenders("  renumber = `te renumber ${id} ${next}`;")).toHaveLength(1);
     expect(offenders("  // run `te mirror <ref>`")).toHaveLength(0);
   });
 

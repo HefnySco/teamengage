@@ -23,6 +23,7 @@ import { isLiveLockRecord, listLockFiles, lockOrderKey, locksDirOf, parseLockTex
 import { OpsError } from "../../core/ops/job.js";
 import { hasRef, mirrorNotMounted, missingLocalRemotePath, repoMirrors } from "./mirror.js";
 import { globToRegExp } from "../../core/files/source.js";
+import { teCommand } from "../../core/address/te-command.js";
 
 
 /**
@@ -1521,7 +1522,7 @@ export async function planClashes(wsr: WorkspaceRuntime, remoteRef: string): Pro
     let renumber: string | undefined;
     if (id) {
       const { allocateId, idPrefix } = await import("../../core/address/refs.js");
-      renumber = `te renumber ${id} ${allocateId(idPrefix(id), allIds)}`;
+      renumber = teCommand(`renumber ${id} ${allocateId(idPrefix(id), allIds)}`, wsr.ws.config.name);
     }
     out.push({
       kind: record ? "item" : "file",
