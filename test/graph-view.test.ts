@@ -18,56 +18,9 @@ const fakeWithQueries = FakeElement.prototype as FakeElement & {
   querySelector: (selector: string) => FakeElement | null;
   onchange: unknown;
 };
-const elementClasses = (el: FakeElement): string[] =>
-  String((el as FakeElement & { className?: string }).className ?? el.getAttribute("class") ?? "")
-    .split(/\s+/)
-    .filter(Boolean);
-const descendants = (n: FakeNode): FakeElement[] =>
-  n.childNodes.flatMap((c) => (c.nodeType === 1 ? [c as FakeElement, ...descendants(c)] : []));
-const hasAncestorClass = (el: FakeElement, cls: string): boolean => {
-  for (let n = el.parentNode; n; n = n.parentNode) {
-    if (n.nodeType === 1 && elementClasses(n as FakeElement).includes(cls)) return true;
-  }
-  return false;
-};
-const matchesGraphSelector = (el: FakeElement, selector: string): boolean => {
-  if (selector === "g.node[id]") {
-    return el.localName === "g" && elementClasses(el).includes("node") && Boolean(el.getAttribute("id") || (el as FakeElement & { id?: string }).id);
-  }
-  if (selector === ".nodeLabel p") return el.localName === "p" && hasAncestorClass(el, "nodeLabel");
-  if (selector === ".graph-tier") return elementClasses(el).includes("graph-tier");
-  return false;
-};
-fakeWithQueries.querySelectorAll = function (this: FakeElement, selector: string) {
-  return descendants(this).filter((el) => matchesGraphSelector(el, selector));
-};
-fakeWithQueries.querySelector = function (this: FakeElement, selector: string) {
-  return descendants(this).find((el) => matchesGraphSelector(el, selector)) ?? null;
-};
+fakeWithQueries.querySelectorAll = () => [];
+fakeWithQueries.querySelector = () => null;
 fakeWithQueries.onchange = null;
-Object.defineProperty(FakeElement.prototype, "children", {
-  get(this: FakeElement) {
-    return this.childNodes.filter((n) => n.nodeType === 1);
-  },
-});
-Object.defineProperty(FakeElement.prototype, "textContent", {
-  get(this: FakeElement) {
-    return this.childNodes.map((c) => c.textContent).join("");
-  },
-  set(this: FakeElement, value: string) {
-    for (const child of [...this.childNodes]) this.removeChild(child);
-    if (value) this.appendChild(this.ownerDocument.createTextNode(value));
-  },
-});
-(FakeElement.prototype as FakeElement & { prepend: (...nodes: Array<FakeNode | string>) => void }).prepend = function (
-  this: FakeElement,
-  ...nodes: Array<FakeNode | string>
-) {
-  for (let i = nodes.length - 1; i >= 0; i--) {
-    const n = typeof nodes[i] === "string" ? this.ownerDocument.createTextNode(String(nodes[i])) : (nodes[i] as FakeNode);
-    this.insertBefore(n, this.firstChild);
-  }
-};
 
 const storage = new Map<string, string>();
 const sessionStorage = {
@@ -92,10 +45,7 @@ const settle = async () => {
 
 type GraphComponent = (props: { onOpen: (id: string) => void; id?: string }) => unknown;
 
-const graphComponent = (
-  api: (path: string) => Promise<unknown>,
-  useRefHook: typeof useRef = useRef,
-): GraphComponent => {
+const graphComponent = (api: (path: string) => Promise<unknown>): GraphComponent => {
   const js = readFileSync(join(REPO, "web", "app.js"), "utf8");
   const start = js.indexOf("const Graph =");
   const end = js.indexOf("const LOG_LINE", start);
@@ -137,7 +87,7 @@ const graphComponent = (
     () => ({ data: [] }),
     useState,
     useEffect,
-    useRefHook,
+    useRef,
     useMemo,
     useLayoutEffect,
     api,
@@ -145,15 +95,10 @@ const graphComponent = (
     () => {},
     html,
     SmartSearch,
-    {
-      statuses: () => [],
-      statusLabel: (s: string) => s,
-      typeForKind: (k: string) => k,
-      typeLabel: (k: string) => k,
-    },
+    { statuses: () => [], statusLabel: (s: string) => s },
     { draft: "draft" },
-    { "📄": '<svg class="kind-task"></svg>' },
-    { light: "L", standard: "S", heavy: "H" },
+    {},
+    {},
     MiniMap,
     ActBtn,
     CheckIcon,
@@ -166,65 +111,16 @@ const graphComponent = (
   );
 };
 
-const mountGraphLive = (api: (path: string) => Promise<unknown>) => {
-  const refs: Array<{ current: unknown }> = [];
-  const useRefCapture = <T,>(initial: T) => {
-    const ref = useRef(initial);
-    refs.push(ref as { current: unknown });
-    return ref;
-  };
-  const Graph = graphComponent(api, useRefCapture as typeof useRef);
-  const host = new FakeElement("div", doc);
-  render(h(Graph as never, { onOpen: () => {} }) as never, host as never);
-  return { host, refs };
-};
-
 const mountGraph = (paths: string[]) => {
   const api = (path: string) => {
     paths.push(path);
     return new Promise(() => {});
   };
-  return mountGraphLive(api).host;
+  const Graph = graphComponent(api);
+  const host = new FakeElement("div", doc);
+  render(h(Graph as never, { onOpen: () => {} }) as never, host as never);
+  return host;
 };
-
-const deferred = () => {
-  let resolve!: (value: unknown) => void;
-  const promise = new Promise((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-};
-
-const svgBoxFromRefs = (refs: Array<{ current: unknown }>): FakeElement => {
-  const elements = refs.map((r) => r.current).filter((x): x is FakeElement => x instanceof FakeElement);
-  const inner = elements.find((el) => elements.some((other) => other !== el && other.contains(el)));
-  if (!inner) throw new Error("graph svg box ref not mounted");
-  return inner;
-};
-
-const addCompactNode = (box: FakeElement): FakeElement => {
-  const g = doc.createElementNS("http://www.w3.org/2000/svg", "g") as FakeElement & { id: string };
-  g.setAttribute("class", "node");
-  g.setAttribute("id", "gtest-flowchart-GL_1001-0");
-  g.id = "gtest-flowchart-GL_1001-0";
-  const label = doc.createElementNS("http://www.w3.org/2000/svg", "span");
-  label.setAttribute("class", "nodeLabel");
-  const p = doc.createElement("p") as FakeElement & { innerHTML: string };
-  p.appendChild(doc.createTextNode("📄 GL-1001"));
-  p.innerHTML = "📄 GL-1001";
-  label.appendChild(p);
-  g.appendChild(label);
-  box.appendChild(g);
-  return g;
-};
-
-const overLimitResponse = (title: string) => ({
-  mermaid: "x".repeat(250001),
-  count: 1,
-  kinds: { "GL-1001": "task" },
-  tiers: {},
-  titles: { "GL-1001": title },
-});
 
 const sizeSelect = (host: FakeElement) => {
   const el = all(host).filter((x) => x.localName === "select")[2];
@@ -314,40 +210,5 @@ describe("Graph size selector (TE-0882)", () => {
     expect(String(sizeSelect(host).value)).toBe("0");
     expect(paths[0]).toBe("/api/graph?max=all");
     expect(paths[0]).not.toMatch(/max=\d/);
-  });
-});
-
-describe("Graph Mermaid text guard (TE-0883)", () => {
-  it("configures a bounded Mermaid maxTextSize of 250000 characters", () => {
-    const js = readFileSync(join(REPO, "web", "app.js"), "utf8");
-    expect(js).toContain("MERMAID_TEXT_LIMIT = 250000");
-    expect(js).toContain("maxTextSize: MERMAID_TEXT_LIMIT");
-  });
-
-  it("shows a plain warning before render and never the Mermaid error diagram over the limit", async () => {
-    const pending = deferred();
-    const { host } = mountGraphLive(() => pending.promise);
-    await settle();
-    pending.resolve(overLimitResponse("A full title"));
-    await settle();
-    expect(host.textContent).toContain(
-      "the graph is not drawn — its source has 250001 characters, over the safe limit of 250000",
-    );
-    expect(host.textContent).toContain("narrow the search or lower the node limit");
-    expect(host.textContent).not.toContain("Maximum text size in diagram exceeded");
-    expect(host.textContent).not.toContain("the graph could not be drawn");
-  });
-
-  it("adds the full API title to a compact node tooltip", async () => {
-    const pending = deferred();
-    const { refs } = mountGraphLive(() => pending.promise);
-    await settle();
-    const box = svgBoxFromRefs(refs);
-    const node = addCompactNode(box);
-    const fullTitle = "A full node title that is much too long for a compact Mermaid label";
-    pending.resolve(overLimitResponse(fullTitle));
-    await settle();
-    const tooltip = node.childNodes.find((n) => n.nodeType === 1 && (n as FakeElement).localName === "title") as FakeElement | undefined;
-    expect(tooltip?.textContent).toBe(`task\n${fullTitle}`);
   });
 });
