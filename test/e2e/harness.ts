@@ -247,6 +247,33 @@ function walk(dir: string, rel: string, out: string[], skip: (rel: string) => bo
 }
 
 /**
+ * An untouched fixed-steward bootstrap record is constant noise in every
+ * step snapshot. Once it changes — paused, amended, used — it is state and
+ * the snapshot keeps it.
+ */
+function untouchedFixedSteward(root: string, rel: string): boolean {
+  if (!/^\.teamengage\/mandates\/M-\d+\.json$/.test(rel)) return false;
+  try {
+    const m = JSON.parse(readFileSync(join(root, rel), "utf8")) as {
+      fixed?: unknown;
+      state?: unknown;
+      scope?: unknown;
+      history?: unknown;
+    };
+    return (
+      typeof m.fixed === "string" &&
+      ["light", "full", "custom"].includes(m.fixed) &&
+      m.state === "active" &&
+      m.scope === "" &&
+      Array.isArray(m.history) &&
+      m.history.length === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The comparable state of the fake workspace: every file under the root
  * (except .git internals and the event log, which gets its own track), the
  * event log lines, and the bare remote's refs — all normalized. One big
@@ -256,7 +283,10 @@ export function captureState(root: string, scratch: string): string {
   const parts: string[] = ["## files\n"];
   const files: string[] = [];
   const skip = (r: string) =>
-    r === ".git" || r.startsWith(".git/") || r.startsWith(".teamengage/events");
+    r === ".git" ||
+    r.startsWith(".git/") ||
+    r.startsWith(".teamengage/events") ||
+    untouchedFixedSteward(root, r);
   walk(root, "", files, skip);
   for (const rel of files.sort()) {
     const text = readFileSync(join(root, rel), "utf8");

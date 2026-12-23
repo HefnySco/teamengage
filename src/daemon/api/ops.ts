@@ -3208,6 +3208,42 @@ export class WorkspaceOps {
   }
 
   /**
+   * Commit mandate files synchronously. Mandate writes are synchronous by
+   * design (the human action path reads them back at once), and the daemon
+   * start cannot await the store's async commit queue before it serves.
+   */
+  private commitMandateFilesSync(ids: string[], message: string): void {
+    const plansDir = this.wsr.ws.plansDir;
+    const gitRun = (cwd: string, args: string[]): string =>
+      execFileSync("git", ["-C", cwd, ...args], {
+        encoding: "utf8",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    let repoRoot: string;
+    try {
+      repoRoot = gitRun(plansDir, ["rev-parse", "--show-toplevel"]).trim();
+      if (!repoRoot) return;
+    } catch {
+      return; // no plans repo — the file write is the whole record here
+    }
+    try {
+      const run = (args: string[]): string => gitRun(repoRoot, args);
+      const rels = ids.map((id) => relative(repoRoot, join(plansDir, "mandates", `${id}.json`)));
+      run(["add", "--", ...rels]);
+      if (!this.wsr.ws.config.commit) return;
+      const staged = new Set(run(["diff", "--cached", "--name-only"]).split("\n").filter(Boolean));
+      const ours = rels.filter((p) => staged.has(p));
+      if (!ours.length) return;
+      run(["commit", "-m", message, "--", ...ours]);
+    } catch (e) {
+      process.stderr.write(
+        `teamengaged: mandate commit failed: ${String((e as Error).message ?? e).split("\n")[0]}\n`,
+      );
+    }
+  }
+
+  /**
    * TE-0800: the names the app:/group: dispatch-selector targets match —
    * every resolved App's declared keys (node id, repo, aliases;
    * lowercased — the case rule converts, never refuses), plus the
@@ -3528,6 +3564,34 @@ export class WorkspaceOps {
     // a mandate that cannot say what it covers is refused at propose
     parseDispatchFilter(input.scope.trim());
     return this.mandates.propose(input, by);
+  }
+
+  /** Create the fixed steward slots this workspace lacks — daemon start calls it once. */
+  ensureFixedStewards(by: { session: string; machine: string }): Mandate[] {
+    const before = new Set(this.mandates.list().filter((m) => m.fixed !== undefined).map((m) => m.id));
+    const fixed = this.mandates.ensureFixed(by);
+    const created = fixed.filter((m) => !before.has(m.id)).map((m) => m.id);
+    if (created.length) {
+      this.commitMandateFilesSync(created, `te: fixed stewards ${created.join(" ")}`);
+    }
+    return fixed;
+  }
+
+  /**
+   * Amend a fixed steward. The empty scope is valid here — it turns the
+   * steward off — but a non-empty one must parse before the record writes.
+   */
+  mandateAmend(
+    id: string,
+    input: { scope?: string; powers?: string[] },
+    by: { session: string; machine: string },
+  ): Mandate {
+    if (input.scope !== undefined && input.scope.trim() !== "") {
+      parseDispatchFilter(input.scope.trim());
+    }
+    const m = this.mandates.amend(id, input, by);
+    this.commitMandateFilesSync([m.id], `te: amend mandate ${m.id}`);
+    return m;
   }
 
   mandateConfirm(id: string): Mandate {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  Mandate as MandateSchema,
   type Mandate,
   mandateBudgetBreach,
   mandatePowerOf,
@@ -159,5 +160,20 @@ describe("mandateBudgetBreach", () => {
   it("trips max_cost", () => {
     const m = { ...base, budget: { max_cost: 5 }, cost: 5 };
     expect(mandateBudgetBreach(m, now)).toContain("max_cost");
+  });
+
+  it("a fixed steward accepts an empty scope, never ends on max_runs or max_hours, and keeps no_progress", () => {
+    const parsed = MandateSchema.parse({
+      ...base,
+      fixed: "light",
+      scope: "",
+      budget: { max_runs: 1, max_hours: 1 },
+      stop: { no_progress: 2 },
+      runs: 4,
+    });
+    expect(parsed.scope).toBe("");
+    expect(mandateBudgetBreach(parsed, now)).toBeNull();
+    expect(parsed.stop.no_progress).toBe(2);
+    expect(() => MandateSchema.parse({ ...base, scope: "" })).toThrow(/non-empty scope/);
   });
 });

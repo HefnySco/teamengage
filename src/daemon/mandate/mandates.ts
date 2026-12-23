@@ -3,13 +3,18 @@ import { join } from "node:path";
 import { allocateId, compareIds } from "../../core/address/refs.js";
 import type { Clock } from "../../core/clock/clock.js";
 import {
+  MANDATE_FIXED_POWERS,
+  MANDATE_FIXED_SLOTS,
   Mandate,
+  fixedMandateSlotOf,
   mandateBudgetBreach,
+  mandatePowerList,
   mandateProposalFields,
   type MandateActor,
+  type MandateHistoryEntry,
   type MandateProposal,
 } from "../../core/mandate/mandate.js";
-import { ConflictError, NotFoundError } from "../../core/model/errors.js";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { writeFileAtomicSync } from "../store/atomic.js";
 
 /**
@@ -87,6 +92,7 @@ export class MandateBook {
     const m: Mandate = {
       id,
       ...fields,
+      history: [],
       state: "proposed",
       runs: 0,
       cost: 0,
@@ -95,6 +101,116 @@ export class MandateBook {
     };
     this.write(m);
     return m;
+  }
+
+  /**
+   * Create one fixed steward slot, active from creation. A second record
+   * for the same slot is a conflict — the slot name is the identity.
+   */
+  createFixed(slotInput: string, by: MandateActor): Mandate {
+    const slot = fixedMandateSlotOf(slotInput);
+    if (!slot) {
+      throw new ValidationError(
+        `unknown fixed steward slot '${slotInput}' — slots are ${MANDATE_FIXED_SLOTS.join(", ")}`,
+      );
+    }
+    const existing = this.list().find((m) => m.fixed === slot);
+    if (existing) {
+      throw new ConflictError(`fixed steward slot '${slot}' already exists as ${existing.id}`);
+    }
+    const id = allocateId("M", this.list().map((m) => m.id));
+    const at = this.clock.iso();
+    const m: Mandate = {
+      id,
+      request: `fixed ${slot} steward`,
+      scope: "",
+      powers: [...MANDATE_FIXED_POWERS[slot]],
+      fixed: slot,
+      budget: {},
+      stop: {},
+      escalate: [],
+      history: [],
+      state: "active",
+      runs: 0,
+      cost: 0,
+      created_by: by,
+      created_at: at,
+      confirmed_at: at,
+    };
+    this.write(m);
+    return m;
+  }
+
+  /** Create any missing fixed steward slots and return all three in slot order. */
+  ensureFixed(by: MandateActor): Mandate[] {
+    const existing = this.list();
+    const out: Mandate[] = [];
+    for (const slot of MANDATE_FIXED_SLOTS) {
+      const found = existing.find((m) => m.fixed === slot);
+      if (found) {
+        out.push(found);
+        continue;
+      }
+      const created = this.createFixed(slot, by);
+      existing.push(created);
+      out.push(created);
+    }
+    return out;
+  }
+
+  /**
+   * Amend a fixed steward. Scope validation against the selector grammar is
+   * the caller's (ops) part; the record owns the slot rules and the audit
+   * write. Every accepted amend appends one entry per changed field.
+   */
+  amend(
+    id: string,
+    input: { scope?: string; powers?: string[] },
+    by: MandateActor,
+  ): Mandate {
+    const m = this.require(id);
+    if (m.fixed === undefined) {
+      throw new ForbiddenError(`mandate ${m.id} is not a fixed steward — amend changes fixed stewards only`);
+    }
+    if (input.scope === undefined && input.powers === undefined) {
+      throw new ValidationError("mandate amend needs scope or powers");
+    }
+    const scope = input.scope?.trim();
+    let powers: Mandate["powers"] | undefined;
+    if (input.powers !== undefined) {
+      if (m.fixed !== "custom") {
+        throw new ForbiddenError(
+          `fixed steward slot '${m.fixed}' keeps its powers — only the custom slot amends powers`,
+        );
+      }
+      powers = mandatePowerList(input.powers);
+    }
+    const at = this.clock.iso();
+    const additions: MandateHistoryEntry[] = [];
+    const next: Mandate = { ...m };
+    if (scope !== undefined) {
+      next.scope = scope;
+      additions.push({
+        field: "scope",
+        old_value: m.scope,
+        new_value: scope,
+        actor: by,
+        at,
+      });
+    }
+    if (powers !== undefined) {
+      next.powers = powers;
+      additions.push({
+        field: "powers",
+        old_value: m.powers,
+        new_value: powers,
+        actor: by,
+        at,
+      });
+    }
+    next.history = [...m.history, ...additions];
+    this.write(next);
+    return next;
   }
 
   /** proposed → active (confirmed_at starts the max_hours clock). */
@@ -134,9 +250,14 @@ export class MandateBook {
   }
 
   /** Any live state → ended. `reason` is the human's note; a budget stop
-   *  writes its own through recordUse. */
+   *  writes its own through recordUse. A fixed steward is permanent. */
   end(id: string, reason?: string): Mandate {
     const m = this.require(id);
+    if (m.fixed !== undefined) {
+      throw new ConflictError(
+        `fixed steward slot '${m.fixed}' cannot end — pause it or empty its scope to turn it off`,
+      );
+    }
     if (m.state === "ended") return m;
     const next = {
       ...m,

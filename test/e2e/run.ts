@@ -128,6 +128,45 @@ async function main(): Promise<number> {
           "\n",
       );
 
+      // the workspace has already absorbed the fixed-steward bootstrap —
+      // the daemon's creation path is covered elsewhere, and this scenario
+      // stays about the work loop rather than the one-time sync warning
+      const mandatesDir = join(ws, ".teamengage", "mandates");
+      mkdirSync(mandatesDir, { recursive: true });
+      const fixedSlots: Array<[string, string[]]> = [
+        ["light", ["answer", "approve"]],
+        ["full", ["answer", "approve", "accept"]],
+        ["custom", ["answer"]],
+      ];
+      fixedSlots.forEach(([slot, powers], index) => {
+        const id = `M-${String(index + 1).padStart(4, "0")}`;
+        const at = "2026-01-01T00:00:00.000Z";
+        writeFileSync(
+          join(mandatesDir, `${id}.json`),
+          `${JSON.stringify(
+            {
+              id,
+              request: `fixed ${slot} steward`,
+              scope: "",
+              powers,
+              fixed: slot,
+              budget: {},
+              stop: {},
+              escalate: [],
+              history: [],
+              state: "active",
+              runs: 0,
+              cost: 0,
+              created_by: { session: "daemon", machine: "e2e" },
+              created_at: at,
+              confirmed_at: at,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      });
+
       // the machine is pinned — job ids, event lines and claim files carry it
       mkdirSync(teDir, { recursive: true });
       writeFileSync(join(teDir, "machine.yaml"), "name: e2e\n");

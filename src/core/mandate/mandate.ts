@@ -31,6 +31,26 @@ export type MandatePower = (typeof MANDATE_POWERS)[number];
  */
 export const MANDATE_NEVER_POWERS = ["drop", "delete", "rollback", "push"] as const;
 
+/** The fixed steward slots every workspace carries — one permanent mandate each. */
+export const MANDATE_FIXED_SLOTS = ["light", "full", "custom"] as const;
+export type MandateFixedSlot = (typeof MANDATE_FIXED_SLOTS)[number];
+export const MandateFixedSlot = z.enum(MANDATE_FIXED_SLOTS);
+
+/** The powers a fixed steward starts with; only custom may change them later. */
+export const MANDATE_FIXED_POWERS: Record<MandateFixedSlot, MandatePower[]> = {
+  light: ["answer", "approve"],
+  full: ["answer", "approve", "accept"],
+  custom: ["answer"],
+};
+
+/** Case-convert a slot name — the case rule converts, never refuses. */
+export function fixedMandateSlotOf(value: string): MandateFixedSlot | undefined {
+  const slot = value.trim().toLowerCase();
+  return (MANDATE_FIXED_SLOTS as readonly string[]).includes(slot)
+    ? (slot as MandateFixedSlot)
+    : undefined;
+}
+
 /** `all` in escalate sends every powered action to the human. */
 export const MANDATE_ESCALATE_ALL = "all";
 
@@ -72,18 +92,38 @@ export const MandateActor = z.object({
 });
 export type MandateActor = z.infer<typeof MandateActor>;
 
-export const Mandate = z.object({
+/** One changed value in a mandate audit entry. */
+const MandateHistoryValue = z.union([z.string(), z.array(z.enum(MANDATE_POWERS))]);
+
+/**
+ * One amend in the mandate's audit trail. Scope and powers use the same
+ * shape so the board, the CLI and later stewards read one history format.
+ */
+export const MandateHistoryEntry = z.object({
+  field: z.enum(["scope", "powers"]),
+  old_value: MandateHistoryValue,
+  new_value: MandateHistoryValue,
+  actor: MandateActor,
+  at: z.string().min(1),
+});
+export type MandateHistoryEntry = z.infer<typeof MandateHistoryEntry>;
+
+const MandateRecord = z.object({
   /** M-NNNN — allocated per workspace, max+1 over mandates/*.json */
   id: z.string().regex(/^M-\d+$/),
   /** the human's (or steward's) request in their words */
   request: z.string().min(1),
-  /** a dispatch selector — the items the mandate covers ("*" = all) */
-  scope: z.string().min(1),
+  /** a dispatch selector — the items the mandate covers ("*" = all; "" turns a fixed steward off) */
+  scope: z.string(),
   powers: z.array(z.enum(MANDATE_POWERS)).min(1),
+  /** fixed steward slot — light, full or custom; absent on a one-off mandate */
+  fixed: MandateFixedSlot.optional(),
   budget: MandateBudget.default({}),
   stop: MandateStop.default({}),
   /** power names (or "all") that always go to the human, never the mandate */
   escalate: z.array(z.string()).default([]),
+  /** amend audit trail — old value, new value, actor and time */
+  history: z.array(MandateHistoryEntry).default([]),
   state: MandateState,
   /** mandated actions performed so far — the budget's run counter */
   runs: z.number().int().min(0).default(0),
@@ -96,6 +136,17 @@ export const Mandate = z.object({
   ended_reason: z.string().optional(),
   /** one-line human notice (the budget stop posts it to the inbox) */
   notice: z.string().optional(),
+});
+
+/** The empty scope belongs to a fixed steward only — it is how that steward turns off. */
+export const Mandate = MandateRecord.superRefine((m, ctx) => {
+  if (m.fixed === undefined && m.scope.trim() === "") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["scope"],
+      message: "a one-off mandate needs a non-empty scope",
+    });
+  }
 });
 export type Mandate = z.infer<typeof Mandate>;
 
@@ -111,6 +162,31 @@ export interface MandateProposal {
 
 const POWER_SET = new Set<string>(MANDATE_POWERS);
 const NEVER_SET = new Set<string>(MANDATE_NEVER_POWERS);
+
+/**
+ * Validate one powers list — propose and amend share the same unknown-power
+ * and never-power rules. Case converts before comparison.
+ */
+export function mandatePowerList(
+  input: string[],
+  emptyMessage = "mandate powers must name at least one power",
+): MandatePower[] {
+  const powers = [...new Set(input.map((x) => x.trim().toLowerCase()).filter(Boolean))];
+  if (!powers.length) throw new ValidationError(emptyMessage);
+  for (const power of powers) {
+    if (NEVER_SET.has(power)) {
+      throw new ValidationError(
+        `mandate '${power}' is never grantable — drop, delete, rollback and push stay the human's`,
+      );
+    }
+    if (!POWER_SET.has(power)) {
+      throw new ValidationError(
+        `unknown mandate power '${power}' — powers are ${MANDATE_POWERS.join(", ")}`,
+      );
+    }
+  }
+  return powers as MandatePower[];
+}
 
 /**
  * Validate a propose payload into stored fields. Refuses unknown powers,
@@ -130,20 +206,7 @@ export function mandateProposalFields(p: MandateProposal): {
   if (!request) throw new ValidationError("mandate propose needs a non-empty request");
   const scope = p.scope.trim();
   if (!scope) throw new ValidationError("mandate propose needs a non-empty scope selector");
-  const powers = [...new Set(p.powers.map((x) => x.trim().toLowerCase()).filter(Boolean))];
-  if (!powers.length) throw new ValidationError("mandate propose needs at least one power");
-  for (const power of powers) {
-    if (NEVER_SET.has(power)) {
-      throw new ValidationError(
-        `mandate '${power}' is never grantable — drop, delete, rollback and push stay the human's`,
-      );
-    }
-    if (!POWER_SET.has(power)) {
-      throw new ValidationError(
-        `unknown mandate power '${power}' — powers are ${MANDATE_POWERS.join(", ")}`,
-      );
-    }
-  }
+  const powers = mandatePowerList(p.powers, "mandate propose needs at least one power");
   const escalate = [...new Set((p.escalate ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean))];
   for (const e of escalate) {
     if (e !== MANDATE_ESCALATE_ALL && !POWER_SET.has(e)) {
@@ -236,6 +299,9 @@ export function mandateRefusal(
  * running yet).
  */
 export function mandateBudgetBreach(m: Mandate, nowMs: number): string | null {
+  // a fixed steward is permanent — budget caps never end it; stop.no_progress
+  // is enforced by the dispatcher outside this budget check
+  if (m.fixed !== undefined) return null;
   const b = m.budget;
   if (b.max_runs !== undefined && m.runs >= b.max_runs) {
     return `max_runs ${b.max_runs} reached (${m.runs} actions)`;

@@ -1580,11 +1580,15 @@ function mandateCostOf(body: Record<string, unknown>): number | undefined {
 
 export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   // TEO-0008: every workspace carries its three fixed steward slots from
-  // daemon start. ensureFixed is idempotent, so a restart adds nothing.
-  for (const wsr of ctx.workspaces.values()) {
-    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
-    ops.ensureFixedStewards({ session: "daemon", machine: ops.store.machine });
-  }
+  // daemon start. ensureFixed is idempotent, so a restart adds nothing. The
+  // hook waits for listen(): registering routes for an in-process test or
+  // plugin is not a daemon start and must not rewrite the plans repo.
+  app.addHook("onListen", async () => {
+    for (const wsr of ctx.workspaces.values()) {
+      const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+      ops.ensureFixedStewards({ session: "daemon", machine: ops.store.machine });
+    }
+  });
 
   // ---- reads --------------------------------------------------------------
   app.get("/api/items", async (req, reply) => {

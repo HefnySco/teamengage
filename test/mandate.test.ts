@@ -138,7 +138,7 @@ describe("mandates (TE-0593)", () => {
     });
     expect(proposed.status).toBe(200);
     const { mandate } = (await proposed.json()) as { mandate: { id: string; state: string } };
-    expect(mandate.id).toBe("M-0001");
+    expect(mandate.id).toBe("M-0004");
     expect(mandate.state).toBe("proposed");
 
     // an agent session header cannot confirm — the human's lever only
@@ -160,39 +160,39 @@ describe("mandates (TE-0593)", () => {
   });
 
   it("refuses a power the mandate does not grant and an item outside its scope", async () => {
-    // accept is not in M-0001's powers — the refusal names the mandate
-    const noPower = await post("/api/items/WS-0704/accept", { mandate: "M-0001" });
+    // accept is not in M-0004's powers — the refusal names the mandate
+    const noPower = await post("/api/items/WS-0704/accept", { mandate: "M-0004" });
     expect(noPower.status).toBe(403);
     const noPowerErr = await errText(noPower);
-    expect(noPowerErr).toContain("M-0001");
+    expect(noPowerErr).toContain("M-0004");
     expect(noPowerErr).toContain("accept");
 
     // WS-0702 is outside scope 'WS-0701 WS-0703'
-    const outOfScope = await post("/api/items/WS-0702/approve", { mandate: "M-0001" });
+    const outOfScope = await post("/api/items/WS-0702/approve", { mandate: "M-0004" });
     expect(outOfScope.status).toBe(403);
     const scopeErr = await errText(outOfScope);
-    expect(scopeErr).toContain("M-0001");
+    expect(scopeErr).toContain("M-0004");
     expect(scopeErr).toContain("scope");
 
     // a mandate id on an action no mandate powers is refused outright
-    const unpowered = await post("/api/items/WS-0702/drop", { mandate: "M-0001" });
+    const unpowered = await post("/api/items/WS-0702/drop", { mandate: "M-0004" });
     expect(unpowered.status).toBe(403);
     const unpoweredErr = await errText(unpowered);
-    expect(unpoweredErr).toContain("M-0001");
+    expect(unpoweredErr).toContain("M-0004");
     expect(unpoweredErr).toContain("drop");
   });
 
   it("runs powered actions under the mandate, logs 'under M-NNNN', and the budget stop ends it with one inbox line", async () => {
-    const approve = await post("/api/items/WS-0701/approve", { mandate: "M-0001" });
+    const approve = await post("/api/items/WS-0701/approve", { mandate: "M-0004" });
     expect(approve.status).toBe(200);
     expect(((await approve.json()) as { meta: { status: string } }).meta.status).toBe("ready");
 
-    const hold = await post("/api/items/WS-0703/hold", { mandate: "M-0001", reason: "wait" });
+    const hold = await post("/api/items/WS-0703/hold", { mandate: "M-0004", reason: "wait" });
     expect(hold.status).toBe(200);
     expect(((await hold.json()) as { meta: { status: string } }).meta.status).toBe("hold");
 
     // max_runs 2 is spent — the mandate ended on the second use
-    const show = (await (await get("/api/mandates/M-0001")).json()) as {
+    const show = (await (await get("/api/mandates/M-0004")).json()) as {
       state: string;
       runs: number;
       notice?: string;
@@ -201,13 +201,13 @@ describe("mandates (TE-0593)", () => {
     expect(show.state).toBe("ended");
     expect(show.runs).toBe(2);
     expect(show.ended_reason).toContain("max_runs");
-    expect(show.notice).toContain("M-0001");
+    expect(show.notice).toContain("M-0004");
 
     // the item log carries the 'under M-NNNN' line for each use
     const log = readFileSync(join(plans, "items", "WS", "WS-0701.md"), "utf8");
-    expect(log).toContain("under M-0001");
+    expect(log).toContain("under M-0004");
     const holdLog = readFileSync(join(plans, "items", "WS", "WS-0703.md"), "utf8");
-    expect(holdLog).toContain("under M-0001");
+    expect(holdLog).toContain("under M-0004");
 
     // one inbox line — the notice — until the human acks it
     const inbox = async () =>
@@ -215,17 +215,17 @@ describe("mandates (TE-0593)", () => {
         mandates?: Array<{ id: string; notice?: string; state: string }>;
       }).mandates ?? [];
     let mandates = await inbox();
-    expect(mandates.map((m) => m.id)).toEqual(["M-0001"]);
-    expect(mandates[0].notice).toContain("M-0001");
+    expect(mandates.map((m) => m.id)).toEqual(["M-0004"]);
+    expect(mandates[0].notice).toContain("M-0004");
 
     // an ended mandate refuses further use, naming itself and the budget stop
-    const after = await post("/api/items/WS-0701/hold", { mandate: "M-0001" });
+    const after = await post("/api/items/WS-0701/hold", { mandate: "M-0004" });
     expect(after.status).toBe(403);
     const afterErr = await errText(after);
-    expect(afterErr).toContain("M-0001");
+    expect(afterErr).toContain("M-0004");
     expect(afterErr).toContain("ended");
 
-    const ack = await post("/api/mandates/M-0001/ack", {});
+    const ack = await post("/api/mandates/M-0004/ack", {});
     expect(ack.status).toBe(200);
     mandates = await inbox();
     expect(mandates).toEqual([]);
@@ -240,24 +240,24 @@ describe("mandates (TE-0593)", () => {
     });
     expect(proposed.status).toBe(200);
     const { mandate } = (await proposed.json()) as { mandate: { id: string } };
-    expect(mandate.id).toBe("M-0002");
+    expect(mandate.id).toBe("M-0005");
     expect((await post(`/api/mandates/${mandate.id}/confirm`, {})).status).toBe(200);
 
     // age the mandate past its cap — the record file is the truth the
     // kernel reads on every check, so writing it back is the clock moving
-    const file = join(plans, "mandates", "M-0002.json");
+    const file = join(plans, "mandates", "M-0005.json");
     const rec = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     rec.confirmed_at = new Date(Date.now() - 2 * 3_600_000).toISOString();
     writeFileSync(file, `${JSON.stringify(rec, null, 2)}\n`);
 
-    const res = await post("/api/items/WS-0702/approve", { mandate: "M-0002" });
+    const res = await post("/api/items/WS-0702/approve", { mandate: "M-0005" });
     expect(res.status).toBe(403);
     const err = await errText(res);
-    expect(err).toContain("M-0002");
+    expect(err).toContain("M-0005");
     expect(err).toContain("max_hours");
 
     // the action never ran — no use counted, the item still draft
-    const show = (await (await get("/api/mandates/M-0002")).json()) as {
+    const show = (await (await get("/api/mandates/M-0005")).json()) as {
       state: string;
       runs: number;
       ended_reason?: string;
@@ -266,7 +266,7 @@ describe("mandates (TE-0593)", () => {
     expect(show.state).toBe("ended");
     expect(show.runs).toBe(0);
     expect(show.ended_reason).toContain("max_hours");
-    expect(show.notice).toContain("M-0002");
+    expect(show.notice).toContain("M-0005");
     expect(readFileSync(join(plans, "items", "WS", "WS-0702.md"), "utf8")).toContain(
       "status: draft",
     );
@@ -275,8 +275,8 @@ describe("mandates (TE-0593)", () => {
       ((await (await get("/api/inbox")).json()) as {
         mandates?: Array<{ id: string; notice?: string; state: string }>;
       }).mandates ?? [];
-    expect((await inbox()).map((m) => m.id)).toContain("M-0002");
-    expect((await post("/api/mandates/M-0002/ack", {})).status).toBe(200);
+    expect((await inbox()).map((m) => m.id)).toContain("M-0005");
+    expect((await post("/api/mandates/M-0005/ack", {})).status).toBe(200);
   });
 
   it("a use's reported cost feeds max_cost — the cap ends the mandate and the next use is refused", async () => {
@@ -288,17 +288,17 @@ describe("mandates (TE-0593)", () => {
     });
     expect(proposed.status).toBe(200);
     const { mandate } = (await proposed.json()) as { mandate: { id: string } };
-    expect(mandate.id).toBe("M-0003");
+    expect(mandate.id).toBe("M-0006");
     expect((await post(`/api/mandates/${mandate.id}/confirm`, {})).status).toBe(200);
 
     // a use under the cap keeps the mandate active and banks its cost
     const under = await post("/api/items/WS-0702/hold", {
-      mandate: "M-0003",
+      mandate: "M-0006",
       reason: "cheap",
       cost: 3,
     });
     expect(under.status).toBe(200);
-    let show = (await (await get("/api/mandates/M-0003")).json()) as {
+    let show = (await (await get("/api/mandates/M-0006")).json()) as {
       state: string;
       cost: number;
       runs: number;
@@ -309,28 +309,28 @@ describe("mandates (TE-0593)", () => {
 
     // the use that crosses the cap lands, then ends the mandate on the write
     const over = await post("/api/items/WS-0701/hold", {
-      mandate: "M-0003",
+      mandate: "M-0006",
       reason: "dear",
       cost: 4,
     });
     expect(over.status).toBe(200);
-    show = (await (await get("/api/mandates/M-0003")).json()) as typeof show & {
+    show = (await (await get("/api/mandates/M-0006")).json()) as typeof show & {
       ended_reason?: string;
       notice?: string;
     };
     expect(show.state).toBe("ended");
     expect(show.cost).toBe(7);
     expect(show.ended_reason).toContain("max_cost");
-    expect(show.notice).toContain("M-0003");
+    expect(show.notice).toContain("M-0006");
 
     // the next use is refused before it runs, naming the mandate
-    const refused = await post("/api/items/WS-0701/hold", { mandate: "M-0003" });
+    const refused = await post("/api/items/WS-0701/hold", { mandate: "M-0006" });
     expect(refused.status).toBe(403);
     const err = await errText(refused);
-    expect(err).toContain("M-0003");
+    expect(err).toContain("M-0006");
     expect(err).toContain("ended");
 
-    expect((await post("/api/mandates/M-0003/ack", {})).status).toBe(200);
+    expect((await post("/api/mandates/M-0006/ack", {})).status).toBe(200);
   });
 
   it("te mandate show lists escalate, max_hours and no_progress in its text output", async () => {
@@ -344,7 +344,7 @@ describe("mandates (TE-0593)", () => {
     });
     expect(proposed.status).toBe(200);
     const { mandate } = (await proposed.json()) as { mandate: { id: string } };
-    expect(mandate.id).toBe("M-0004");
+    expect(mandate.id).toBe("M-0007");
 
     const { code, text } = await captureStdout(() => mandateShowCmd([mandate.id], home));
     expect(code).toBe(0);

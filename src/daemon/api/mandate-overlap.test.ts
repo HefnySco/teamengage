@@ -97,7 +97,7 @@ describe("mandate scope overlap warnings (TE-0709)", () => {
     });
     expect(first.status).toBe(200);
     const m1 = ((await first.json()) as { mandate: { id: string } }).mandate;
-    expect(m1.id).toBe("M-0001");
+    expect(m1.id).toBe("M-0004");
     expect((await post(`/api/mandates/${m1.id}/confirm`, {})).status).toBe(200);
 
     const res = await post("/api/mandates", {
@@ -111,20 +111,20 @@ describe("mandate scope overlap warnings (TE-0709)", () => {
       warnings?: Array<{ kind: string; id?: string }>;
     };
     // the proposal lands — the human can still create the mandate
-    expect(body.mandate.id).toBe("M-0002");
+    expect(body.mandate.id).toBe("M-0005");
     expect(body.mandate.state).toBe("proposed");
-    expect(body.warnings).toContainEqual({ kind: "overlap", id: "M-0001" });
+    expect(body.warnings).toContainEqual({ kind: "overlap", id: "M-0004" });
   });
 
   it("the preview warns before confirm only about active mandates — a proposed one does not warn", async () => {
-    // M-0001 '*' is active; M-0002 'WS-0001' is still proposed
+    // M-0004 '*' is active; M-0005 'WS-0001' is still proposed
     const pv = (await (
       await get(`/api/mandates/preview?scope=${encodeURIComponent("WS-0001 WS-0002")}`)
     ).json()) as { warnings: Array<{ kind: string; id?: string }> };
-    expect(pv.warnings.filter((w) => w.kind === "overlap").map((w) => w.id)).toEqual(["M-0001"]);
+    expect(pv.warnings.filter((w) => w.kind === "overlap").map((w) => w.id)).toEqual(["M-0004"]);
 
-    // confirm M-0002 — the same scope now overlaps two active mandates
-    expect((await post("/api/mandates/M-0002/confirm", {})).status).toBe(200);
+    // confirm M-0005 — the same scope now overlaps two active mandates
+    expect((await post("/api/mandates/M-0005/confirm", {})).status).toBe(200);
     const pv2 = (await (
       await get(`/api/mandates/preview?scope=${encodeURIComponent("WS-0001")}`)
     ).json()) as { warnings: Array<{ kind: string; id?: string }> };
@@ -133,7 +133,7 @@ describe("mandate scope overlap warnings (TE-0709)", () => {
         .filter((w) => w.kind === "overlap")
         .map((w) => w.id)
         .sort(),
-    ).toEqual(["M-0001", "M-0002"]);
+    ).toEqual(["M-0004", "M-0005"]);
   });
 
   it("a scope no active mandate shares an item with warns about nothing", async () => {
