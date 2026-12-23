@@ -368,11 +368,13 @@ function mandateScopePreview(
   scope: string,
 ) {
   const scopeFilter = parseDispatchFilter(scope);
+  const batchMemberships = ops.batchMemberships();
   // the mandate match sees the stripped item ops.mandateRunItem builds —
   // no type, no dispatch_push — so a bare id or domain clause names any node
   const scopeItems = new Map<string, RunItem>();
   for (const x of ops.index.items.values()) {
     const meta = x.meta;
+    const batch_membership = batchMemberships.get(meta.id.toUpperCase());
     scopeItems.set(meta.id.toUpperCase(), {
       id: meta.id,
       status: meta.status,
@@ -380,6 +382,7 @@ function mandateScopePreview(
       parent: meta.parent,
       domains: meta.domains,
       ...ops.appSelectorScope(x),
+      ...(batch_membership ? { batch_membership } : {}),
     });
   }
   const selected: IndexedItem[] = [];
@@ -448,6 +451,7 @@ function mandateScopePreview(
     for (const x of ops.index.items.values()) {
       if (x.meta.archived) continue;
       const meta = x.meta;
+      const batch_membership = batchMemberships.get(meta.id.toUpperCase());
       dispatchItems.set(meta.id.toUpperCase(), {
         id: meta.id,
         status: meta.status,
@@ -456,6 +460,7 @@ function mandateScopePreview(
         parent: meta.parent,
         domains: meta.domains,
         ...ops.appSelectorScope(x),
+        ...(batch_membership ? { batch_membership } : {}),
         ...(meta.dispatch_push ? { dispatch_push: meta.dispatch_push } : {}),
       });
     }
@@ -1411,6 +1416,7 @@ export async function daemonRestartState(ctx: DaemonCtx): Promise<DaemonRestartS
  */
 async function itemRows(ops: WorkspaceOps, items: IndexedItem[]) {
   const overlap = await ops.overlapMap();
+  const batchMemberships = ops.batchMemberships();
   // derived feature statuses plus the TE-0254 quality roll-up — index-only
   // scans for the whole list, no check or runtime command runs
   const hasFeatures = items.some((i) => i.meta.type === FEATURE_TYPE);
@@ -1444,8 +1450,13 @@ async function itemRows(ops: WorkspaceOps, items: IndexedItem[]) {
       return false;
     }
   };
+  const batchMembershipOf = (id: string) => {
+    const batch_membership = batchMemberships.get(id.toUpperCase());
+    return batch_membership ? { batch_membership } : {};
+  };
   return items.map((i) => ({
     ...i.meta,
+    ...batchMembershipOf(i.meta.id),
     what: fhLineOf(i, "what"),
     how: fhLineOf(i, "how"),
     has_simple: hasSimple(i),

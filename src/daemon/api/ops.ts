@@ -191,6 +191,7 @@ import {
 } from "../../core/model/actor.js";
 import {
   admit,
+  batchMembershipsFromBatches,
   matchesBatchSearchClauses,
   matchesDispatchFilter,
   parseDispatchFilter,
@@ -208,7 +209,6 @@ import { MandateBook } from "../mandate/mandates.js";
 import { BatchBook } from "../batch/batches.js";
 import {
   BATCH_ACTION_REMOVE,
-  BATCH_STATE_OPEN,
   type Batch,
   type BatchMember,
   type BatchProposal,
@@ -3785,18 +3785,7 @@ export class WorkspaceOps {
    * joins mid-run and the next sweep must see it.
    */
   batchMemberships(): Map<string, RunItemBatchMembership> {
-    const memberships = new Map<string, RunItemBatchMembership>();
-    for (const batch of this.batches.list()) {
-      const open = batch.state === BATCH_STATE_OPEN;
-      for (const member of batch.members) {
-        const key = member.id.toUpperCase();
-        const entry: RunItemBatchMembership = memberships.get(key) ?? {};
-        entry.batches = [...new Set([...(entry.batches ?? []), batch.id])];
-        if (open) entry.open_kind = member.kind;
-        memberships.set(key, entry);
-      }
-    }
-    return memberships;
+    return batchMembershipsFromBatches(this.batches.list());
   }
 
   /**

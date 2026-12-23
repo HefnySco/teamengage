@@ -1,4 +1,4 @@
-import { BatchMemberKind } from "../batch/batch.js";
+import { BATCH_STATE_OPEN, BatchMemberKind, type Batch } from "../batch/batch.js";
 import { normalizeDomain } from "../domains/domains.js";
 import { ValidationError } from "../model/errors.js";
 import { PACK, tierRank, type ReviewerSelection, type Tier } from "../model/item.js";
@@ -143,6 +143,28 @@ export interface RunItemBatchMembership {
   open_kind?: BatchMemberKind;
   /** uppercase ids of every batch record (any state) that lists the item */
   batches?: string[];
+}
+
+/**
+ * Item id (uppercased) → the batch facts batch: targets match. The kernel
+ * still never reads the batch store: the caller reads the records and this
+ * one fold serves the daemon, the board rows and the offline `te run` board.
+ */
+export function batchMembershipsFromBatches(
+  batches: ReadonlyArray<Batch>,
+): Map<string, RunItemBatchMembership> {
+  const memberships = new Map<string, RunItemBatchMembership>();
+  for (const batch of batches) {
+    const open = batch.state === BATCH_STATE_OPEN;
+    for (const member of batch.members) {
+      const key = member.id.toUpperCase();
+      const entry: RunItemBatchMembership = memberships.get(key) ?? {};
+      entry.batches = [...new Set([...(entry.batches ?? []), batch.id])];
+      if (open) entry.open_kind = member.kind;
+      memberships.set(key, entry);
+    }
+  }
+  return memberships;
 }
 
 export interface DispatchClause {

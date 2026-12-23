@@ -27,6 +27,7 @@ import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
 import {
   actorOfCommand,
   agentName,
+  batchMembershipsFromBatches,
   commandModel,
   parseDispatchFilter,
   pickNext,
@@ -44,6 +45,7 @@ import { DRAFT_STATUS, READY_STATUS, PROGRESS_STATUS, REVIEW_STATUS, AWAIT_STATU
 import { globToRegExp, resolveSourceSync, SIMPLE_SUFFIX, TRANSCRIPT_SUFFIX } from "../../core/files/source.js";
 import { agentCommandPreflight } from "./advise.js";
 import { scopeRules } from "./devin-scope.js";
+import { BatchBook } from "../../daemon/batch/batches.js";
 
 export {
   agentName,
@@ -300,9 +302,12 @@ async function readOnlyBoard(ws: LoadedWorkspace): Promise<BoardSnapshot> {
   idx.maxAttempts = ws.config.max_attempts;
   idx.staleAfterMs = parseDuration(ws.config.stale_after);
   const held = localTouchHeldIds(idx, ws);
+  const batchMemberships = batchMembershipsFromBatches(new BatchBook(ws.plansDir, SYSTEM_CLOCK).list());
   const items = [...idx.items.values()].map((it) => {
+    const batch_membership = batchMemberships.get(it.meta.id.toUpperCase());
     const row = {
       ...it.meta,
+      ...(batch_membership ? { batch_membership } : {}),
       claim: it.claim ? { ...it.claim, dead: true } : it.claim,
       blocked: it.blocked,
       paused: it.paused,
