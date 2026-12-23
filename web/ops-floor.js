@@ -551,7 +551,7 @@ export function fixedStewardRows(mandates, dispatchRows) {
     bySlot.set(row.slot, { ...row, powers: row.powers ?? [] });
   }
   return FIXED_STEWARD_SLOTS.map((slot) =>
-    bySlot.get(slot) ?? { id: "", slot, state: "active", scope: "", powers: [], off: true, run: null, missing: true },
+    bySlot.get(slot) ?? { id: "", slot, state: "", scope: "", powers: [], off: true, run: null, missing: true },
   );
 }
 
@@ -582,7 +582,7 @@ const itemStatusOf = (item) => item?.status ?? item?.meta?.status;
  * @returns {'working'|'reviewing'|'idle'}
  */
 export function fixedStewardState(row, items, isReview) {
-  if (!row || row.off || !(row.scope ?? "").trim() || row.state !== "active" || !row.run) return "idle";
+  if (!row?.id || row.off || !(row.scope ?? "").trim() || row.state === "paused" || !row.run) return "idle";
   const byId = new Map((items ?? []).map((item) => [item?.id, itemStatusOf(item)]));
   const reviewing = (row.run.items ?? []).some((id) => isReview?.(byId.get(id)));
   return reviewing ? "reviewing" : "working";
@@ -596,7 +596,7 @@ export function fixedStewardState(row, items, isReview) {
  * @returns {number}
  */
 export function fixedStewardActiveCount(rows) {
-  return (rows ?? []).filter((row) => row?.state === "active" && !row.off && (row.scope ?? "").trim() !== "").length;
+  return (rows ?? []).filter((row) => row?.id && row.state !== "paused" && !row.off && (row.scope ?? "").trim() !== "").length;
 }
 
 /**
