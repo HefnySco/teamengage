@@ -496,11 +496,11 @@ export function feed(dispatchEvents, historyEvents, sessions) {
 }
 
 // ---- TE-0690 — the My desk tab ----------------------------------------------
-// The team page splits into a Floor tab (the rooms, unchanged) and a My desk
-// tab: the waiting items as decision rows, the live mandates as steward
-// cards, and the Delegate card that replaces the one-click 'act as me'. The
-// row model and the tab/sort/scope logic are pure so vitest can exercise
-// them without a browser.
+// The team page splits into a Floor tab (the rooms and the fixed steward
+// desks) and a My desk tab: the waiting items as decision rows, and the
+// one-off mandates as steward cards. The row model, tab/sort logic and the
+// fixed steward desk derivations are pure so vitest can exercise them
+// without a browser.
 
 /**
  * Which team-page tab the hash names. `raw` is hashParams().get("tab") —
@@ -515,40 +515,123 @@ export function teamTab(raw) {
 /** The two desk sort modes — 'impact' groups by decision weight, 'oldest' by age. */
 export const DESK_SORTS = ["impact", "oldest"];
 
+// ---- TEO-0011 — the fixed steward desks -------------------------------------
+// The floor reads the three permanent slots in slot order, derives the pile
+// from the scope preview, and keeps the amend-message shaping here so the
+// screen stays a thin rendering layer.
+
+/** The fixed steward slots in desk order. */
+export const FIXED_STEWARD_SLOTS = ["light", "full", "custom"];
+
 /**
- * The scope selector the Delegate card defaults to: the waiting item ids as
- * one selector list — never '*' unless the human picks it.
- * @param {string[]} ids
+ * The three fixed steward rows in slot order. GET /api/dispatch's
+ * fixed_stewards rows win because they carry the live run; a mandate row is
+ * the fallback for a daemon reply without the slot row. A missing slot still
+ * gets an off row so the section always shows three desks.
+ * @param {Array<object>|undefined} mandates GET /api/mandates rows
+ * @param {Array<object>|undefined} dispatchRows GET /api/dispatch fixed_stewards rows
+ * @returns {Array<object>}
+ */
+export function fixedStewardRows(mandates, dispatchRows) {
+  const bySlot = new Map();
+  for (const m of mandates ?? []) {
+    if (!FIXED_STEWARD_SLOTS.includes(m?.fixed)) continue;
+    bySlot.set(m.fixed, {
+      id: m.id,
+      slot: m.fixed,
+      state: m.state,
+      scope: m.scope ?? "",
+      powers: m.powers ?? [],
+      off: (m.scope ?? "").trim() === "",
+      run: null,
+    });
+  }
+  for (const row of dispatchRows ?? []) {
+    if (!FIXED_STEWARD_SLOTS.includes(row?.slot)) continue;
+    bySlot.set(row.slot, { ...row, powers: row.powers ?? [] });
+  }
+  return FIXED_STEWARD_SLOTS.map((slot) =>
+    bySlot.get(slot) ?? { id: "", slot, state: "active", scope: "", powers: [], off: true, run: null, missing: true },
+  );
+}
+
+/**
+ * The desk pile: one slab for each covered id up to `cap`, with the rest as
+ * +N. The preview answer already carries the full count while its id list is
+ * capped by the daemon, so count never comes from the sliced list.
+ * @param {{count?:number,ids?:string[]}|null|undefined} preview GET /api/mandates/preview
+ * @param {number} cap how many slabs the desk shows before +N
+ * @returns {{count:number,ids:string[],more:number}}
+ */
+export function stewardPile(preview, cap = 5) {
+  const all = preview?.ids ?? [];
+  const count = Math.max(0, preview?.count ?? all.length);
+  const ids = all.slice(0, Math.max(0, cap));
+  return { count, ids, more: Math.max(0, count - ids.length) };
+}
+
+const itemStatusOf = (item) => item?.status ?? item?.meta?.status;
+
+/**
+ * The figure state of one fixed steward desk. An empty scope is off and
+ * idle; a paused or inactive slot is idle; a live run works, and it reviews
+ * when one of its run items is in the review phase the caller tests for.
+ * @param {object|undefined} row one fixedStewardRows row
+ * @param {Array<object>|undefined} items the board's item rows
+ * @param {(status:string|undefined)=>boolean} isReview pack-phase test supplied by the screen
+ * @returns {'working'|'reviewing'|'idle'}
+ */
+export function fixedStewardState(row, items, isReview) {
+  if (!row || row.off || !(row.scope ?? "").trim() || row.state !== "active" || !row.run) return "idle";
+  const byId = new Map((items ?? []).map((item) => [item?.id, itemStatusOf(item)]));
+  const reviewing = (row.run.items ?? []).some((id) => isReview?.(byId.get(id)));
+  return reviewing ? "reviewing" : "working";
+}
+
+/**
+ * How many fixed stewards count as active in the section header: active
+ * state plus a non-empty scope. A paused or empty steward stays at its desk
+ * but does not count.
+ * @param {Array<object>|undefined} rows fixedStewardRows rows
+ * @returns {number}
+ */
+export function fixedStewardActiveCount(rows) {
+  return (rows ?? []).filter((row) => row?.state === "active" && !row.off && (row.scope ?? "").trim() !== "").length;
+}
+
+/**
+ * The human-readable result of an accepted amend. The daemon already writes
+ * the exact move sentence ('moved TE-0890 from light to full'); keep it
+ * verbatim. No moves means the steward's own scope or powers changed only.
+ * @param {{moves?:Array<{item?:string,from?:string,to?:string,message?:string}>}|undefined} result amend route reply
+ * @param {string} fallback text when no item moved
  * @returns {string}
  */
-export function deskScope(ids) {
-  return (ids ?? []).join(", ");
+export function stewardApplyMessage(result, fallback) {
+  const moves = (result?.moves ?? []).map((move) =>
+    move.message ?? `moved ${move.item ?? "?"} from ${move.from ?? "?"} to ${move.to ?? "?"}`,
+  );
+  return moves.length ? moves.join("; ") : fallback;
 }
 
 /**
- * The Delegate card's out-of-the-box answers: scope = the waiting items,
- * powers = answer + approve (light trust — accept stays the human's pick),
- * stop = two no-progress returns.
- * @param {string[]} deskIds
- * @returns {{scope:string,powers:string[],stop:{no_progress:number}}}
+ * The refusal rows hidden inside the API client's Error message. api()
+ * throws '<status> <response text>', and the response text is the daemon's
+ * error JSON; a real amend refusal carries details.refusals there. Anything
+ * unparseable is an ordinary error, not a scope refusal.
+ * @param {unknown} err the post() error
+ * @returns {Array<{item?:string,steward?:string,message?:string}>}
  */
-export function delegateDefaults(deskIds) {
-  return { scope: deskScope(deskIds), powers: ["answer", "approve"], stop: { no_progress: 2 } };
-}
-
-/** The trust levels the Delegate card offers. 'custom' unlocks the full powers form. */
-export const DELEGATE_TRUSTS = ["light", "full", "custom"];
-
-/**
- * The powers a trust level grants: light = answer + approve; full adds
- * accept. 'custom' returns null — the form's checkbox set owns the list.
- * @param {'light'|'full'|'custom'} trust
- * @returns {string[]|null}
- */
-export function delegatePowers(trust) {
-  if (trust === "light") return ["answer", "approve"];
-  if (trust === "full") return ["answer", "approve", "accept"];
-  return null;
+export function stewardAmendRefusals(err) {
+  const text = err?.message ?? String(err ?? "");
+  const start = text.indexOf("{");
+  if (start < 0) return [];
+  try {
+    const body = JSON.parse(text.slice(start));
+    return Array.isArray(body?.details?.refusals) ? body.details.refusals : [];
+  } catch {
+    return [];
+  }
 }
 
 /**

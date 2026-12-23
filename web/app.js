@@ -4,7 +4,8 @@ import { markdownToHtml, inlineMarkdown, notesSection, sectionBody } from "./mar
 import { Discussions } from "./discussions.js";
 import {
   derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks,
-  teamTab, deskRows, deskSort, deskScope, delegatePowers, DESK_SORTS, DELEGATE_TRUSTS, stewardRun, planDocSpots,
+  teamTab, deskRows, deskSort, DESK_SORTS, stewardRun, planDocSpots,
+  fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals,
 } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import { taskSheet, TaskSheet, ReviewActions, documentBodyText } from "./task-sheet.js";
@@ -1725,6 +1726,250 @@ const FrontDesk = ({ dispatch, queue, onDispatch, onQueue }) => {
   </div>`;
 };
 
+
+// TEO-0011 — the fixed steward desks. The figure is the floor hologram
+// seated behind a hologram desk: the desk front hides the lap, the lower
+// legs stay visible under it, and the pile on the desktop is the filter's
+// current coverage. All data shaping lives in web/ops-floor.js.
+const SeatedStewardFigure = ({ reviewing }) => {
+  const g = useId();
+  return html`<div class="of-sfig">
+    <svg viewBox="0 0 120 150">
+      <defs>
+        <linearGradient id=${g} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="currentColor" stop-opacity=".95" />
+          <stop offset=".55" stop-color="currentColor" stop-opacity=".55" />
+          <stop offset="1" stop-color="currentColor" stop-opacity=".1" />
+        </linearGradient>
+      </defs>
+      <g fill="url(#${g})" stroke="currentColor" stroke-opacity=".55" stroke-width="1">
+        <path d="M46 88 C 39 94 38 103 43 109 L 51 109 C 48 102 49 96 54 91 Z" opacity=".75" />
+        <path d="M74 88 C 81 94 82 103 77 109 L 69 109 C 72 102 71 96 66 91 Z" opacity=".75" />
+        <path d="M43 108 L 51 108 L 49 137 L 41 137 Z" opacity=".9" />
+        <path d="M69 108 L 77 108 L 79 137 L 71 137 Z" opacity=".9" />
+        <rect x="38" y="136" width="15" height="5" rx="2.5" opacity=".9" />
+        <rect x="67" y="136" width="15" height="5" rx="2.5" opacity=".9" />
+        <circle cx="60" cy="18" r="11" />
+        <path d="M60 31 C 47 33 43 47 46 61 C 48 71 53 75 53 86 L 53 96 L 67 96 L 67 86 C 67 75 72 71 74 61 C 77 47 73 33 60 31 Z" />
+        <path d="M45 43 C 35 52 34 67 41 79 L 47 76 C 42 66 43 55 50 48 Z" opacity=".85" />
+        <path d="M75 43 C 85 52 86 67 79 79 L 73 76 C 78 66 77 55 70 48 Z" opacity=".85" />
+        ${reviewing &&
+        html`<g class="of-sreview-prop">
+          <rect class="of-pdoc" x="79" y="37" width="23" height="30" rx="2.5" />
+          <line class="of-pln" x1="83" y1="45" x2="98" y2="45" />
+          <line class="of-pln" x1="83" y1="51" x2="98" y2="51" />
+          <line class="of-pln" x1="83" y1="57" x2="94" y2="57" />
+          <g class="of-plensg">
+            <circle class="of-plens" cx="88" cy="47" r="7" />
+            <line class="of-plens" x1="93" y1="52" x2="99" y2="59" />
+          </g>
+        </g>`}
+      </g>
+    </svg>
+    <div class="of-scan"></div>
+  </div>`;
+};
+
+const StewardPileView = ({ pile }) => html`<div class="of-spile" title=${pile.count ? `${pile.count} item(s)` : undefined}>
+  ${pile.ids.map((id) => html`<span class="of-slab" key=${id}>${id}</span>`)}
+  ${pile.more > 0 && html`<span class="of-slab of-slab-more">+${pile.more}</span>`}
+</div>`;
+
+const FixedStewardHolo = ({ visual, pile, off }) => html`<div class=${"of-sholo-stage of-sholo-" + visual + (off ? " of-sholo-off" : "")}>
+  <div class="of-sbeam"></div>
+  <div class="of-sdisc"></div>
+  <${SeatedStewardFigure} reviewing=${visual === "reviewing"} />
+  <div class="of-shodesk">
+    <div class="of-sdeskbeams"><i></i><i></i></div>
+    <div class="of-sdesktop"><${StewardPileView} pile=${pile} /></div>
+    <div class="of-sdeskfront"></div>
+  </div>
+  ${visual === "working" &&
+  html`<div class="of-sscreen"></div><span class="of-sspark of-ss1"></span><span class="of-sspark of-ss2"></span><span class="of-sspark of-ss3"></span>`}
+  ${visual === "idle" && html`<span class="of-sstandby">${tk("stewardStandby")}</span>`}
+</div>`;
+
+// one fixed steward desk: the seated hologram, current item, state, powers,
+// editable exclusive filter, Apply, pause/resume and the newest run log.
+const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
+  const firstScope = splitFilter(row.scope ?? "");
+  const [scopeChips, setScopeChips] = useState(firstScope.chips);
+  const [scopeText, setScopeText] = useState(firstScope.text);
+  const [powerSet, setPowerSet] = useState(() => new Set(row.powers ?? []));
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+  const serverPowers = [...(row.powers ?? [])].sort().join(",");
+  useEffect(() => {
+    const split = splitFilter(row.scope ?? "");
+    setScopeChips(split.chips);
+    setScopeText(split.text);
+  }, [row.id, row.scope]);
+  useEffect(() => {
+    setPowerSet(new Set(row.powers ?? []));
+  }, [row.id, serverPowers]);
+  const { tasks: sugTasks, plans: sugPlans } = sugPools(items);
+  const scopeDraft = composeFilter(scopeChips, scopeText).trim();
+  const scopeDirty = canonicalFilter(scopeDraft) !== canonicalFilter(row.scope ?? "");
+  const chosenPowers = [...powerSet].sort();
+  const powersDirty = row.slot === "custom" && chosenPowers.join(",") !== serverPowers;
+  const canApply = row.id && !busy && (scopeDirty || powersDirty) && (row.slot !== "custom" || chosenPowers.length > 0);
+  const pickScope = (insert, tok, item) =>
+    pickFilterToken(
+      insert,
+      tok,
+      item,
+      { chips: scopeChips, text: scopeText },
+      ({ chips, text }) => {
+        setScopeChips(chips);
+        setScopeText(text);
+      },
+    );
+  const togglePower = (power) =>
+    setPowerSet((current) => {
+      const next = new Set(current);
+      if (next.has(power)) next.delete(power);
+      else next.add(power);
+      return next;
+    });
+  const apply = async () => {
+    if (!canApply) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const body = {};
+      if (scopeDirty) body.scope = scopeDraft;
+      if (row.slot === "custom" && powersDirty) body.powers = chosenPowers;
+      const result = await post(`/api/mandates/${row.id}/amend`, body);
+      setMessage({ kind: "ok", text: stewardApplyMessage(result, tk("stewardApplyDone")) });
+      onDone?.();
+    } catch (e) {
+      const refusals = stewardAmendRefusals(e);
+      if (refusals.length) {
+        const itemsRefused = [...new Set(refusals.map((r) => r.item).filter(Boolean))];
+        setMessage({
+          kind: "refused",
+          text: refusals.map((r) => r.message ?? `${r.item} is covered by ${r.steward}`).join("; "),
+          items: itemsRefused,
+        });
+      } else {
+        setMessage({ kind: "refused", text: e.message });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  const current = row.run?.items?.[0];
+  const stateText = row.state === "paused"
+    ? tk("stewardPaused")
+    : visual === "working"
+      ? tk("stewardWorking")
+      : visual === "reviewing"
+        ? tk("stewardReviewing")
+        : row.off
+          ? tk("stewardOff")
+          : tk("stewardStandby");
+  return html`<article class=${"of-stewardcard of-slot-" + row.slot + (visual === "idle" ? " of-card-idle" : "") }>
+    <div class="of-scard-top">
+      <${FixedStewardHolo} visual=${visual} pile=${pile} off=${row.off} />
+      <div class="of-scard-id">
+        <div class="of-sname"><b>${tk("stewardSlot" + row.slot[0].toUpperCase() + row.slot.slice(1))}</b> <span class="of-qid">${row.id || "—"}</span></div>
+        <div class="of-scurrent">
+          <span>${tk("stewardCurrent")}</span>
+          ${current ? html`<a href=${"#/item/" + current} target="_blank" rel="noopener">${current}</a>` : html`<b>—</b>`}
+        </div>
+        <div class="of-sstate"><i class=${"of-sdot of-sdot-" + visual}></i>${stateText}${row.off ? html` <span class="of-soff">${tk("stewardOffShort")}</span>` : ""}</div>
+      </div>
+    </div>
+    <div class="of-spowers">
+      ${row.slot === "custom"
+        ? MANDATE_POWERS_UI.map(
+            (power) => html`<label key=${power} class="of-spowcheck"><input type="checkbox" checked=${powerSet.has(power)} onChange=${() => togglePower(power)} /> ${power}</label>`,
+          )
+        : (row.powers ?? []).map((power) => html`<span class="of-spowchip" key=${power}>${power}</span>`)}
+    </div>
+    <div class="of-sfilter">
+      <${FilterEditor}
+        chips=${scopeChips}
+        text=${scopeText}
+        onChips=${setScopeChips}
+        onText=${setScopeText}
+        suggest=${(v) => filterSug(v, sugTasks, sugPlans)}
+        onPick=${pickScope}
+        onEnter=${apply}
+        placeholder="TE-0001, plan:TEO-0007, #teamengage…"
+        ariaLabel=${tk("stewardFilter")}
+        wrapStyle=${{ flex: "1", minWidth: "10rem" }}
+      />
+      <button type="button" class="btn btn-sm btn-primary steward-apply" disabled=${!canApply} onClick=${apply}>${busy ? t("starting…") : tk("apply")}</button>
+    </div>
+    ${message &&
+    html`<div class=${"of-sapplymsg of-sapply-" + message.kind} role=${message.kind === "refused" ? "alert" : "status"}>
+      ${message.text}
+      ${message.items?.length ? html`<div class="of-srefitems">${message.items.map((id) => html`<span key=${id}>${id}</span>`)}</div>` : ""}
+    </div>`}
+    <div class="of-scard-actions">
+      ${row.state === "active" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-pause" title=${t("pause")} onClick=${() => mandateLever(row, "pause", undefined, onDone)}>❚❚ ${tk("pause")}</button>`}
+      ${row.state === "paused" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-resume" title=${t("resume")} onClick=${() => mandateLever(row, "resume", undefined, onDone)}>▶ ${tk("resume")}</button>`}
+      ${run?.log
+        ? html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-log" title=${tk("stewardRunLog")} onClick=${() => onLog?.(run.run)}>${tk("stewardRunLog")}</button>`
+        : html`<span class="of-snolog">${tk("stewardNoLog")}</span>`}
+    </div>
+  </article>`;
+};
+
+// the STEWARDS section on the floor: always three desks, even when a slot
+// is off. One preview call per non-empty scope feeds the pile; the preview
+// reload key follows both scope edits and item status/id changes.
+const FixedStewards = ({ dispatch, mandates, items, steward, onLog, onDone }) => {
+  const rows = fixedStewardRows(mandates, dispatch?.fixed_stewards);
+  const [previews, setPreviews] = useState({});
+  const scopeKey = rows.map((row) => `${row.id}:${row.scope}`).join("|");
+  const itemsKey = (items ?? [])
+    .map((item) => [item.id, item.status ?? item.meta?.status ?? "", item.updated ?? "", item.parent ?? "", item.type ?? "", (item.domains ?? []).join(".")].join(":"))
+    .join("|");
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      const out = {};
+      for (const row of rows) {
+        if (!row.id || !(row.scope ?? "").trim()) {
+          out[row.slot] = { count: 0, ids: [] };
+          continue;
+        }
+        out[row.slot] = await api(`/api/mandates/preview?scope=${encodeURIComponent(row.scope)}`).catch(() => null);
+      }
+      if (live) setPreviews(out);
+    };
+    void load();
+    return () => {
+      live = false;
+    };
+  }, [scopeKey, itemsKey]);
+  const active = fixedStewardActiveCount(rows);
+  return html`<section class="of-stewards">
+    <div class="of-rhead">
+      <i class="of-orb"></i>
+      <h2>${tk("stewardsTitle")}</h2>
+      <span class="of-cnt">${tkf("stewardsCount", { n: active })}</span>
+    </div>
+    <div class="of-stewards-grid">
+      ${rows.map((row) => {
+        const visual = fixedStewardState(row, items, (status) => pack.phaseIs(status, PH.in_review));
+        return html`<${FixedStewardCard}
+          key=${row.slot}
+          row=${row}
+          visual=${visual}
+          pile=${stewardPile(previews[row.slot])}
+          items=${items}
+          run=${row.id ? stewardRun(dispatch?.events, row.id, steward) : undefined}
+          onLog=${onLog}
+          onDone=${onDone}
+        />`;
+      })}
+    </div>
+  </section>`;
+};
+
 // TE-0232 — the "+N more" popover on the front desk: the queued cards past
 // the tray's cap, each carrying the same levers the visible cards do — the
 // popover keeps them shown (no hover needed, it is what it opened for)
@@ -1864,28 +2109,11 @@ const AcceptPop = ({ d, onDone, onClose }) => {
   </div>`;
 };
 
-// TE-0636 — the human-seat lever on your desk. 'act as me' opened a small
-// form; TE-0690 replaced it with the My desk tab's Delegate card: What
-// (the waiting items, the dispatch filter or a picked scope), Trust
-// (light powers by default — accept stays the human's pick) and a stop
-// rule. Start proposes through POST /api/mandates, then the shared
-// confirm dialog — which lists the powers — is the human's confirm for
-// POST /api/mandates/<id>/confirm; a declined confirm leaves the proposal
-// in the inbox like any other. Live mandates show as steward cards with
-// pause/resume and end and the newest steward decisions. The powers list
-// mirrors MANDATE_POWERS in src/core/mandate/mandate.ts — drop, delete,
-// rollback and push are never grantable, so the form never offers them.
-// TE-0638: the scope field is the dispatch filter's own FilterEditor
-// (kit/filter.js — chips plus SmartSearch suggestions), the form also
-// sends escalate, budget.max_hours and stop.no_progress, live rows show
-// powers/escalate/hours-left, and with no run.steward on the machine the
-// button stays off with the fix line — a live mandate then reads
-// 'no steward — idle'.
+// TE-0636 — mandate helpers shared by the one-off steward cards and the
+// fixed steward desks. The powers list mirrors MANDATE_POWERS in
+// src/core/mandate/mandate.ts — drop, delete, rollback and push are never
+// grantable, so no card offers them.
 const MANDATE_POWERS_UI = ["approve", "answer", "accept", "reject", "hold", "block", "unblock"];
-const MANDATE_POWERS_DEFAULT = ["answer", "approve"];
-// TE-0638: the copyable run.steward example the no-steward note offers —
-// the same line MACHINE_RUN_TEMPLATE comments into a fresh machine.yaml
-const MANDATE_STEWARD_EXAMPLE = 'steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Glob Grep';
 
 // TE-0681: the dispatch-filter warning's one-click fix inside the confirm
 // dialog — sets the filter to the scope the mandate runs under, then the
@@ -1975,22 +2203,6 @@ const mandateHoursLeft = (m) => {
   if (cap === undefined) return null;
   if (!m.confirmed_at) return cap;
   return Math.max(0, cap - (Date.now() - Date.parse(m.confirmed_at)) / 3_600_000);
-};
-
-// TE-0690 — the mandate fields a proposal body packs: optional budget,
-// stop and escalate ride only when the form set them
-const mandateBudgetBody = ({ maxRuns, maxHours, noProgress, escalate }) => {
-  const body = {};
-  const budget = {};
-  const runs = parseInt(maxRuns, 10);
-  if (Number.isFinite(runs) && runs > 0) budget.max_runs = runs;
-  const hours = Number(maxHours);
-  if (String(maxHours).trim() !== "" && Number.isFinite(hours) && hours > 0) budget.max_hours = hours;
-  if (Object.keys(budget).length) body.budget = budget;
-  const np = parseInt(noProgress, 10);
-  if (Number.isFinite(np) && np > 0) body.stop = { no_progress: np };
-  if (escalate?.size) body.escalate = [...escalate];
-  return body;
 };
 
 // the shared propose → confirm flow every mandate start goes through:
@@ -2133,163 +2345,6 @@ const StewardCard = ({ m, deskN, covered, missing, decisions, stewardSet, run, o
   </div>`;
 };
 
-// TE-0690 — the Delegate card replaces the one-click 'act as me': the
-// human picks What (the waiting item ids is the default — never '*'),
-// a Trust level (light = answer + approve; full adds accept; custom opens
-// the full powers form) and a stop rule, then Start runs the same
-// preview → propose → confirm flow the mandate controls always used.
-const DELEGATE_WHATS = ["mine", "filter", "pick"];
-const DelegateCard = ({ deskIds, filter, items, stewardCmd, onDone }) => {
-  const [what, setWhat] = useState("mine");
-  const [trust, setTrust] = useState("light");
-  const [scopeChips, setScopeChips] = useState([]);
-  const [scopeText, setScopeText] = useState("");
-  const [request, setRequest] = useState("");
-  const [powers, setPowers] = useState(() => new Set(MANDATE_POWERS_DEFAULT));
-  const [escalate, setEscalate] = useState(() => new Set());
-  const [maxRuns, setMaxRuns] = useState("");
-  const [maxHours, setMaxHours] = useState("");
-  const [noProgress, setNoProgress] = useState("2");
-  const [busy, setBusy] = useState(false);
-  // TE-0638: an active mandate does nothing without run.steward — dispatch
-  // has no agent to start; the card says so instead of proposing into a void
-  const stewardSet = Boolean(stewardCmd);
-  const { tasks: sugTasks, plans: sugPlans } = sugPools(items);
-  const whatScope = () =>
-    what === "mine" ? deskScope(deskIds) : what === "filter" ? (filter ?? "") : composeFilter(scopeChips, scopeText).trim();
-  const pickWhat = (w) => {
-    setWhat(w);
-    // 'pick' opens the FilterEditor seeded from the choice it replaces —
-    // 'mine' lends its waiting ids, 'filter' the current dispatch filter
-    if (w === "pick" && !scopeChips.length && !scopeText.trim()) {
-      const s = splitFilter(what === "filter" ? (filter ?? "") : deskScope(deskIds));
-      setScopeChips(s.chips);
-      setScopeText(s.text);
-    }
-  };
-  const scopePick = (insert, tok, item) =>
-    pickFilterToken(
-      insert,
-      tok,
-      item,
-      { chips: scopeChips, text: scopeText },
-      ({ chips, text }) => {
-        setScopeChips(chips);
-        setScopeText(text);
-      },
-    );
-  const togglePower = (p) =>
-    setPowers((s) => {
-      const n = new Set(s);
-      if (n.has(p)) n.delete(p);
-      else n.add(p);
-      return n;
-    });
-  const toggleEscalate = (p) =>
-    setEscalate((s) => {
-      const n = new Set(s);
-      if (p === "all") {
-        // 'all' covers every power — it stands alone in the set
-        return n.has("all") ? new Set() : new Set(["all"]);
-      }
-      n.delete("all");
-      if (n.has(p)) n.delete(p);
-      else n.add(p);
-      return n;
-    });
-  const chosenPowers = delegatePowers(trust) ?? [...powers];
-  const autoRequest =
-    what === "mine"
-      ? tkf("delegateRequestMine", { n: deskIds.length })
-      : tkf("delegateRequestScope", { scope: whatScope() });
-  const copyStewardExample = async () => {
-    try {
-      await navigator.clipboard.writeText(MANDATE_STEWARD_EXAMPLE);
-      toast(tk("mandateCopied"), "success");
-    } catch {
-      toast(tk("mandateCopyFailed"), "warning");
-    }
-  };
-  const start = async () => {
-    setBusy(true);
-    try {
-      const req = (trust === "custom" ? request : autoRequest).trim();
-      await mandatePropose(
-        req,
-        whatScope(),
-        chosenPowers,
-        mandateBudgetBody({ maxRuns, maxHours, noProgress, escalate }),
-        onDone,
-      );
-    } catch (e) {
-      toast(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const whatLabel = { mine: tkf("delegateWhatMine", { n: deskIds.length }), filter: tk("delegateWhatFilter"), pick: tk("delegateWhatPick") };
-  const trustLabel = { light: tk("delegateTrustLight"), full: tk("delegateTrustFull"), custom: tk("delegateTrustCustom") };
-  return html`<div class="of-mand of-delegate">
-    <div class="of-ml">${tk("delegateWhat")}</div>
-    ${DELEGATE_WHATS.map(
-      (w) =>
-        html`<label key=${w} class="of-mpow of-dwhat"><input type="radio" name="of-dwhat" checked=${what === w} onChange=${() => pickWhat(w)} /> ${whatLabel[w]}</label>`,
-    )}
-    ${what === "pick" &&
-    html`<${FilterEditor}
-      chips=${scopeChips}
-      text=${scopeText}
-      onChips=${setScopeChips}
-      onText=${setScopeText}
-      suggest=${(v) => filterSug(v, sugTasks, sugPlans)}
-      onPick=${scopePick}
-      onEnter=${start}
-      placeholder="TE-0636, plan:TE-0626, #web…"
-      ariaLabel="mandate scope"
-      wrapStyle=${{ flex: "1", minWidth: "9rem" }}
-    />`}
-    <div class="of-ml">${tk("delegateTrust")}</div>
-    ${DELEGATE_TRUSTS.map(
-      (tr) =>
-        html`<label key=${tr} class="of-mpow of-dwhat"><input type="radio" name="of-dtrust" checked=${trust === tr} onChange=${() => setTrust(tr)} /> ${trustLabel[tr]}</label>`,
-    )}
-    ${trust === "custom" &&
-    html`<div class="of-pop of-mform">
-      <div class="of-ml">${tk("mandateRequest")}</div>
-      <input class="form-control form-control-sm" value=${request} placeholder=${tk("mandateRequestPlaceholder")} onInput=${(e) => setRequest(e.target.value)} />
-      <div class="of-ml">${tk("mandatePowers")}</div>
-      <div class="of-mpows">
-        ${MANDATE_POWERS_UI.map(
-          (p) =>
-            html`<label key=${p} class="of-mpow"><input type="checkbox" checked=${powers.has(p)} onChange=${() => togglePower(p)} /> ${p}</label>`,
-        )}
-      </div>
-      <div class="of-ml">${tk("mandateEscalate")}</div>
-      <div class="of-mpows">
-        <label class="of-mpow"><input type="checkbox" checked=${escalate.has("all")} onChange=${() => toggleEscalate("all")} /> ${t("all")}</label>
-        ${[...powers].map(
-          (p) =>
-            html`<label key=${p} class="of-mpow"><input type="checkbox" disabled=${escalate.has("all")} checked=${escalate.has(p)} onChange=${() => toggleEscalate(p)} /> ${p}</label>`,
-        )}
-      </div>
-      <div class="of-ml">${tk("mandateMaxRuns")}</div>
-      <input class="form-control form-control-sm of-mruns" type="number" min="1" value=${maxRuns} placeholder="∞" onInput=${(e) => setMaxRuns(e.target.value)} />
-      <div class="of-ml">${tk("mandateMaxHours")}</div>
-      <input class="form-control form-control-sm of-mruns" type="number" min="0" step="0.5" value=${maxHours} placeholder="∞" onInput=${(e) => setMaxHours(e.target.value)} />
-    </div>`}
-    <div class="of-stopline">
-      ${tkf("delegateStopLine", { n: noProgress || "—" })}
-      <input class="form-control form-control-sm of-mruns" type="number" min="1" value=${noProgress} title=${tk("mandateNoProgress")} aria-label=${tk("mandateNoProgress")} onInput=${(e) => setNoProgress(e.target.value)} />
-    </div>
-    <div class="d-flex gap-2 mt-2">
-      <button class="btn btn-sm btn-primary delegate-start" disabled=${!stewardSet || busy} title=${stewardSet ? undefined : tk("mandateNoSteward")} onClick=${start}>${busy ? t("starting…") : tk("delegateStart")}</button>
-    </div>
-    ${!stewardSet &&
-    html`<div class="of-sub of-nosteward">${tk("mandateNoSteward")}</div>
-    <code class="of-steward-ex" title=${tk("mandateCopyExample")} onClick=${copyStewardExample}>${MANDATE_STEWARD_EXAMPLE}</code>`}
-  </div>`;
-};
-
 // the human's desk: a person figure (not a projection) — on the floor it is
 // one compact card ('N wait on you', the top item, 'open my desk ›') whose
 // click opens the My desk tab; the tab itself lists every waiting item as
@@ -2371,7 +2426,7 @@ const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
   const [runLogId, setRunLogId] = useState(null); // TE-0691: the steward run whose log shows
   const stewardSet = Boolean(dispatch?.steward);
   const live = useMemo(
-    () => (mandates ?? []).filter((m) => m.state === "active" || m.state === "paused"),
+    () => (mandates ?? []).filter((m) => m.fixed === undefined && (m.state === "active" || m.state === "paused")),
     [mandates],
   );
   const deskIds = useMemo(() => (you ?? []).map((d) => d.id), [you]);
@@ -2490,10 +2545,6 @@ const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
           />`,
         )}
         ${!live.length && html`<div class="of-sub">${tk("deskNoMandates")}</div>`}
-      </div>
-      <div class="of-deskctr">
-        <h3>${tk("deskDelegateRoom")}</h3>
-        <${DelegateCard} deskIds=${deskIds} filter=${dispatch?.filter ?? ""} items=${items} stewardCmd=${dispatch?.steward ?? null} onDone=${onDone} />
       </div>
     </div>
     ${runLogId &&
@@ -2685,7 +2736,7 @@ const RunLogModal = ({ id, session, onClose, onTold, chat = true }) => {
     </div>`;
 };
 
-const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDesk, onDispatch, onDone, onStop, onQueue, onFocus }) => {
+const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, mandates, steward, onOpenDesk, onDispatch, onDone, onStop, onQueue, onFocus }) => {
   const known = useRef(new Map()); // session id → {s, gone, fading, keep} — empty chairs (client memory)
   const rootRef = useRef(null);
   const spots = useRef(new Map()); // doc id → {x, y, loc} from the previous render
@@ -2873,6 +2924,14 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDes
           onFocus=${onFocus}
         />
       </div>
+      <${FixedStewards}
+        dispatch=${dsp}
+        mandates=${mandates}
+        items=${items}
+        steward=${steward}
+        onLog=${setLogId}
+        onDone=${onDone}
+      />
       <div class="of-ticker">
         ${ticker
           ? html`<b>${ago(ticker.at)} ago</b> — <span class="of-kd">${ticker.kind}</span>${ticker.id
@@ -3550,7 +3609,7 @@ const Team = () => {
   // TE-0778: the steward decision log left the inbox — the desk reads it
   // from its own endpoint (the inbox keeps only unanswered escalations)
   const { data: stewardData } = useApi("/api/steward/decisions?limit=100");
-  const liveMandates = (mandatesData?.mandates ?? []).filter((m) => m.state === "active" || m.state === "paused");
+  const liveMandates = (mandatesData?.mandates ?? []).filter((m) => m.fixed === undefined && (m.state === "active" || m.state === "paused"));
   const { you } = derive(fSessions, fDispatch, fInbox);
   const deskQueue = deskSort(deskRows(you, items, fInbox?.cards), "impact");
   const deskDone = () => {
@@ -3615,9 +3674,11 @@ const Team = () => {
           tiers=${itemTiers}
           items=${items}
           deskRows=${deskQueue}
+          mandates=${mandatesData?.mandates ?? []}
+          steward=${stewardData?.decisions ?? []}
           onOpenDesk=${() => openTab("desk")}
           onDispatch=${(payload) => (payload && payload.enabled !== undefined ? toggleEnabled(payload.enabled) : sendDispatch(payload))}
-          onDone=${reloadFloor}
+          onDone=${deskDone}
           onStop=${stopItem}
           onQueue=${queueAct}
           onFocus=${async (s, body) => {

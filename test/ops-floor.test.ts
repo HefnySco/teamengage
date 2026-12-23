@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskScope, delegateDefaults, DELEGATE_TRUSTS, delegatePowers, deskRows, deskSort, stewardRun } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -813,21 +813,88 @@ describe("teamTab (TE-0690)", () => {
   });
 });
 
-describe("delegate defaults (TE-0690)", () => {
-  it("scopes to the waiting ids, never a bare '*'", () => {
-    expect(deskScope(["GL-0001", "TE-0002"])).toBe("GL-0001, TE-0002");
-    expect(deskScope([])).toBe("");
-    const d = delegateDefaults(["GL-0001"]);
-    expect(d.scope).toBe("GL-0001");
-    expect(d.powers).toEqual(["answer", "approve"]);
-    expect(d.stop).toEqual({ no_progress: 2 });
+describe("fixed steward desks (TEO-0011)", () => {
+  const mandateRow = (slot: string, over: Record<string, unknown> = {}) => ({
+    id: `M-${slot}`,
+    fixed: slot,
+    state: "active",
+    scope: "",
+    powers: [],
+    ...over,
+  });
+  const dispatchRow = (slot: string, over: Record<string, unknown> = {}) => ({
+    id: `M-${slot}`,
+    slot,
+    state: "active",
+    scope: "WS-0001",
+    powers: ["answer"],
+    off: false,
+    run: null,
+    ...over,
   });
 
-  it("maps trust levels to power lists; custom defers to the form", () => {
-    expect(DELEGATE_TRUSTS).toEqual(["light", "full", "custom"]);
-    expect(delegatePowers("light")).toEqual(["answer", "approve"]);
-    expect(delegatePowers("full")).toEqual(["answer", "approve", "accept"]);
-    expect(delegatePowers("custom")).toBeNull();
+  it("always returns the light, full and custom slots in order, with the dispatch row's run", () => {
+    const rows = fixedStewardRows(
+      [mandateRow("custom", { id: "M-old", scope: "WS-0002" })],
+      [dispatchRow("custom", { id: "M-live", run: { id: "run-1", items: ["WS-0002"], pid: 1, started_at: "2026-12-23T10:00:00.000Z" } })],
+    );
+    expect(rows.map((row) => row.slot)).toEqual(FIXED_STEWARD_SLOTS);
+    expect(rows.map((row) => row.slot)).toEqual(["light", "full", "custom"]);
+    expect(rows[2].id).toBe("M-live");
+    expect(rows[2].run?.id).toBe("run-1");
+    expect(rows[0].off).toBe(true);
+    expect(fixedStewardActiveCount(rows)).toBe(1);
+  });
+
+  it("counts the pile from the preview count and shows only five slabs before +N", () => {
+    const pile = stewardPile({ count: 8, ids: ["WS-0001", "WS-0002", "WS-0003", "WS-0004", "WS-0005", "WS-0006", "WS-0007", "WS-0008"] });
+    expect(pile.count).toBe(8);
+    expect(pile.ids).toEqual(["WS-0001", "WS-0002", "WS-0003", "WS-0004", "WS-0005"]);
+    expect(pile.more).toBe(3);
+    expect(stewardPile({ count: 2, ids: ["WS-0001", "WS-0002"] }).more).toBe(0);
+    expect(stewardPile(null).count).toBe(0);
+  });
+
+  it("derives working for light, reviewing for full and idle off for custom", () => {
+    const items = [
+      { id: "WS-0001", status: "waiting" },
+      { id: "WS-0002", status: "in_review" },
+    ];
+    const isReview = (status: string | undefined) => status === "in_review";
+    const light = dispatchRow("light", { scope: "WS-0001", run: { id: "r-light", items: ["WS-0001"], pid: 1, started_at: "2026-12-23T10:00:00.000Z" } });
+    const full = dispatchRow("full", { scope: "WS-0002", run: { id: "r-full", items: ["WS-0002"], pid: 2, started_at: "2026-12-23T10:00:00.000Z" } });
+    const custom = dispatchRow("custom", { scope: "", off: true });
+    expect(fixedStewardState(light, items, isReview)).toBe("working");
+    expect(fixedStewardState(full, items, isReview)).toBe("reviewing");
+    expect(fixedStewardState(custom, items, isReview)).toBe("idle");
+    expect(fixedStewardState({ ...light, state: "paused" }, items, isReview)).toBe("idle");
+  });
+
+  it("keeps the amend move sentence verbatim and falls back when no item moved", () => {
+    const result = {
+      moves: [
+        { item: "TE-0890", from: "light", to: "full", message: "moved TE-0890 from light to full" },
+        { item: "TE-0891", from: "custom", to: "full", message: "moved TE-0891 from custom to full" },
+      ],
+    };
+    expect(stewardApplyMessage(result, "filter applied")).toBe("moved TE-0890 from light to full; moved TE-0891 from custom to full");
+    expect(stewardApplyMessage({ moves: [] }, "filter applied")).toBe("filter applied");
+  });
+
+  it("reads the refusal item list out of the API client's error text", () => {
+    const body = {
+      error: "VALIDATION",
+      message: "mandate amend refused — TE-0890 is covered by light",
+      details: {
+        refusals: [
+          { item: "TE-0890", steward: "light", message: "TE-0890 is covered by light" },
+          { item: "TE-0891", steward: "custom", message: "TE-0891 is covered by custom" },
+        ],
+      },
+    };
+    const err = new Error(`400 ${JSON.stringify(body)}`);
+    expect(stewardAmendRefusals(err).map((row) => row.item)).toEqual(["TE-0890", "TE-0891"]);
+    expect(stewardAmendRefusals(new Error("400 plain failure"))).toEqual([]);
   });
 });
 
