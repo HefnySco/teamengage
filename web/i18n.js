@@ -686,8 +686,6 @@ export const UI_STRINGS = {
   nodes200: { en: "200 nodes", ar: "200 عقدة" },
   nodes350: { en: "350 nodes", ar: "350 عقدة" },
   nodes500: { en: "500 nodes", ar: "500 عقدة" },
-  graphTooLarge: { en: "the graph is not drawn — its source has {characters} characters, over the safe limit of {limit}; narrow the search or lower the node limit", ar: "لم يُرسم الرسم — يحتوي مصدره على {characters} حرفًا، فوق الحد الآمن {limit}؛ ضيق البحث أو قلل عدد العقد" },
-  graphRenderFailed: { en: "the graph could not be drawn — narrow the search or lower the node limit", ar: "تعذر رسم الرسم — ضيق البحث أو قلل عدد العقد" },
   linkedStep: { en: "also show tasks one step away: dependencies, dependents, parent and children", ar: "أظهر أيضًا المهام على بعد خطوة: التبعيات والمعتمدين والأب والأبناء" },
   graphScopedPlan: { en: "graph scoped to this plan and its parts", ar: "الرسم محدد بهذه الخطة وأجزائها" },
   plan: { en: "plan", ar: "خطة" },
