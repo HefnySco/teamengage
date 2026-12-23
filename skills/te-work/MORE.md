@@ -167,7 +167,7 @@ no meaning for the work.
   holder only, `in_review` → `in_progress`, claim and worktree kept.
 - `dispatch_block` — auto-dispatch keeps re-picking an item you hold and
   it must stop: `POST $B/dispatch_block/<id> -d '{"reason":"…"}'`; only
-  `te dispatch unblock` by the human lifts it. Claim and status stay
+  `te dispatch unblock <id> --ws <workspace>` by the human lifts it. Claim and status stay
   untouched. Ordinary give-backs stay release / handoff / flag_drop.
 - `supersede` — a wrong record is never rewritten: append a correction
   naming the old text: `POST $B/supersede/<id> -d

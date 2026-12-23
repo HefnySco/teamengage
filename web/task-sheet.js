@@ -224,6 +224,7 @@ const scopeWords = (touches) => {
  */
 export const taskSheet = ({
   it,
+  workspace = "",
   simple = "",
   verify = [],
   checks = [],
@@ -365,7 +366,7 @@ export const taskSheet = ({
     // TE-0806: a submission with no commits cannot merge work — the accept
     // refusal names te done / reject, so the sheet shows the same hint
     if (!commitsListed(sections))
-      rows.push({ k: tk("sheetNoCommits"), text: fill(tk("sheetNoCommitsHint"), { id: meta.id ?? "" }) });
+      rows.push({ k: tk("sheetNoCommits"), text: fill(tk("sheetNoCommitsHint"), { id: meta.id ?? "", ws: workspace }) });
     for (const l of limits) rows.push({ k: tk("sheetLimit"), text: l });
     slot = "accept";
   } else if (kind === "finished") {

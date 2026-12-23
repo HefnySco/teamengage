@@ -87,8 +87,8 @@ in_progress; a peer answers first (MORE.md).
 ## 4. Prove it, then submit
 
 Go through `## Acceptance` item by item and actually run each
-check. A `## Checks` section → run `te verify <id>` first; submit is
-refused while a check is missing, failed or stale at HEAD —
+check. A `## Checks` section → run `te verify <id> --ws <ws>` first;
+submit is refused while one is missing, failed or stale at HEAD —
 `unverified_reason` only when a check cannot run here.
 
 ```bash

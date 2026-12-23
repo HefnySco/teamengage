@@ -88,7 +88,7 @@ describe("accept on a submission with no commits (TE-0806)", () => {
     f.writeItem("WS-0001", 'targets: ["@code:state.ts"]\n');
     const { st, o } = await f.reload();
     await expect(o.accept("WS-0001")).rejects.toThrow(
-      /no merged work found.*te done WS-0001.*reject/s,
+      /no merged work found.*te done WS-0001 --ws ws;.*reject/s,
     );
     expect(st.idx.get("WS-0001")!.meta.status).toBe("in_review");
   });
@@ -129,7 +129,7 @@ describe("auto-accept survives a refused item (TE-0806)", () => {
     expect(st.idx.get("WS-0001")!.meta.status).toBe("in_review");
     expect(st.idx.get("WS-0002")!.meta.status).toBe("done");
     expect(f.logBody(o, "WS-0001")).toContain("auto-accept failed");
-    expect(f.logBody(o, "WS-0001")).toContain("te done WS-0001");
+    expect(f.logBody(o, "WS-0001")).toContain("te done WS-0001 --ws ws");
 
     // a second sweep retries the refused item but does not repeat the report
     const second = await o.autoAccept();

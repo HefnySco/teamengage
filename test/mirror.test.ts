@@ -102,6 +102,9 @@ describe("POST /api/mirror (TE-0704)", () => {
   it("refuses an agent session — mirror is human-only", async () => {
     const res = await post({ ref: "srcws:SR-0002" }, { "x-te-session": "agent-token" });
     expect(res.statusCode).toBe(403);
+    // TE-0880: the command for the human names the workspace
+    expect(res.json().message).toContain("te mirror <ws:ID>");
+    expect(res.json().message).toContain("--ws localws");
   });
 
   it("refuses a ref without a workspace part", async () => {

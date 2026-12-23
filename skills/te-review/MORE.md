@@ -66,7 +66,7 @@ can always accept.
 **Risk exception (deep reviewers only).** On a `tier: heavy` item, or a
 diff in a risky area (auth, flight control, mission upload, data
 migration), a deep reviewer may run **one targeted** check when the diff
-gives a concrete reason to doubt a requirement — `te verify <id>` or one
+gives a concrete reason to doubt a requirement — `te verify <id> --ws <workspace>` or one
 test. Never the full suite. Say in `note` what you ran and why.
 
 ## Re-reviewing and ai_review

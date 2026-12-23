@@ -64,7 +64,8 @@ do not reuse them across items.
   not dependencies — use `parent` for grouping, the summary for mention.
 - Prefer wide plans — a long chain is a smell. No cycles. Cross-project
   edges are fine — `depends_on` stays inside this workspace, though.
-- Another workspace needs a human-made `te mirror` — ask the human;
+- Another workspace needs the human's
+  `te mirror <ws:ID> --ws <ws>` — ask;
   never put a `ws:ID` in `depends_on` or guess an id. `relates`/
   `found_by` may name a `ws:ID` (reference only, never ordering).
 - `parent` = the epic id. Inside one propose call, earlier items are

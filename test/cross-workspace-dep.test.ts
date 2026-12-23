@@ -80,7 +80,7 @@ describe("depends_on stays inside the workspace (TE-0703)", () => {
         [{ type: "task", title: "waits on another workspace", depends_on: ["other_ws:TE-0001"], domains: ["test"] }],
         "human",
       ),
-    ).rejects.toThrow(/a dependency must be an item in this workspace \(depws\) — run te mirror other_ws:TE-0001 \(human\)/);
+    ).rejects.toThrow(/a dependency must be an item in this workspace \(depws\) — run te mirror other_ws:TE-0001 --ws depws \(human\)/);
   });
 
   it("propose refuses a qualified app reference — ws:app is not an item ref (TE-0860)", async () => {
@@ -105,7 +105,7 @@ describe("depends_on stays inside the workspace (TE-0703)", () => {
         [{ type: "task", title: "waits on a missing item", depends_on: ["ZZ-9999"], domains: ["test"] }],
         "human",
       ),
-    ).rejects.toThrow(/a dependency must be an item in this workspace \(depws\) — run te mirror ZZ-9999 \(human\)/);
+    ).rejects.toThrow(/a dependency must be an item in this workspace \(depws\) — run te mirror ZZ-9999 --ws depws \(human\)/);
   });
 
   it("propose accepts a #N batch ref and an existing local id", async () => {
@@ -124,7 +124,7 @@ describe("depends_on stays inside the workspace (TE-0703)", () => {
 
   it("setDepends refuses a ws:ID and a missing local id, accepts a local one", async () => {
     await expect(ops.setDepends("WS-0003", ["other_ws:TE-0001"])).rejects.toThrow(
-      /a dependency must be an item in this workspace \(depws\) — run te mirror other_ws:TE-0001 \(human\)/,
+      /a dependency must be an item in this workspace \(depws\) — run te mirror other_ws:TE-0001 --ws depws \(human\)/,
     );
     await expect(ops.setDepends("WS-0003", ["ZZ-9999"])).rejects.toThrow();
     await ops.setDepends("WS-0003", ["WS-0001"]);

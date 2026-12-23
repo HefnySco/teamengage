@@ -209,7 +209,7 @@ describe("inherited checks (TE-0396 / K-f)", () => {
     const s = sessions.hello("gate-agent");
     await ops.claim("WS-0100", s);
     await expect(ops.submit("WS-0100", s, { summary: "the change" })).rejects.toThrow(
-      "check 'GD-0001: guard' has no verify result",
+      "check 'GD-0001: guard' has no verify result — run te verify WS-0100 --ws ws (or",
     );
     // posting a failed result does not pass the gate
     await expect(

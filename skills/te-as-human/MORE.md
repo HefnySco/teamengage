@@ -50,7 +50,7 @@ curl -s -X POST $B/propose -H "X-TE-Session: $T" -d '{
 
 ## 10. A whole plan
 
-`te graph --root <EPIC>` gives the tree. Work deps-first; ready siblings
+`te graph --root <EPIC> --ws <workspace>` gives the tree. Work deps-first; ready siblings
 may run in parallel. Approve plannable drafts up front, then iterate: ready
 → run → review → accept. Settle every open problem in the tree. All
-children done → `te done <EPIC>` (a refused call names what is admitted).
+children done → `te done <EPIC> --ws <workspace>` (a refused call names what is admitted).

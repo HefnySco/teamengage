@@ -6697,7 +6697,7 @@ const HumanCard = ({ it, simpleText, onAccept, onSendBack, onFollowUp, onHold })
     ${what && html`<div class="hc-line"><span class="hc-k">what</span> ${what}</div>`}
     ${how && html`<div class="hc-line"><span class="hc-k">how</span> ${how}</div>`}
     ${outside.map((l) => html`<div class="hc-line"><span class="hc-k">outside scope</span> ${l.replace(/^- outside scope:\s*/, "")}</div>`)}
-    ${noCommits && html`<div class="hc-line"><span class="hc-k">${tk("sheetNoCommits")}</span> ${tfk("sheetNoCommitsHint", { id: it.meta.id })}</div>`}
+    ${noCommits && html`<div class="hc-line"><span class="hc-k">${tk("sheetNoCommits")}</span> ${tfk("sheetNoCommitsHint", { id: it.meta.id, ws: getWorkspace() })}</div>`}
     ${ah && html`
       ${ah.problem && html`<div class="hc-line"><span class="hc-k">problem</span> ${ah.problem}</div>`}
       ${ah.recommendation && html`<div class="hc-line"><span class="hc-k">recommendation</span> ${ah.recommendation}</div>`}`}
@@ -6900,6 +6900,7 @@ const ItemView = ({ id }) => {
   // sheet does not say, so a result or a question never shows twice
   const sheet = taskSheet({
     it,
+    workspace: getWorkspace(),
     simple: (b.source?.simple?.text || sec("simple")).trim(),
     verify: b.verify ?? [],
     checks: b.checks ?? [],

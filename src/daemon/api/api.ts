@@ -18,6 +18,7 @@ import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter, resolveSource } from "../../core/files/source.js";
 import { liveBody, liveRecords } from "../../core/files/records.js";
 import { allocateId, compareIds, parseItemRef, parseTargetRef } from "../../core/address/refs.js";
+import { teCommand } from "../../core/address/te-command.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { Index, type IndexedItem } from "../../core/index/index.js";
 // @ts-expect-error plain ES module shared with the web bundle — vitest and
@@ -3741,7 +3742,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/mirror", async (req, reply) => {
     try {
       if (req.headers["x-te-session"]) {
-        throw new ForbiddenError("mirror is human-only — ask the human to run te mirror <ws:ID>");
+        // the refusal stands even when the caller named no workspace — the
+        // command then shows the operand the human must fill in
+        const only = ctx.workspaces.size === 1 ? [...ctx.workspaces.keys()][0] : undefined;
+        const ws = wsOf(req.query) ?? only;
+        const command = ws ? teCommand("mirror <ws:ID>", ws) : "te mirror <ws:ID> --ws <workspace>";
+        throw new ForbiddenError(`mirror is human-only — ask the human to run ${command}`);
       }
       const b = (req.body ?? {}) as { ref?: unknown };
       if (typeof b.ref !== "string" || !b.ref.trim()) {

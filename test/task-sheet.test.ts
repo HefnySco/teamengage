@@ -172,7 +172,7 @@ describe("the in-review sheet", () => {
   );
 
   it("names the decision, the problem, the recommendation and the scope leak", () => {
-    const s = taskSheet({ it: reviewing, submitted: true });
+    const s = taskSheet({ it: reviewing, submitted: true, workspace: "boatyard" });
     expect(s.kind).toBe("accept");
     expect(s.place).toBe("in review, waits on your call");
     expect(s.body).toBe("the cover now closes flush");
@@ -181,7 +181,7 @@ describe("the in-review sheet", () => {
     expect(s.rows[1].text).toBe("send it back for the test");
     expect(s.rows[2].text).toBe("web/i18n.js needed one extra string");
     // TE-0806: the no-commit hint names te done and reject, each with its condition
-    expect(s.rows[3].text).toContain("te done XJ-0101");
+    expect(s.rows[3].text).toContain("te done XJ-0101 --ws boatyard");
     expect(s.rows[3].text).toContain("reject");
     expect(s.slot).toBe("accept");
   });

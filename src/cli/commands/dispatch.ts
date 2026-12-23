@@ -1,5 +1,6 @@
 import { daemonApi, ensureDaemon } from "../client.js";
 import { printUsage } from "../usage.js";
+import { teCommand } from "../../core/address/te-command.js";
 
 const DISPATCH_HELP = `te dispatch — the daemon's per-item agent launcher
 
@@ -315,7 +316,8 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
           process.stdout.write(`    ${reviewer.option} ${reviewer.label} — ${reviewer.reason}\n`);
         }
         process.stdout.write(`    human review personally\n`);
-        process.stdout.write(`    use: te dispatch reviewer-select ${conflict.id} <choice>\n`);
+        const select = `dispatch reviewer-select ${conflict.id} <choice>`;
+        process.stdout.write(`    use: ${wsOpt.value ? teCommand(select, wsOpt.value) : `te ${select}`}\n`);
       }
       return 0;
     } catch (e) {

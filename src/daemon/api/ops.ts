@@ -400,6 +400,7 @@ import type { Event } from "../../core/model/event.js";
 import { DecisionMeta, type DecisionDoc } from "../../core/model/decision.js";
 import { renumber as doRenumber } from "../../core/address/renumber.js";
 import { parseAppRef } from "../../core/address/app-ref.js";
+import { teCommand } from "../../core/address/te-command.js";
 import {
   plannedPaths,
   setupWork,
@@ -9191,6 +9192,7 @@ export class WorkspaceOps {
     if (checks.length && !evidence?.unverified_reason?.trim()) {
       const results = await this.verifyOf(it);
       const byName = new Map(results.map((r) => [r.check, r]));
+      const verifyCmd = teCommand(`verify ${id}`, this.wsr.ws.config.name);
       const firstRes = it.meta.targets[0]
         ? parseTargetRef(it.meta.targets[0]).resource
         : undefined;
@@ -9198,13 +9200,13 @@ export class WorkspaceOps {
         const r = byName.get(check.name);
         if (!r) {
           throw new InvalidTransitionError(
-            `submit: check '${check.name}' has no verify result — run te verify (or give unverified_reason)`,
-          ).withNext("te verify");
+            `submit: check '${check.name}' has no verify result — run ${verifyCmd} (or give unverified_reason)`,
+          ).withNext(verifyCmd);
         }
         if (!r.passed) {
           throw new InvalidTransitionError(
             `submit: check '${check.name}' did not pass (exit ${r.exit_code}) — fix it or give unverified_reason`,
-          ).withNext("te verify — after the fix");
+          ).withNext(`${verifyCmd} — after the fix`);
         }
         const resource = check.repo ?? firstRes;
         const dir = resource
@@ -9216,8 +9218,8 @@ export class WorkspaceOps {
           const head = await revParse(dir, "HEAD").catch(() => "");
           if (head && r.commit !== head) {
             throw new InvalidTransitionError(
-              `submit: check '${check.name}' result is stale — it passed at ${r.commit.slice(0, 10) || "?"}, the repo is at ${head.slice(0, 10)} — run te verify again`,
-            ).withNext("te verify");
+              `submit: check '${check.name}' result is stale — it passed at ${r.commit.slice(0, 10) || "?"}, the repo is at ${head.slice(0, 10)} — run ${verifyCmd} again`,
+            ).withNext(verifyCmd);
           }
         }
         // TE-0311 / K3: the result is an observed value — past the pack's
@@ -9228,14 +9230,14 @@ export class WorkspaceOps {
           const t = Date.parse(r.at);
           if (Number.isNaN(t)) {
             throw new InvalidTransitionError(
-              `submit: check '${check.name}' result has no usable observation time — run te verify again`,
-            ).withNext("te verify");
+              `submit: check '${check.name}' result has no usable observation time — run ${verifyCmd} again`,
+            ).withNext(verifyCmd);
           }
           if (this.clock.now() - t > maxAge) {
             const ageMin = Math.round((this.clock.now() - t) / 60_000);
             throw new InvalidTransitionError(
-              `submit: check '${check.name}' result is stale — recorded ${ageMin}m ago (max_age ${observedSpec(PACK, "verify")!.max_age}) — run te verify again`,
-            ).withNext("te verify");
+              `submit: check '${check.name}' result is stale — recorded ${ageMin}m ago (max_age ${observedSpec(PACK, "verify")!.max_age}) — run ${verifyCmd} again`,
+            ).withNext(verifyCmd);
           }
         }
       }
@@ -13028,7 +13030,7 @@ export class WorkspaceOps {
     const open_deps = this.acceptBlockedDeps(it);
     if (by === "human" && !force && open_deps.length) {
       throw new InvalidTransitionError(
-        `cannot accept — dependencies not done: ${open_deps.join(", ")} (te accept ${id} --force to accept anyway)`,
+        `cannot accept — dependencies not done: ${open_deps.join(", ")} (${teCommand(`accept ${id} --force`, this.wsr.ws.config.name)} to accept anyway)`,
         it.meta.status,
         "accept",
       );
@@ -13085,7 +13087,7 @@ export class WorkspaceOps {
         // only the missing branch. With commits listed the message stays.
         const hint = evidenceCommits(it).length
           ? `te/${id} branch is missing or unmerged`
-          : `this submission has no commits — if no code change was intended, run te done ${id}; if a commit is missing, reject it`;
+          : `this submission has no commits — if no code change was intended, run ${teCommand(`done ${id}`, this.wsr.ws.config.name)}; if a commit is missing, reject it`;
         throw new InvalidTransitionError(
           `cannot accept — no merged work found; ${hint}`,
           it.meta.status,
@@ -15565,7 +15567,7 @@ export class WorkspaceOps {
       const parsed = parseItemRef(r); // throws ValidationError on bad refs
       if (parsed.workspace) {
         throw new ValidationError(
-          `a dependency must be an item in this workspace (${wsName}) — run te mirror ${r} (human)`,
+          `a dependency must be an item in this workspace (${wsName}) — run ${teCommand(`mirror ${r}`, wsName)} (human)`,
         );
       }
       if (parsed.id === id) {

@@ -142,6 +142,7 @@ import { parseDuration } from "../../core/model/workspace.js";
 import type { Claim } from "../../core/model/claim.js";
 import { ConflictError, ForbiddenError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { parseItemRef } from "../../core/address/refs.js";
+import { teCommand } from "../../core/address/te-command.js";
 import type { Session } from "../../core/model/session.js";
 import { git, mergeInProgress, isRepo } from "../../resources/git/git.js";
 import { writeFileAtomic } from "./atomic.js";
@@ -881,7 +882,7 @@ export class PlansStore {
       const local = !parsed.workspace && (this.index.items.has(parsed.id) || batchIds.includes(parsed.id));
       if (!local) {
         throw new ValidationError(
-          `${at ? `${at}: ` : ""}a dependency must be an item in this workspace (${this.ws.config.name}) — run te mirror ${ref} (human)`,
+          `${at ? `${at}: ` : ""}a dependency must be an item in this workspace (${this.ws.config.name}) — run ${teCommand(`mirror ${ref}`, this.ws.config.name)} (human)`,
         );
       }
     }

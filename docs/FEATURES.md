@@ -62,6 +62,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te delete` — remove from tracking | daemon/api/overlay.test.ts › "removes tracking, untags the task file, ignores its path; refusals name the reason" |
 | `te draft` — send back to draft | daemon/api/api.test.ts › "a done item goes back to draft and reopens the lifecycle" |
 | `te done` — mark done, no review | daemon/api/api.test.ts › "draft → done, and a claimed item → done with its claim released" |
+| printed `te` commands name their workspace — daemon refusals, the item sheet and usage lines carry `--ws` | test/te-command-hints.test.ts › "the no-commits accept refusal names the item's own workspace" · "no daemon message prints an item command without --ws" |
 | `te renumber` | core/address/refs.test.ts › "renumber rewrites refs and renames files" |
 | `te reparent` — set/clear parent epic | daemon/api/overlay.test.ts › "edit rewrites the draft's task file + meta; flag/drop and deps flow end to end" |
 | `te feature` — an epic names its feature | daemon/api/api.test.ts › "an existing epic names a feature — set, clear, and the type rules hold" |

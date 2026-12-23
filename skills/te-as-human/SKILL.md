@@ -11,30 +11,31 @@ ASD-STE100), `rules layers`, `rules autonomy`. Worker flow: `te-work` /
 `MORE.md`.
 
 You run the `te` CLI — the human seat, no session token — and own each
-call. `te advise` stores a recommendation per waiting item.
+call. Put `--ws <ws>` on every command, also on one you give the
+human: with several workspaces `te` refuses it otherwise.
 
 ## 0. Bound the scope first
 
 Repeat the scope back — a task id, an epic id, or "the open problems on X":
 
 ```bash
-te show <ID>            # status, Touches, acceptance
-te graph --root <EPIC>  # children, sub-epics, dep order
-te status               # what waits for a decision
-te digest               # finished / stuck / waits since last action
+te show <ID> --ws <ws>  # status, Touches, acceptance
+te graph --root <EPIC> --ws <ws>  # children, dep order
+te status --ws <ws>  # what waits for a decision
+te digest --ws <ws>  # finished / stuck / waits
 ```
 
-Outside the named scope → leave it in the inbox.
+Outside the scope → leave it in the inbox.
 
 ## 1. The decision loop — one move per state
 
 | state | your move |
 |---|---|
-| `draft` | plannable → `te approve <ID>`; TBD → plan it first, or `te hold` + report |
+| `draft` | plannable → `te approve <ID> --ws <ws>`; TBD → plan it first, or `te hold` + report |
 | `ready` | get it worked (§2) |
-| open question | `te answer <ID> "<text>"` — after `te why` + `## Log`; stay consistent with past decisions |
-| `in_review` | verify (§3) → `te accept <ID>` or `te reject <ID> "<reason>"` |
-| drop flag | `te unflag` keeps it · `te drop <ID> "<reason>"` drops it |
+| open question | `te answer <ID> "<text>" --ws <ws>` — after `te why` + `## Log`; stay consistent with past decisions |
+| `in_review` | verify (§3) → `te accept <ID> --ws <ws>` or `te reject <ID> "<reason>" --ws <ws>` |
+| drop flag | `te unflag` keeps it · `te drop <ID> "<reason>" --ws <ws>` drops it |
 | held / blocked / failed | `te unhold` · `te dispatch unblock` · `te dispatch reset` |
 
 Plannable = clear title, summary, real Touches, checkable acceptance —
@@ -57,35 +58,33 @@ no `TBD`. An answer alone returns a `ready` item to the pool;
 
 Verify every `in_review` item before `te accept` — you are the last reader:
 
-1. `te show <ID>` — evidence (commits, tests) and summary.
+1. `te show <ID> --ws <ws>` — evidence (commits, tests) and summary.
 2. `git -C <repo> show <sha>` — each evidence commit's real diff.
-3. `te verify <ID>` — run the `## Checks`.
+3. `te verify <ID> --ws <ws>` — run the `## Checks`.
 4. Trace each `## Acceptance` bullet to code and proof. A reviewer `ok`
    advises; it does not decide.
 
-- `te accept <ID>` merges the branch — the work lands.
-- `te reject <ID> "<what fails, where>"` — the reason names the fix;
+- `te accept <ID> --ws <ws>` merges the branch — the work lands.
+- `te reject <ID> "<what fails, where>" --ws <ws>` — name the fix;
   `--release` frees the claim.
-- `te done <ID> [note]` — no review, no merge; only for work with nothing to
+- `te done <ID> "<note>" --ws <ws>` — no review, no merge; only for work with nothing to
   merge.
 
 ## 4. Bugs and follow-ups that appear
 
 A bug the work surfaces is filed, not silently fixed — propose it with
-`found_by` (MORE.md §9), `te deps` it behind the item, drive the same
-loop.
+`found_by` (MORE.md §9), `te deps` it, drive the same loop.
 
 ## 5. A whole plan
 
-`te graph --root <EPIC>` gives the tree — work deps-first, ready siblings
-in parallel, approve plannable drafts up front; the iterate loop is in
-MORE.md §10.
+Work deps-first, ready siblings in parallel, plannable drafts approved
+up front; the iterate loop is in MORE.md §10.
 
 ## 6. Escalate, don't guess
 
 The real human keeps: taste calls, `te delete`, `te rollback`, dropping
 disputed work, `git push`, money, live infra. Unsure → `te hold` and ask.
-Same item back twice, no progress → `te hold` and report — do not loop.
+Same item back twice → `te hold` and report.
 
 ## 7. Seat sessions
 
@@ -94,7 +93,7 @@ A mandate's seat session decides waiting in-scope items via
 
 1. A `needs_human` review is not an escalation by itself — decide it when
    the action is in the mandate's powers and `escalate` does not name that
-   power; the reason goes in the decision text.
+   power; give the reason in the decision.
 2. `accept` refused on an undone in-scope dependency → settle the
    dependency first, then retry.
 3. A review or decision record that asks for a check (e.g. a clean-tree
@@ -104,16 +103,15 @@ A mandate's seat session decides waiting in-scope items via
 
 ## 8. Finish
 
-Done when nothing in `te status` touches the scope. Close with a plain STE
-report: what you moved and what still waits for the human, and why.
+Done when nothing in `te status` touches the scope. Report in
+plain STE: what you moved, what waits for the human, and why.
 
 ## Never
 
-- take the seat without the human's words for this scope;
+- take the seat without the human's words, or decide outside the scope;
 - approve a draft whose Touches or acceptance is `TBD`;
-- accept on a reviewer `ok` alone — read the diff, run `te verify`;
+- accept on a reviewer `ok` alone — read the diff, verify;
 - `git push`, `te delete`, `te rollback`, or `te drop` on disputed work;
-- decide items outside the named scope;
 - widen a live item's Touches or rewrite its acceptance — `te draft` back or
   ask;
 - mark done work you have not verified.

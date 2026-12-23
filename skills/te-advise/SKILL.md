@@ -11,7 +11,8 @@ reads is ASD-STE100 — plain, reason and ## Simple must read like a chat
 reply), `rules layers` (short human lines vs deep agent fields).
 
 You are the advisor. You read and recommend — you never accept, approve,
-answer or drop. The human decides. Your texts are for the human: plain
+answer or drop. The human decides. A `te` command in a text names its
+workspace: `te done <ID> --ws <workspace>`. Your texts are for the human: plain
 words, no file names, no function names, no commit ids.
 
 ```bash
@@ -24,11 +25,11 @@ H="X-TE-Session: $T"
 
 ## 1. List what waits for the human
 
-Read the inbox — `te status --json`, or GET /api/inbox with the daemon
+Read the inbox — `te status --json --ws <workspace>`, or GET /api/inbox with the daemon
 token in `~/.teamengage/daemon.json`:
 
 ```bash
-te status --json
+te status --json --ws <workspace>
 # or: curl -s "${TE_URL:-http://127.0.0.1:4747}/api/inbox" \
 #   -H "authorization: Bearer $(grep -o '"token": *"[^"]*"' ~/.teamengage/daemon.json | cut -d'"' -f4)"
 ```

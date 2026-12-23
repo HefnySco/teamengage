@@ -61,7 +61,7 @@ async function act(
 ): Promise<number> {
   const [id] = positional(args);
   if (!id) {
-    process.stderr.write(`usage: te ${action} <ID> [options]\n`);
+    process.stderr.write(`usage: te ${action} <ID> [options] [--ws <name>]\n`);
     return 2;
   }
   const r = (await daemonApi(
@@ -120,7 +120,7 @@ export async function answerCmd(args: string[], home?: string): Promise<number> 
   const [id, ...rest] = pos;
   const text = opt(args, "--option") ?? rest.join(" ");
   if (!id || !text) {
-    process.stderr.write("usage: te answer <ID> <text>\n");
+    process.stderr.write("usage: te answer <ID> <text> [--ws <name>]\n");
     return 2;
   }
   return act("answer", withoutMandate(args), { text, ...mandateBody(args) }, home);
@@ -130,7 +130,7 @@ export async function rejectCmd(args: string[], home?: string): Promise<number> 
   const pos = positional(withoutMandate(args));
   const [id, ...rest] = pos;
   if (!id) {
-    process.stderr.write("usage: te reject <ID> [reason] [--release]\n");
+    process.stderr.write("usage: te reject <ID> [reason] [--release] [--ws <name>]\n");
     return 2;
   }
   return act(
@@ -149,7 +149,7 @@ export async function dropCmd(args: string[], home?: string): Promise<number> {
   const pos = positional(args);
   const [id, ...rest] = pos;
   if (!id) {
-    process.stderr.write("usage: te drop <ID> [reason]\n");
+    process.stderr.write("usage: te drop <ID> [reason] [--ws <name>]\n");
     return 2;
   }
   return act("drop", args, { reason: rest.join(" ") }, home);
@@ -168,7 +168,7 @@ export async function depsCmd(args: string[], home?: string): Promise<number> {
   const off = args.includes("--off");
   const [id, ...refs] = positional(args.filter((a) => a !== "--off"));
   if (!id || (!refs.length && !off)) {
-    process.stderr.write("usage: te deps <ID> [REF…|--off]\n");
+    process.stderr.write("usage: te deps <ID> [REF…|--off] [--ws <name>]\n");
     return 2;
   }
   // uppercase the id part only — a `ws:` workspace prefix stays as written
@@ -194,7 +194,7 @@ export async function depsCmd(args: string[], home?: string): Promise<number> {
 export async function mirrorCmd(args: string[], home?: string): Promise<number> {
   const [ref] = positional(args);
   if (!ref) {
-    process.stderr.write("usage: te mirror <ws:ID>\n");
+    process.stderr.write("usage: te mirror <ws:ID> [--ws <name>]\n");
     return 2;
   }
   const r = (await daemonApi("POST", `/api/mirror${wsQ(args)}`, { ref }, home)) as {
@@ -216,7 +216,7 @@ export async function relateCmd(args: string[], home?: string): Promise<number> 
   const off = args.includes("--off");
   const [id, ...refs] = positional(args.filter((a) => a !== "--off"));
   if (!id || (!refs.length && !off)) {
-    process.stderr.write("usage: te relate <ID> [REF…|--off]\n");
+    process.stderr.write("usage: te relate <ID> [REF…|--off] [--ws <name>]\n");
     return 2;
   }
   // uppercase the id part only — a `ws:` workspace prefix stays as written
@@ -242,7 +242,7 @@ export async function foundByCmd(args: string[], home?: string): Promise<number>
   const off = args.includes("--off");
   const [id, ...refs] = positional(args.filter((a) => a !== "--off"));
   if (!id || (!refs.length && !off)) {
-    process.stderr.write("usage: te found-by <ID> [REF…|--off]\n");
+    process.stderr.write("usage: te found-by <ID> [REF…|--off] [--ws <name>]\n");
     return 2;
   }
   // uppercase the id part only — a `ws:` workspace prefix stays as written
@@ -264,7 +264,7 @@ export async function foundByCmd(args: string[], home?: string): Promise<number>
 export async function holdCmd(args: string[], home?: string): Promise<number> {
   const [id, ...rest] = positional(withoutMandate(args));
   if (!id) {
-    process.stderr.write("usage: te hold <ID> [reason]\n");
+    process.stderr.write("usage: te hold <ID> [reason] [--ws <name>]\n");
     return 2;
   }
   return act(HOLD_ACTION, withoutMandate(args), {
@@ -281,7 +281,7 @@ export async function delayCmd(args: string[], home?: string): Promise<number> {
   const clear = args.includes("--clear");
   const [id, when] = positional(args.filter((a) => a !== "--clear"));
   if (!id || (!clear && !when)) {
-    process.stderr.write("usage: te delay <ID> <ISO-datetime|+period> | te delay <ID> --clear\n");
+    process.stderr.write("usage: te delay <ID> <ISO-datetime|+period> [--ws <name>] | te delay <ID> --clear [--ws <name>]\n");
     return 2;
   }
   let body: Record<string, unknown> = { clear: true };
@@ -336,7 +336,7 @@ export async function remindCmd(args: string[], home?: string): Promise<number> 
   const when = pos.at(-1);
   const ids = pos.slice(0, -1);
   if (!ids.length || !when) {
-    process.stderr.write("usage: te remind <ID> [<ID>...] <ISO-datetime|+period> [--note <text>]\n");
+    process.stderr.write("usage: te remind <ID> [<ID>...] <ISO-datetime|+period> [--note <text>] [--ws <name>]\n");
     return 2;
   }
   if (!validWhenInput(when)) {
@@ -359,7 +359,7 @@ export async function remindCmd(args: string[], home?: string): Promise<number> 
 export async function snoozeCmd(args: string[], home?: string): Promise<number> {
   const [id, period] = positional(args);
   if (!id || !period || !/^\+?\d+(?:\.\d+)?(ms|s|m|h|d)$/.test(period)) {
-    process.stderr.write("usage: te snooze <ID> <period>  (for example 2h, +1d)\n");
+    process.stderr.write("usage: te snooze <ID> <period> [--ws <name>]  (for example 2h, +1d)\n");
     return 2;
   }
   const r = (await daemonApi(
@@ -376,7 +376,7 @@ export async function snoozeCmd(args: string[], home?: string): Promise<number> 
 export async function dismissCmd(args: string[], home?: string): Promise<number> {
   const [id] = positional(args);
   if (!id) {
-    process.stderr.write("usage: te dismiss <ID>\n");
+    process.stderr.write("usage: te dismiss <ID> [--ws <name>]\n");
     return 2;
   }
   await daemonApi("POST", `/api/items/${encodeURIComponent(id.toUpperCase())}/dismiss${wsQ(args)}`, {}, home);
@@ -388,7 +388,7 @@ export async function dismissCmd(args: string[], home?: string): Promise<number>
 export async function archiveCmd(args: string[], home?: string): Promise<number> {
   const [id, ...rest] = positional(args);
   if (!id) {
-    process.stderr.write("usage: te archive <ID> [reason]\n");
+    process.stderr.write("usage: te archive <ID> [reason] [--ws <name>]\n");
     return 2;
   }
   return act("archive", args, { reason: rest.join(" ") }, home);
@@ -399,7 +399,7 @@ export const unarchiveCmd = (args: string[], home?: string) => act("unarchive", 
 export async function starCmd(args: string[], home?: string): Promise<number> {
   const [id, color] = positional(args);
   if (!id) {
-    process.stderr.write("usage: te star <ID> [yellow|red|green|blue]\n");
+    process.stderr.write("usage: te star <ID> [yellow|red|green|blue] [--ws <name>]\n");
     return 2;
   }
   return act("star", args, { color }, home);
@@ -411,7 +411,7 @@ export async function deleteCmd(args: string[], home?: string): Promise<number> 
   const [id, ...rest] = positional(args);
   if (!id || !args.includes("--yes")) {
     process.stderr.write(
-      "usage: te delete <ID> [reason] --yes\n" +
+      "usage: te delete <ID> [reason] --yes [--ws <name>]\n" +
         "removes the item from TeamEngage; its task file stays as plain Markdown (te: line removed, path ignored)\n",
     );
     return 2;
@@ -427,7 +427,7 @@ export async function deleteCmd(args: string[], home?: string): Promise<number> 
 export async function keyCmd(args: string[], home?: string): Promise<number> {
   const [id] = positional(args.filter((a) => a !== "--off" && a !== "--review"));
   if (!id) {
-    process.stderr.write("usage: te key <ID> [--review|--off]\n");
+    process.stderr.write("usage: te key <ID> [--review|--off] [--ws <name>]\n");
     return 2;
   }
   const on = args.includes("--off") ? "default" : args.includes("--review") ? UNBLOCK_REVIEW : UNBLOCK_DONE;
@@ -450,7 +450,7 @@ export async function keyCmd(args: string[], home?: string): Promise<number> {
 export async function tierCmd(args: string[], home?: string): Promise<number> {
   const [id, tier] = positional(args.filter((a) => a !== "--reset"));
   if (!id || !tier || !["light", "standard", "heavy", "any"].includes(tier)) {
-    process.stderr.write("usage: te tier <ID> light|standard|heavy|any [--reset]\n");
+    process.stderr.write("usage: te tier <ID> light|standard|heavy|any [--reset] [--ws <name>]\n");
     return 2;
   }
   return act("tier", args, { tier, reset: args.includes("--reset") }, home);
@@ -463,7 +463,7 @@ export const unholdCmd = (args: string[], home?: string) => act("unhold", args, 
 export async function draftCmd(args: string[], home?: string): Promise<number> {
   const [id, ...rest] = positional(args);
   if (!id) {
-    process.stderr.write("usage: te draft <ID> [reason]\n");
+    process.stderr.write("usage: te draft <ID> [reason] [--ws <name>]\n");
     return 2;
   }
   return act(DRAFT_STATUS, args, { reason: rest.join(" ") }, home);
@@ -474,7 +474,7 @@ export async function doneCmd(args: string[], home?: string): Promise<number> {
   const pos = positional(args);
   const [id, ...rest] = pos;
   if (!id) {
-    process.stderr.write("usage: te done <ID> [note]\n");
+    process.stderr.write("usage: te done <ID> [note] [--ws <name>]\n");
     return 2;
   }
   return act("complete", args, { note: rest.join(" ") }, home);
@@ -484,7 +484,7 @@ export async function releaseCmd(args: string[], home?: string): Promise<number>
   const pos = positional(args);
   const [id, ...rest] = pos;
   if (!id) {
-    process.stderr.write("usage: te release <ID> [note]\n");
+    process.stderr.write("usage: te release <ID> [note] [--ws <name>]\n");
     return 2;
   }
   return act("release", args, { note: rest.join(" ") }, home);
@@ -493,7 +493,7 @@ export async function releaseCmd(args: string[], home?: string): Promise<number>
 export async function rollbackCmd(args: string[], home?: string): Promise<number> {
   const [id] = positional(args);
   if (!id) {
-    process.stderr.write("usage: te rollback <ID> [--yes]\n");
+    process.stderr.write("usage: te rollback <ID> [--yes] [--ws <name>]\n");
     return 2;
   }
   if (!args.includes("--yes") && process.stdin.isTTY) {
@@ -522,7 +522,7 @@ export async function attachCmd(args: string[], home?: string): Promise<number> 
   for (let i = 0; i < args.length; i++) if (args[i] === "--domain" && args[i + 1]) domains.push(args[++i]);
   if (!id || !file || !caption) {
     process.stderr.write(
-      'usage: te attach <ID> <file> --caption "…" [--domain x]... [--sensitive]\n' +
+      'usage: te attach <ID> <file> --caption "…" [--domain x]... [--sensitive] [--ws <name>]\n' +
         "the file must live inside the task folder — it is copied to .artifacts/<project>/<id>-<name>\n",
     );
     return 2;
@@ -541,7 +541,7 @@ export async function attachCmd(args: string[], home?: string): Promise<number> 
 export async function detachCmd(args: string[], home?: string): Promise<number> {
   const [id, p] = positional(args);
   if (!id || !p) {
-    process.stderr.write("usage: te detach <ID> <path-under-.artifacts>\n");
+    process.stderr.write("usage: te detach <ID> <path-under-.artifacts> [--ws <name>]\n");
     return 2;
   }
   await daemonApi(
@@ -557,7 +557,7 @@ export async function detachCmd(args: string[], home?: string): Promise<number> 
 export async function renumberCmd(args: string[], home?: string): Promise<number> {
   const [oldId, newId] = positional(args);
   if (!oldId || !newId) {
-    process.stderr.write("usage: te renumber <OLD> <NEW>\n");
+    process.stderr.write("usage: te renumber <OLD> <NEW> [--ws <name>]\n");
     return 2;
   }
   await daemonApi("POST", `/api/renumber${wsQ(args)}`, { old: oldId, new: newId }, home);
@@ -573,7 +573,7 @@ export async function featureCmd(args: string[], home?: string): Promise<number>
   const off = args.includes("--off");
   const [id, feature] = positional(args.filter((a) => a !== "--off"));
   if (!id || (!feature && !off)) {
-    process.stderr.write("usage: te feature <EPIC> <FEATURE|--off>\n");
+    process.stderr.write("usage: te feature <EPIC> <FEATURE|--off> [--ws <name>]\n");
     return 2;
   }
   // uppercase the id part only — a `ws:` workspace prefix stays as written
@@ -599,7 +599,7 @@ export async function reparentCmd(args: string[], home?: string): Promise<number
   const off = args.includes("--off");
   const [id, parent] = positional(args.filter((a) => a !== "--off"));
   if (!id || (!parent && !off)) {
-    process.stderr.write("usage: te reparent <ID> <PARENT|--off>\n");
+    process.stderr.write("usage: te reparent <ID> <PARENT|--off> [--ws <name>]\n");
     return 2;
   }
   // uppercase the id part only — a `ws:` workspace prefix stays as written
@@ -633,7 +633,7 @@ export async function tellCmd(args: string[], home?: string): Promise<number> {
       ? "normal"
       : opt(args, "--priority");
   if (!id || !text) {
-    process.stderr.write("usage: te tell <ID> [--urgent|--normal] <text>\n");
+    process.stderr.write("usage: te tell <ID> [--urgent|--normal] <text> [--ws <name>]\n");
     return 2;
   }
   const r = (await daemonApi(
@@ -659,7 +659,7 @@ export async function supersedeCmd(args: string[], home?: string): Promise<numbe
   const correct = opt(args, "--correct");
   if (!id || !line || !correct) {
     process.stderr.write(
-      'usage: te supersede <id> --line "old" --correct "new" [--stream s] [--reason r]\n',
+      'usage: te supersede <id> --line "old" --correct "new" [--stream s] [--reason r] [--ws <name>]\n',
     );
     return 2;
   }
