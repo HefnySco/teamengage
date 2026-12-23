@@ -323,11 +323,17 @@ export function titleCharacters(shown) {
   return 18;
 }
 
+const tierLetter = (tier) => {
+  const text = String(tier ?? "").trim();
+  return text ? text[0].toUpperCase() : "";
+};
+
 export function nodeLabel(node, shown) {
   const title = compact(node.title, titleCharacters(shown));
+  const tier = tierLetter(node.tier);
   const progress = node.plan_progress ? ` · ${node.plan_progress.done ?? 0}/${node.plan_progress.total ?? 0}` : "";
   const review = node.ai_review ? ` · AI ${node.ai_review.verdict === "ok" ? "✓" : "✗"}${node.ai_review.needs_human ? " ⚑" : ""}${node.auto_accept_at ? " ⏱" : ""}` : "";
-  return `${KIND_MARK[node.kind] ?? KIND_MARK.task} ${node.id} ${title}${progress}${review}`.trim();
+  return `${KIND_MARK[node.kind] ?? KIND_MARK.task} ${node.id}${tier ? ` ${tier}` : ""} ${title}${progress}${review}`.trim();
 }
 
 export function statusFill(status) {
@@ -375,7 +381,7 @@ export function canvasElements(data, layout = layoutGraph(data)) {
 
 export function canvasStyle() {
   const edgeBase = {
-    "curve-style": "straight",
+    "curve-style": "bezier",
     "target-arrow-shape": "triangle",
     "target-arrow-color": "#6c757d",
     "line-color": "#6c757d",
@@ -460,7 +466,7 @@ export const CanvasGraph = ({ data, onOpen, onFocus }) => {
       const node = event.target;
       const original = event.originalEvent ?? {};
       const box = host.getBoundingClientRect();
-      tip.textContent = `${node.data("kind")} · ${node.id()}\n${node.data("title") || node.id()}`;
+      tip.textContent = `${node.data("kind")} · ${node.id()}${node.data("tier") ? ` · tier ${node.data("tier")}` : ""}\n${node.data("title") || node.id()}`;
       tip.style.left = `${(original.clientX ?? box.left) - box.left + 14}px`;
       tip.style.top = `${(original.clientY ?? box.top) - box.top + 14}px`;
       tip.style.display = "block";

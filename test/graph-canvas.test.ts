@@ -141,7 +141,7 @@ describe("canvas graph elements (TE-0886)", () => {
   it("carries every API node and edge, the full title, the kind marker and the status colour", () => {
     const data = {
       nodes: [
-        node("TE-0600", { title: "A very long full title that must survive the compact label" }),
+        node("TE-0600", { title: "A very long full title that must survive the compact label", tier: "light" }),
         node("TE-0601", { kind: "plan", status: "done", plan_progress: { done: 2, total: 3 } }),
         node("TE-0602", { kind: "bug", status: "in_progress" }),
       ],
@@ -159,7 +159,7 @@ describe("canvas graph elements (TE-0886)", () => {
     expect(edges).toHaveLength(3);
     const first = nodes.find((el) => el.data.id === "TE-0600");
     expect(first?.data.title).toBe("A very long full title that must survive the compact label");
-    expect(first?.data.label).toContain("📄 TE-0600");
+    expect(first?.data.label).toContain("📄 TE-0600 L");
     expect(first?.data.label.length).toBeLessThan(first?.data.title.length + 20);
     expect(first?.data.fill).toBe(statusFill("ready"));
     expect(first?.classes).toContain("searchHit");
@@ -179,6 +179,20 @@ describe("canvas graph elements (TE-0886)", () => {
     expect(parent["line-style"]).toBe("dotted");
     expect(Number(found.width)).toBeGreaterThan(Number(edge.width));
     expect(edge["target-arrow-shape"]).toBe("triangle");
+  });
+
+  it("keeps two relations between the same two nodes as separate curved edges", () => {
+    const data = {
+      nodes: [node("TE-0700"), node("TE-0701")],
+      edges: [edge("TE-0700", "TE-0701", "depends_on"), edge("TE-0700", "TE-0701", "found_by")],
+    };
+    const elements = canvasElements(data);
+    const parallel = elements.filter((el) => "source" in el.data);
+    expect(parallel.map((el) => el.data.relation).sort()).toEqual(["depends_on", "found_by"]);
+    expect(new Set(parallel.map((el) => el.data.id)).size).toBe(2);
+    const styles = canvasStyle();
+    const edgeStyle = styles.find((s) => s.selector === "edge")?.style as Record<string, unknown>;
+    expect(edgeStyle["curve-style"]).toBe("bezier");
   });
 });
 
