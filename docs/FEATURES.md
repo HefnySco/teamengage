@@ -46,6 +46,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te dispatch on\|off\|status` — daemon agent launcher | daemon/dispatch/dispatch.test.ts › "te dispatch on/set/status/off supports --max and --filter and prints issues, filter, matched, and running" |
 | `te dispatch reviewer-conflicts` · `te dispatch reviewer-select` — list and answer grouped reviewer-selection questions | daemon/api/reviewer-selection.test.ts › "lists one grouped inbox entry, refuses agents and stewards, and applies the te command answer" |
 | `te mandate list\|show\|propose\|confirm\|pause\|resume\|end\|ack\|amend` — mandate records and the fixed stewards: every workspace carries the light, full and custom slots; list marks each slot; amend accepts a slot name in any case and prints the exclusive-filter move or refusal; an empty scope = off; every amend lands in the mandate's amend history | test/mandate.test.ts › "te mandate list marks the fixed stewards with their slots" · "te mandate amend converts a slot's case and prints the exclusive move" · "te mandate amend prints the exclusive-filter refusal" · test/fixed-steward.test.ts › "amend changes a fixed steward's scope, accepts an empty scope, and records both in history" |
+| `te batch list\|show\|confirm\|add\|remove\|close\|report` — the human's batch lifecycle against the daemon: list and show read the seeds, members, held rows, end rules and limits; confirm may record the human's words; add needs a reason; remove and close write their audit entries; report prints the stored morning report or says none is stored. A batch id in any case converts, never refuses | mcp/batch.test.ts › "list, show, confirm, add, remove, close and report work against the daemon with any id case" · "usage errors stay local and add requires a reason" |
 | `te discover` — reattach orphaned agents | daemon/api/api.test.ts › "reattaches an orphan over a real /proc scan — session live, claim adopted, old token answers again" |
 | `te approve` / `te claim` / `te release` | daemon/api/api.test.ts › "human actions: approve → reject → drop lifecycle" · daemon/effects/effects.test.ts › "human claim is refused when it overlaps a live agent claim" · core/state/machine.test.ts › "releases a claim but keeps branches, never merges, clears the question" |
 | `te accept` — take the work, merge its branch | daemon/effects/effects.test.ts › "agent commits in the worktree; accept merges --no-ff, cleans up, records delivery" |
@@ -236,6 +237,39 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/mandates` · `GET /api/mandates/:id` · `POST /api/mandates` — mandate records: propose is inert until confirm, scope selects the covered items, powers are the only grantable seat actions, and budget stops end the mandate with one inbox notice | test/mandate.test.ts › "a proposed mandate is unusable until the human confirms; confirm is human-only" · "runs powered actions under the mandate, logs 'under M-NNNN', and the budget stop ends it with one inbox line" |
 | `POST /api/mandates/:id/confirm\|pause\|resume\|end\|ack` · `POST /api/mandates/:id/amend` — human-only lifecycle levers. Fixed stewards are the permanent light, full and custom slots; their scope filters are exclusive, an exact item move adds the exclusion on the old slot, an overlapping pattern refuses before any write, an empty scope = off, powers amend only on custom, and every accepted amend appends old/new scope or powers to the amend history | test/fixed-steward.test.ts › "daemon start creates the light, full and custom slots once, active and off" · "amend changes a fixed steward's scope, accepts an empty scope, and records both in history" · "moves an explicitly named item, excludes it on the old steward, and writes both histories" · "refuses a pattern that covers items another fixed steward covers, naming each item and steward" |
 
+### batches
+
+The night-batch flow is:
+
+1. Scan the ready work in chat.
+2. Choose items. Give a reason for each item.
+3. Save the choice with `batch_propose`.
+4. Confirm it through the human seat. The seat records the human's words.
+5. Let the night run drive the open batch.
+6. Close the batch.
+7. Read the stored morning report.
+
+TEO-0016…TEO-0019 implement the rest of this contract:
+
+- Growth adds a newly created item when its `found_by` names a member.
+  Growth also adds a newly created item when a member gains a new
+  `depends_on` on it. The rule is transitive.
+- Relates-only links, epics, ideas, discussions and items that existed
+  before the batch opened do not join.
+- `max_grown` and `max_depth` stop runaway growth. An item above a limit
+  waits in the batch's held list for the human.
+- The dispatch filter and item search use `batch:` for the open batch's
+  members, `batch:seed`, `batch:grown`, `batch:B-NNNN`, and `-batch:` for
+  negation.
+- At confirm the custom fixed steward takes `batch:` as its scope with the
+  night's powers. The old dispatch filter, scope and powers are saved on the
+  batch and restored at close. A seat action outside the members is refused.
+
+| route | test |
+|---|---|
+| `GET /api/batches` · `GET /api/batches/:id` · `POST /api/batches` — B-NNNN batch records in the plans repo: seeds carry a reason each, end rules require `on_empty` and may carry `until`, `max_failures` and `max_questions`, limits default to `max_grown` 10 and `max_depth` 2, one live batch per workspace, and a bad seed is refused by name | test/batch.test.ts › "POST /api/batches creates a proposed batch and the reply gives the B-NNNN id" · "a second propose while one is proposed is refused naming the batch that exists" · "end rules and limits round-trip with their values" |
+| `POST /api/batches/:id/confirm` · `POST /api/batches/:id/members` · `POST /api/batches/:id/close` — the human-seat lifecycle: an agent session confirms only with the human's recorded words, the direct human needs no words, membership edits are human-only and audited, close records a case-converted reason, and a closed batch stays readable in any id case | test/batch.test.ts › "an agent session without the human's words cannot confirm" · "a seat session confirms with the human's words and the record keeps them" · "the human seat adds a member — one history entry records it" · "close moves open to closed and records the reason" · "a closed batch stays readable at GET /api/batches/:id, in any case" |
+
 ### dispatch
 
 | route | test |
@@ -286,8 +320,8 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 
 ## mcp — MCP tools (src/mcp/tools) and ops tools (src/agent/ops-tools)
 
-TE-0352: tools/list shows 31 tools under a 16,000-char cap (budget.test.ts
-holds the number; `npm run mcp:meter` measures). Nine twin tools merged into
+TE-0352: tools/list hides the merged aliases and stays under the size caps
+budget.test.ts holds (`npm run mcp:meter` measures). Nine twin tools merged into
 one name each — the old names stay callable as hidden one-version aliases,
 are filtered out of tools/list, never disable under a profile, and their
 replies name the replacement: hello→`start`, next→`start {pick:true}`,
@@ -326,12 +360,15 @@ Read tools:
 | `graph` | mcp/mcp.test.ts › "query + graph + propose work" |
 | `overview` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" |
 | `rules` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" (the /agent/rules call sits inside this test) |
+| `batch_status` — with no id the live batch; the lines show the state, seeds, grown and held members, end rules and limits. The id converts to upper case | mcp/batch.test.ts › "batch_status accepts the id in any case and shows seeds, grown, held, state and end rules" · "batch_status prints grown members and held rows when the record carries them" |
+| `batch_report` — the stored report object of a closed batch as JSON; an open batch is CONFLICT and a closed batch with no report says so plainly | mcp/batch.test.ts › "batch_report refuses an open batch, answers when none is stored, then returns the stored report" |
 | `tools` — lists the tool profiles, the alias map and how to select one | mcp/mcp.test.ts › "the tools reply names every profile and the config that selects one" |
 
 Write tools:
 
 | tool | test |
 |---|---|
+| `batch_propose` — save the proposed night batch from a session with no claim: seeds carry their reasons, end rules and limits ride along, and the reply gives the B-NNNN id for the human's confirm. It moves no item and needs no existing claim | mcp/batch.test.ts › "batch_propose works from a session with no claim and returns the B-NNNN id" |
 | `claim` — alias of `start {item:"<id>"}` | daemon/effects/effects.test.ts › "claim creates a worktree on te/<id>-<holder> and records the path" · daemon/api/claim-race.test.ts › "two concurrent claims on overlapping targets: exactly one wins" |
 | `start` — hello + claim + brief in one reply; `pick` takes the first id next hands the role; reviewer sessions do not claim | mcp/mcp.test.ts › "with an item id returns the session line, the claim paths and the brief — the item is in progress and held" · "a refused claim returns the session line and the claim refusal — no brief" · "pick takes the first item next returns for the role" · "a reviewer session does not claim — pick returns the brief with the submission evidence" · "a takeover puts the Handoff section first" · "a fix pickup puts the Review section first" · core/dispatch/selector.test.ts › "promptFor names start as the one setup call (TE-0350)" |
 | `release` — in_review pulls the submission back (the withdraw path) | mcp/mcp.test.ts › "release returns the item to ready" |
@@ -385,6 +422,7 @@ MCP server features:
 | initialize — instructions + capabilities | mcp/mcp.test.ts › "server instructions carry the protocol and authoring rules" · "initialize advertises the resources capability and the skills extension" |
 | tool profiles — `core` default, `?profile=`, NOT_IN_PROFILE + config line, `mcp_default_profile` | mcp/mcp.test.ts › "a connection with no profile lists the core tools only" · "a tool outside the profile answers NOT_IN_PROFILE with the selecting config line" · "mcp_default_profile: full serves every tool to a connection with no profile" · mcp/budget.test.ts › "the default (no-profile) core tools/list stays under 6,000 chars (TE-0353)" |
 | human profile mandate tools — `mandate_list`, `mandate_show`, the lifecycle levers and `mandate_amend`; amend accepts M-NNNN or light/full/custom in any case, follows the fixed-steward rules (exclusive filters, empty scope = off, powers only on custom, amend history), and an agent session token is refused | mcp/human.test.ts › "te mcp --human lists exactly the human-seat tools" · "a human-seat call carrying an agent session token is refused UNAUTHORIZED" · "mandate_amend takes a slot in any case, writes scope and prints the outcome" |
+| human profile `batch_confirm` — confirm a proposed batch from the human seat. The words are required and land verbatim on the record; the id converts to upper case; an agent session token is refused, and agent profiles never list the tool | mcp/batch.test.ts › "batch_confirm is refused with an agent token on the human seat, then records the human words" · "an agent profile does not expose the human-seat confirm tool" · mcp/human.test.ts › "te mcp --human lists exactly the human-seat tools" |
 | stdio shim (`te mcp`) — daemon auto-start, liveness | mcp/shim/shim.test.ts › "runningDaemon reports the live instance so two shims start only one daemon" · mcp/shim/shim-liveness.test.ts › "a second live window of the same agent cannot take the first window's claim" |
 
 ## web — UI views (web/*.js, hash routes)

@@ -35,6 +35,7 @@ let daemon: DaemonHandle;
 
 const HUMAN_TOOLS = [
   "answer",
+  "batch_confirm",
   "dispatch_block",
   "dispatch_pause",
   "dispatch_report",

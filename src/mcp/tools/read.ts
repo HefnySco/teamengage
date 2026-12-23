@@ -91,6 +91,12 @@ import { parseDocFile } from "../../core/files/markdown.js";
 import { fileReferencesOf } from "../../core/pack/load.js";
 import { resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
 import {
+  BATCH_KIND_GROWN,
+  BATCH_KIND_SEED,
+  BATCH_STATE_CLOSED,
+  type Batch,
+} from "../../core/batch/batch.js";
+import {
   DRAFT_STATUS,
   READY_STATUS,
   REVIEW_STATUS,
@@ -1737,6 +1743,34 @@ export async function briefReplyLines(
   return (await briefReply(ops, ctx, b, more)).lines;
 }
 
+/** TEO-0020: one compact batch card — the scan choice, the grown set, the held set and the stop rules. */
+function batchEndRulesText(batch: Batch): string {
+  const rules = [`on_empty ${batch.end_rules.on_empty ? "yes" : "no"}`];
+  if (batch.end_rules.until) rules.unshift(`until ${batch.end_rules.until}`);
+  if (batch.end_rules.max_failures !== undefined) rules.push(`max_failures ${batch.end_rules.max_failures}`);
+  if (batch.end_rules.max_questions !== undefined) rules.push(`max_questions ${batch.end_rules.max_questions}`);
+  return rules.join(" · ");
+}
+
+function batchStatusText(batch: Batch): string {
+  const seedCount = batch.members.filter((member) => member.kind === BATCH_KIND_SEED).length;
+  const grownCount = batch.members.filter((member) => member.kind === BATCH_KIND_GROWN).length;
+  const members = batch.members
+    .map(
+      (member) =>
+        `${member.id} ${member.kind} d${member.depth}${member.source ? ` from ${member.source}` : ""}`,
+    )
+    .join(", ");
+  const held = batch.held.map((entry) => `${entry.id} (${entry.reason})`).join(", ");
+  return [
+    `${batch.id} ${batch.state} — members ${batch.members.length} (${seedCount} seeds, ${grownCount} grown), held ${batch.held.length}`,
+    `end rules: ${batchEndRulesText(batch)} · limits: max_grown ${batch.limits.max_grown}, max_depth ${batch.limits.max_depth}`,
+    `seeds: ${batch.seeds.map((seedEntry) => seedEntry.id).join(", ")}`,
+    `members: ${members || "-"}`,
+    `held: ${held || "-"}`,
+  ].join("\n");
+}
+
 export function registerReadTools(server: McpServer, binding: AgentBinding, ctx: DaemonCtx): void {
   // TE-0392 / K6: the enum lists come off the loaded packs, once per registration
   const values = packValues(ctx);
@@ -2035,6 +2069,49 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         return okText(
           ok.map((a) => `${a.action}${a.params ? ` ${JSON.stringify(a.params)}` : ""}`).join("\n"),
         );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "batch_status",
+    {
+      description:
+        "One batch's state — seeds, grown members, held items, end rules and limits. id optional: the live batch answers.",
+      inputSchema: { id: z.string().optional(), ws: z.string().optional() },
+    },
+    ({ id, ws }) => {
+      try {
+        const ops = opsFor(binding, ctx, ws);
+        if ("content" in ops) return ops;
+        const batch = id?.trim() ? ops.batches.require(id) : ops.batches.live();
+        if (!batch) return errText("NOT_FOUND", "no live batch — propose one with batch_propose");
+        return okText(batchStatusText(batch));
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "batch_report",
+    {
+      description:
+        "The stored morning report of a closed batch as JSON. A batch closed before reports existed answers that none is stored.",
+      inputSchema: { id: z.string(), ws: z.string().optional() },
+    },
+    ({ id, ws }) => {
+      try {
+        const ops = opsFor(binding, ctx, ws);
+        if ("content" in ops) return ops;
+        const batch = ops.batches.require(id);
+        if (batch.state !== BATCH_STATE_CLOSED) {
+          return errText("CONFLICT", `batch ${batch.id} is ${batch.state} — the report exists after close`);
+        }
+        if (!batch.report) return okText(`${batch.id} closed — no report stored`);
+        return okText(JSON.stringify(batch.report, null, 2));
       } catch (e) {
         return errFrom(e);
       }

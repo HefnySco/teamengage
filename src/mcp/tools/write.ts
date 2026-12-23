@@ -1644,6 +1644,59 @@ export function registerWriteTools(
     },
   );
 
+  // TEO-0020 / DISC-26: a chat session saves the scan it made as a batch.
+  // The record stays inert until the human seat confirms it; growth and the
+  // night run read the same record.
+  server.registerTool(
+    "batch_propose",
+    {
+      description:
+        "Save a batch (B-NNNN) — seeds [{id, reason}], end rules (on_empty required; until, " +
+        "max_failures, max_questions optional) and growth limits. Inert until the human seat confirms.",
+      inputSchema: {
+        seeds: z
+          .array(z.object({ id: z.string().min(1), reason: z.string().min(1) }))
+          .min(1),
+        end_rules: z.object({
+          until: z.string().optional(),
+          on_empty: z.boolean(),
+          max_failures: z.number().int().positive().optional(),
+          max_questions: z.number().int().positive().optional(),
+        }),
+        limits: z
+          .object({
+            max_grown: z.number().int().min(0).optional(),
+            max_depth: z.number().int().min(0).optional(),
+          })
+          .optional(),
+        powers: z.array(z.string()).optional(),
+        ws: z.string().optional(),
+      },
+    },
+    async ({ seeds, end_rules, limits, powers, ws }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = opsFor(binding, ctx, ws);
+        if (isToolResult(o)) return o;
+        const batch = o.batchPropose(
+          {
+            seeds,
+            end_rules,
+            ...(limits ? { limits } : {}),
+            ...(powers ? { powers } : {}),
+          },
+          { session: s.id, machine: s.machine },
+        );
+        return okText(
+          `${batch.id} saved — ${batch.members.length} member(s); the human seat confirms it with batch_confirm`,
+        );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
   // TE-0593 / DC4: an agent proposes a mandate — scope, powers, budget and
   // stop rules in one record. It is only a proposal: nothing runs under it
   // until the human confirms (te mandate confirm, the inbox card, or the

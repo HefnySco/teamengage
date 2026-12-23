@@ -157,14 +157,17 @@ describe("MCP tools (MC-0001/2/3)", () => {
   it("lists all tools — merged twins only, the old names are hidden aliases (TE-0352)", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
-    // TE-0352: the alias names stay callable but leave the list — 40 tools
-    // (TE-0403 added `think`, TE-0406 `conflict`, TE-0407 `why`, TE-0435 `digest`, TE-0527 the folder writes, TE-0793 `focus`)
+    // TE-0352: the alias names stay callable but leave the list — 47 tools
+    // (TE-0403 added `think`, TE-0406 `conflict`, TE-0407 `why`, TE-0435 `digest`, TE-0527 the folder writes, TE-0793 `focus`, TEO-0020 the batch tools)
     expect(names).toEqual(
       [
         "actions",
         "answer_peer",
         "ask",
         "attach",
+        "batch_propose",
+        "batch_report",
+        "batch_status",
         "brief",
         "capture",
         "conflict",

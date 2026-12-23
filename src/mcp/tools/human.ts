@@ -275,6 +275,39 @@ export function registerHumanTools(server: McpServer, binding: AgentBinding, ctx
     },
   );
 
+  // ---- batches (TEO-0020 / DISC-26): the human seat confirms a proposal --
+
+  server.registerTool(
+    "batch_confirm",
+    {
+      description:
+        "Confirm a proposed batch — it opens for the night run. words is required: the human's instruction, recorded verbatim on the batch.",
+      inputSchema: {
+        id: z.string(),
+        words: z.string().min(1),
+        ws: z.string().optional(),
+      },
+    },
+    ({ id, words, ws }) => {
+      const no = seatCheck(binding);
+      if (no) return no;
+      if (!words.trim()) return errText("USAGE", "batch_confirm needs the human's words");
+      try {
+        const w = pickWorkspace(binding, ctx, ws);
+        if (isErr(w)) return w;
+        const ops = new WorkspaceOps(w, ctx.sessions, w.links, ctx.home);
+        const batch = ops.batchConfirm(
+          id.trim().toUpperCase(),
+          { session: "human", machine: ops.store.machine },
+          words.trim(),
+        );
+        return okText(`${batch.id} → ${batch.state} — human words recorded`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
   // ---- mandates (TE-0593 / DC4): the human's lifecycle levers ------------
 
   const mandateOps = (ws?: string): WorkspaceOps | ToolResult => {
