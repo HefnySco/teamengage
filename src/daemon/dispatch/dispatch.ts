@@ -699,9 +699,9 @@ export class Dispatcher {
   private itemFailures = new Map<string, number>();
   /** TE-0877: item → reviewer command → failed runs on that item — a command
    *  exhausted on one item can still serve another, and the item breaker waits
-   *  while a permitted reviewer is still untried there */
+   *  while a permitted reviewer can still retry there */
   private reviewerItemFailures = new Map<string, Map<string, number>>();
-  /** automatic review blocks currently being lifted because an untried reviewer exists */
+  /** automatic review blocks currently being lifted because an unexhausted reviewer exists */
   private reviewerBlockLifts = new Set<string>();
   /** session ids this dispatcher opened — resume trusts only these (TE-0208) */
   private mintedIds = new Set<string>();
@@ -1504,7 +1504,7 @@ export class Dispatcher {
           await this.wsr.store.annotate(item.id, {
             heading: "Log",
             lines: [
-              `- ${this.clock.iso()} daemon unblocked — a permitted reviewer has never failed on this item`,
+              `- ${this.clock.iso()} daemon unblocked — a permitted reviewer can still retry this item`,
             ],
           });
         } catch {
@@ -2228,7 +2228,7 @@ export class Dispatcher {
       );
       if (!pick) break;
       if (!pushNext(pick)) {
-        // a review item that waits for an untried down backup has no command
+        // a review item that waits for an unexhausted down backup has no command
         // now; leave it out of this simulation and look behind it in the queue
         const before = pickableItems.length;
         pickableItems = pickableItems.filter((entry) => entry.id !== pick.id);
@@ -2650,7 +2650,7 @@ export class Dispatcher {
             )
           : this.commandForActor(pool, pick.actor);
       if (!cmdSpec) {
-        // TE-0879: a review item can wait for an untried down backup. It must
+        // TE-0879: a review item can wait for an unexhausted down backup. It must
         // not become a head-of-line block for every later pick in the queue.
         const before = pickableItems.length;
         pickableItems = pickableItems.filter((entry) => entry.id !== pick.id);
@@ -5018,8 +5018,8 @@ export class Dispatcher {
    * TE-0208 per-item breaker: two failed runs on one item (nonzero exit or a
    * clean exit that left the item unsubmitted — TE-0245) write
    * dispatch_blocked on the item — admit refuses it until a human unblocks.
-   * TE-0879: a reviewer failure waits while a permitted reviewer command has
-   * never failed on the item, even when that command is down. The Log line
+   * TE-0879: a reviewer failure waits while a permitted reviewer command can
+   * still retry the item, even when that command is down. The Log line
    * names the last reason.
    */
   private recordItemFailure(itemId: string, why: string, waitForReviewerBackup = false): void {
