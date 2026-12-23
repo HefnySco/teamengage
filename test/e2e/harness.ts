@@ -81,6 +81,84 @@ export function freePort(): Promise<number> {
   });
 }
 
+/**
+ * Put the constant fixed-steward bootstrap behind the scenario. The e2e
+ * exercises the work loop, not the one-time upgrade sync warning; the
+ * creation path itself has its own integration test. Existing records win,
+ * so a daemon restart never overwrites an amend.
+ */
+function preseedFixedStewards(home: string): void {
+  const ws = join(home, "ws");
+  if (!existsSync(join(ws, ".teamengage", "workspace.yaml"))) return;
+  const machineText = existsSync(join(home, ".teamengage", "machine.yaml"))
+    ? readFileSync(join(home, ".teamengage", "machine.yaml"), "utf8")
+    : "";
+  const machine = /^name:\s*(.+)$/m.exec(machineText)?.[1]?.trim() || "e2e";
+  const mandatesDir = join(ws, ".teamengage", "mandates");
+  mkdirSync(mandatesDir, { recursive: true });
+  const slotsPresent = new Set<string>();
+  let highest = 0;
+  for (const name of readdirSync(mandatesDir)) {
+    const match = /^M-(\d+)\.json$/.exec(name);
+    if (match) highest = Math.max(highest, Number(match[1]));
+    try {
+      const m = JSON.parse(readFileSync(join(mandatesDir, name), "utf8")) as { fixed?: unknown };
+      if (typeof m.fixed === "string") slotsPresent.add(m.fixed);
+    } catch {
+      // a non-mandate file in the directory is not this fixture's concern
+    }
+  }
+  const slots: Array<[string, string[]]> = [
+    ["light", ["answer", "approve"]],
+    ["full", ["answer", "approve", "accept"]],
+    ["custom", ["answer"]],
+  ];
+  const written: string[] = [];
+  for (const [slot, powers] of slots) {
+    if (slotsPresent.has(slot)) continue;
+    highest += 1;
+    const id = `M-${String(highest).padStart(4, "0")}`;
+    const at = "2026-01-01T00:00:00.000Z";
+    writeFileSync(
+      join(mandatesDir, `${id}.json`),
+      `${JSON.stringify(
+        {
+          id,
+          request: `fixed ${slot} steward`,
+          scope: "",
+          powers,
+          fixed: slot,
+          budget: {},
+          stop: {},
+          escalate: [],
+          history: [],
+          state: "active",
+          runs: 0,
+          cost: 0,
+          created_by: { session: "daemon", machine },
+          created_at: at,
+          confirmed_at: at,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    written.push(`.teamengage/mandates/${id}.json`);
+  }
+  if (!written.length || !existsSync(join(ws, ".git"))) return;
+  const git = (args: string[]): string => {
+    const r = spawnSync("git", ["-C", ws, ...args], { encoding: "utf8", windowsHide: true });
+    if (r.status !== 0) throw new Error(`fixed-steward fixture git ${args.join(" ")}: ${r.stderr}`);
+    return `${r.stdout}`;
+  };
+  git(["add", "--", ...written]);
+  git(["commit", "-m", "te: fixed steward fixture", "--", ...written]);
+  if (git(["remote"]).split(/\s+/).includes("origin")) {
+    const branch = git(["branch", "--show-current"]).trim() || "main";
+    git(["push", "origin", `HEAD:${branch}`]);
+  }
+}
+
 export interface DaemonProc {
   url: string;
   port: number;
@@ -110,6 +188,7 @@ async function stopDaemon(child: ChildProcess): Promise<void> {
 export async function startDaemon(home: string): Promise<DaemonProc> {
   const entry = join(REPO_ROOT, "dist", "daemon", "main.js");
   if (!existsSync(entry)) fail(`built daemon missing at ${entry} — run 'npm run build' first`);
+  preseedFixedStewards(home);
   const wantPort = await freePort();
   const child = spawn(process.execPath, [entry], {
     env: { ...process.env, TEAMENGAGE_HOME: home, TE_PORT: String(wantPort) },
