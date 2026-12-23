@@ -1820,6 +1820,10 @@ export class Dispatcher {
     // TE-0344 touch_overlap: hold — ready-id → the in-flight claim holding
     // its paths; empty unless the workspace sets the setting
     const touchHeld = ops.touchHeldIds();
+    // TEO-0017: batch membership — read once per board build so a batch:
+    // filter clause matches; fresh each sweep, so a grown member joins the
+    // dispatch set on the sweep after the growth write
+    const batchMemberships = ops.batchMemberships();
 
     for (const indexed of ops.index.items.values()) {
       if (indexed.meta.archived) continue;
@@ -1850,6 +1854,7 @@ export class Dispatcher {
       // TE-0799: the effective delegation policy — min_tier folds into the
       // tier, review:deep rides to the review pick's model rule
       const policy = ops.dispatchPolicy(indexed);
+      const batch_membership = batchMemberships.get(indexed.meta.id.toUpperCase());
       items.push({
         id: indexed.meta.id,
         status: indexed.meta.status,
@@ -1875,6 +1880,7 @@ export class Dispatcher {
         reviewer_selection: indexed.meta.reviewer_selection,
         question: indexed.meta.question,
         ...ops.appSelectorScope(indexed),
+        ...(batch_membership ? { batch_membership } : {}),
         waits_on: Array.isArray((indexed.meta as unknown as Record<string, unknown>).waits_on)
           ? ((indexed.meta as unknown as Record<string, unknown>).waits_on as unknown[]).filter(
               (x): x is string => typeof x === "string",
@@ -3943,9 +3949,11 @@ export class Dispatcher {
     const now = this.clock.now();
     // the scope match sees the same stripped RunItem mandateCheck builds —
     // no type, no dispatch_push — prefilled so plan: clauses resolve
+    const batchMemberships = ops.batchMemberships();
     const scopeItems = new Map<string, RunItem>();
     for (const x of ops.index.items.values()) {
       const meta = x.meta;
+      const batch_membership = batchMemberships.get(meta.id.toUpperCase());
       scopeItems.set(meta.id.toUpperCase(), {
         id: meta.id,
         status: meta.status,
@@ -3953,6 +3961,7 @@ export class Dispatcher {
         parent: meta.parent,
         domains: meta.domains,
         ...ops.appSelectorScope(x),
+        ...(batch_membership ? { batch_membership } : {}),
       });
     }
     const scoped = active.map((m) => {
@@ -4914,10 +4923,12 @@ export class Dispatcher {
     // keep the dispatcher's own scope rule: an item the filter does not
     // admit for review waits by design, so it never asks this question.
     const needsAppScope = dispatchFilterNeedsAppScope(this.filter);
+    const batchMemberships = ops.batchMemberships();
     const machine = this.wsr.store.machine;
     const scoped: RunItem[] = [];
     const filterItems: RunItem[] = [];
     for (const indexed of ops.index.items.values()) {
+      const batch_membership = batchMemberships.get(indexed.meta.id.toUpperCase());
       const base: RunItem = {
         id: indexed.meta.id,
         status: indexed.meta.status,
@@ -4925,6 +4936,7 @@ export class Dispatcher {
         ...(indexed.meta.type !== undefined ? { type: indexed.meta.type } : {}),
         ...(indexed.meta.parent !== undefined ? { parent: indexed.meta.parent } : {}),
         ...(indexed.meta.domains !== undefined ? { domains: indexed.meta.domains } : {}),
+        ...(batch_membership ? { batch_membership } : {}),
       };
       filterItems.push(base);
       if (indexed.meta.archived || indexed.meta.status !== REVIEW_STATUS) continue;

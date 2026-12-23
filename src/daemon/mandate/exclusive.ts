@@ -80,6 +80,12 @@ function clauseTargetText(clause: DispatchClause): string {
       return target.rawPattern;
     case "domain":
       return `#${target.domain}`;
+    case "batch":
+      // TEO-0017: the spec text rebuilds exactly — batch: / batch:seed /
+      // batch:grown / batch:B-NNNN round-trip through a scope amend
+      return target.membership === "id"
+        ? `batch:${target.id}`
+        : `batch:${target.membership === "all" ? "" : target.membership}`;
     default:
       return `${target.kind}:${target.name}`;
   }

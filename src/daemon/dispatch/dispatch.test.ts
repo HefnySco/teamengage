@@ -6601,3 +6601,192 @@ describe("spawned agents run at a lower CPU priority (TE-0571)", () => {
     expect(buildSpawnScript("devin -p --", "dispatch", 0)).toBe('devin -p -- "$TE_PROMPT"');
   });
 });
+
+describe("batch: dispatch filter and item search (TEO-0017)", () => {
+  /** Propose and confirm an open batch through the real BatchBook, the way the shipped lifecycle writes it. */
+  const openBatch = (wsr: WorkspaceRuntime, seedIds: string[]): string => {
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const batch = ops.batches.propose(
+      {
+        seeds: seedIds.map((id) => ({ id, reason: "tonight" })),
+        end_rules: { on_empty: true },
+      },
+      { session: "test", machine: "test" },
+    );
+    ops.batches.confirm(batch.id, { session: "human", machine: "test" });
+    return batch.id;
+  };
+
+  /** TEO-0016's growth write, shaped by hand here: a grown member joins the record mid-run. */
+  const growMember = (wsr: WorkspaceRuntime, batchId: string, id: string, source: string) => {
+    const file = join(wsr.ws.plansDir, "batches", `${batchId}.json`);
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    record.members.push({
+      id,
+      kind: "grown",
+      reason: `found by ${source}`,
+      source,
+      depth: 1,
+      added_by: { session: "test", machine: "test" },
+      added_at: new Date().toISOString(),
+    });
+    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  };
+
+  it("filter 'batch:' matches the open batch's members, and a grown member joins the matched set on the next sweep", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: false\n  max_issues: 2\n  filter: "batch:"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+        { id: "WS-0003", status: "ready" },
+      ],
+    );
+    const batchId = openBatch(wsr, ["WS-0001", "WS-0002"]);
+    const d = dispatcher(wsr);
+    expect(d.status().matched.map((entry) => entry.id).sort()).toEqual(["WS-0001", "WS-0002"]);
+
+    growMember(wsr, batchId, "WS-0003", "WS-0001");
+    // no write to the item and no restart — the next board build the sweep
+    // runs reads the batch record fresh and the grown member is in the set
+    expect(d.status().matched.map((entry) => entry.id).sort()).toEqual(["WS-0001", "WS-0002", "WS-0003"]);
+  });
+
+  it("with no open batch the filter 'batch:' matches nothing", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: false\n  max_issues: 2\n  filter: "batch:"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [{ id: "WS-0001", status: "ready" }],
+    );
+    const d = dispatcher(wsr);
+    expect(d.status().matched).toEqual([]);
+  });
+
+  it("GET /agent/query and the board search accept the batch forms and return the same item sets", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { registerApiRoutes } = await import("../api/api.js");
+    const { EventBus } = await import("../api/events.js");
+
+    const serverHome = mkdtempSync(join(tmpdir(), "te-batch-search-"));
+    const wsr = await makeWs(`dispatch:\n  enabled: false\n  filter: "batch:"\n`, [
+      { id: "WS-0001", status: "ready" },
+      { id: "WS-0002", status: "ready" },
+      { id: "WS-0003", status: "ready" },
+      { id: "WS-0004", status: "ready" },
+    ]);
+    const batchId = openBatch(wsr, ["WS-0001", "WS-0002"]);
+    growMember(wsr, batchId, "WS-0003", "WS-0001");
+    // WS-0004 stays outside the batch
+
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerApiRoutes(app, ctx);
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    try {
+      const boardIds = async (q: string): Promise<string[]> => {
+        const r = await fetch(`${handle.url}/api/items?ws=ws&q=${encodeURIComponent(q)}`, {
+          headers: { authorization: `Bearer ${handle.token}` },
+        });
+        expect(r.status).toBe(200);
+        const rows = (await r.json()) as Array<{ id: string }>;
+        return rows.map((row) => row.id).sort();
+      };
+      const hello = await fetch(`${handle.url}/agent/hello`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ agent: "batch-search-probe" }),
+      });
+      const token = /^token (\S+)/m.exec(await hello.text())?.[1];
+      expect(token).toBeDefined();
+      const agentIds = async (q: string): Promise<string[]> => {
+        const r = await fetch(
+          `${handle.url}/agent/query?q=${encodeURIComponent(q)}&fields=id`,
+          { headers: { "x-te-session": token! } },
+        );
+        expect(r.status).toBe(200);
+        const text = await r.text();
+        if (/^no matches/m.test(text)) return [];
+        return text
+          .split("\n")
+          .filter((line) => /^WS-\d/.test(line))
+          .sort();
+      };
+
+      // every form answers the same set on both seats
+      const forms: Array<[string, string[]]> = [
+        ["batch:", ["WS-0001", "WS-0002", "WS-0003"]],
+        ["batch:seed", ["WS-0001", "WS-0002"]],
+        ["batch:grown", ["WS-0003"]],
+        [`batch:${batchId}`, ["WS-0001", "WS-0002", "WS-0003"]],
+        ["-batch:", ["WS-0004"]],
+      ];
+      for (const [q, expected] of forms) {
+        expect(await boardIds(q), `board search '${q}'`).toEqual(expected);
+        expect(await agentIds(q), `agent query '${q}'`).toEqual(expected);
+      }
+      // case converts on both seats, never refuses
+      expect(await boardIds("BATCH:SEED")).toEqual(["WS-0001", "WS-0002"]);
+      expect(await agentIds("Batch:Grown")).toEqual(["WS-0003"]);
+      // a batch word combines with plain text — every word must hit
+      expect(await boardIds("batch: WS-0001")).toEqual(["WS-0001"]);
+      // a bad spec is a clear error on both seats
+      const badBoard = await fetch(`${handle.url}/api/items?ws=ws&q=${encodeURIComponent("batch:foo")}`, {
+        headers: { authorization: `Bearer ${handle.token}` },
+      });
+      expect(badBoard.status).toBe(400);
+      expect(await badBoard.text()).toMatch(/batch:seed, batch:grown, or batch:B-NNNN/);
+      const badAgent = await fetch(`${handle.url}/agent/query?q=${encodeURIComponent("batch:foo")}`, {
+        headers: { "x-te-session": token! },
+      });
+      expect(await badAgent.text()).toMatch(/batch:seed, batch:grown, or batch:B-NNNN/);
+    } finally {
+      await handle.close();
+      rmSync(serverHome, { recursive: true, force: true });
+    }
+  });
+
+  it("the fixed-steward amend planner round-trips a batch: clause in a rewritten scope", async () => {
+    const { planExclusiveStewardAmend } = await import("../mandate/exclusive.js");
+    const itemOne: RunItem = { id: "WS-0001", status: "ready", title: "WS-0001" };
+    const itemTwo: RunItem = { id: "WS-0002", status: "ready", title: "WS-0002" };
+    const plan = planExclusiveStewardAmend({
+      target: { id: "M-0001", fixed: "light", scope: "WS-0001" },
+      stewards: [
+        { id: "M-0001", fixed: "light", scope: "WS-0001" },
+        { id: "M-0002", fixed: "full", scope: "batch:, WS-0002" },
+      ],
+      scope: "WS-0002",
+      items: [itemOne, itemTwo],
+    });
+    // the move rewrites M-0002's scope through the canonical spelling — the
+    // batch clause survives byte-identical instead of degrading, so a
+    // batch-scoped steward keeps its scope through any later amend
+    expect(plan.moves.map((move) => move.item)).toEqual(["WS-0002"]);
+    expect(plan.scopes["M-0002"]).toBe("batch:, WS-0002, -WS-0002");
+    for (const expr of ["batch:seed", "batch:grown", "batch:B-0001"]) {
+      const again = planExclusiveStewardAmend({
+        target: { id: "M-0001", fixed: "light", scope: "WS-0001" },
+        stewards: [
+          { id: "M-0001", fixed: "light", scope: "WS-0001" },
+          { id: "M-0002", fixed: "full", scope: `${expr}, WS-0002` },
+        ],
+        scope: "WS-0002",
+        items: [itemOne, itemTwo],
+      });
+      expect(again.scopes["M-0002"]).toBe(`${expr}, WS-0002, -WS-0002`);
+    }
+  });
+});

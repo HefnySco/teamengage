@@ -191,11 +191,14 @@ import {
 } from "../../core/model/actor.js";
 import {
   admit,
+  matchesBatchSearchClauses,
   matchesDispatchFilter,
   parseDispatchFilter,
+  splitBatchSearchQuery,
   type AdmissionContext,
   type Mode,
   type RunItem,
+  type RunItemBatchMembership,
   type WaitState,
 } from "../../core/dispatch/selector.js";
 import type { ReviewerConflict } from "../../core/dispatch/reviewer-conflicts.js";
@@ -205,6 +208,7 @@ import { MandateBook } from "../mandate/mandates.js";
 import { BatchBook } from "../batch/batches.js";
 import {
   BATCH_ACTION_REMOVE,
+  BATCH_STATE_OPEN,
   type Batch,
   type BatchMember,
   type BatchProposal,
@@ -3384,8 +3388,12 @@ export class WorkspaceOps {
    * parent chain), and `dispatch_push` stays off — a pushed item must
    * never bypass a mandate's scope.
    */
-  private mandateRunItem(it: IndexedItem): RunItem {
+  private mandateRunItem(
+    it: IndexedItem,
+    batchMemberships?: Map<string, RunItemBatchMembership>,
+  ): RunItem {
     const meta = it.meta;
+    const batch_membership = (batchMemberships ?? this.batchMemberships()).get(meta.id.toUpperCase());
     return {
       id: meta.id,
       status: meta.status,
@@ -3393,6 +3401,7 @@ export class WorkspaceOps {
       parent: meta.parent,
       domains: meta.domains,
       ...this.appSelectorScope(it),
+      ...(batch_membership ? { batch_membership } : {}),
     };
   }
 
@@ -3402,14 +3411,15 @@ export class WorkspaceOps {
     // own case, so the lookup folds like ops.item does
     const it = this.index.getInsensitive(itemId);
     if (!it) return false;
+    const batchMemberships = this.batchMemberships();
     const itemsById = new Map<string, RunItem>();
     for (const x of this.index.items.values()) {
-      itemsById.set(x.meta.id.toUpperCase(), this.mandateRunItem(x));
+      itemsById.set(x.meta.id.toUpperCase(), this.mandateRunItem(x, batchMemberships));
     }
     try {
       return matchesDispatchFilter(
         parseDispatchFilter(m.scope),
-        this.mandateRunItem(it),
+        this.mandateRunItem(it, batchMemberships),
         "work",
         itemsById,
       );
@@ -3426,9 +3436,10 @@ export class WorkspaceOps {
    */
   private mandateScopeOwner(itemId: string): Mandate | undefined {
     const key = itemId.toUpperCase();
+    const batchMemberships = this.batchMemberships();
     const scopeItems = new Map<string, RunItem>();
     for (const x of this.index.items.values()) {
-      scopeItems.set(x.meta.id.toUpperCase(), this.mandateRunItem(x));
+      scopeItems.set(x.meta.id.toUpperCase(), this.mandateRunItem(x, batchMemberships));
     }
     if (!scopeItems.has(key)) return undefined;
     const covering: Array<{ mandate: Mandate; covered: number }> = [];
@@ -3468,9 +3479,10 @@ export class WorkspaceOps {
    * scope reads as match-all, the way the seat sweep treats it.
    */
   mandateScopeOverlap(scope: string): string[] {
+    const batchMemberships = this.batchMemberships();
     const scopeItems = new Map<string, RunItem>();
     for (const x of this.index.items.values()) {
-      scopeItems.set(x.meta.id.toUpperCase(), this.mandateRunItem(x));
+      scopeItems.set(x.meta.id.toUpperCase(), this.mandateRunItem(x, batchMemberships));
     }
     const covers = (
       filter: ReturnType<typeof parseDispatchFilter> | undefined,
@@ -3693,7 +3705,8 @@ export class WorkspaceOps {
     for (const m of this.mandates.list()) {
       if (m.fixed !== undefined) stewards.push({ id: m.id, fixed: m.fixed, scope: m.scope });
     }
-    const items = [...this.index.items.values()].map((it) => this.mandateRunItem(it));
+    const batchMemberships = this.batchMemberships();
+    const items = [...this.index.items.values()].map((it) => this.mandateRunItem(it, batchMemberships));
     const plan = planExclusiveStewardAmend({
       target: { id: validated.mandate.id, fixed: validated.mandate.fixed!, scope: validated.mandate.scope },
       stewards,
@@ -3761,6 +3774,29 @@ export class WorkspaceOps {
   /** The workspace's batch records — batches/B-NNNN.json in the plans repo. */
   get batches(): BatchBook {
     return (this._batches ??= new BatchBook(this.wsr.ws.plansDir, this.clock));
+  }
+
+  /**
+   * TEO-0017: item id (uppercased) → the batch facts the batch: selector
+   * targets and search words match. `open_kind` answers only while the
+   * holding batch is open — a closed batch's members keep their `batches`
+   * entry so batch:B-NNNN still finds them, but batch:/batch:seed/
+   * batch:grown stop matching. Read fresh on every call: a grown member
+   * joins mid-run and the next sweep must see it.
+   */
+  batchMemberships(): Map<string, RunItemBatchMembership> {
+    const memberships = new Map<string, RunItemBatchMembership>();
+    for (const batch of this.batches.list()) {
+      const open = batch.state === BATCH_STATE_OPEN;
+      for (const member of batch.members) {
+        const key = member.id.toUpperCase();
+        const entry: RunItemBatchMembership = memberships.get(key) ?? {};
+        entry.batches = [...new Set([...(entry.batches ?? []), batch.id])];
+        if (open) entry.open_kind = member.kind;
+        memberships.set(key, entry);
+      }
+    }
+    return memberships;
   }
 
   /**
@@ -7766,10 +7802,27 @@ export class WorkspaceOps {
     const selector = this.folderSelector({ folder, sub, set, unfiled });
     // TE-0793: the session focus narrows the result — scope=all widens it
     const focusApps = this.focusAppIdSet(session, scope);
+    // TEO-0017: batch: words leave the plain-text query — the index knows
+    // no batch store — and post-filter on the membership the daemon reads
+    // fresh, so a grown member joins the answer the moment it is written
+    const batchSearch = splitBatchSearchQuery(indexFilter.q);
+    if (batchSearch.clauses.length) {
+      if (batchSearch.q === undefined) delete indexFilter.q;
+      else indexFilter.q = batchSearch.q;
+    }
+    const batchMemberships = batchSearch.clauses.length ? this.batchMemberships() : undefined;
     const items = this.index
       .query(indexFilter)
       .filter((it) => this.folderMatches(it, selector))
-      .filter((it) => this.focusMatch(it, focusApps));
+      .filter((it) => this.focusMatch(it, focusApps))
+      .filter(
+        (it) =>
+          !batchSearch.clauses.length ||
+          matchesBatchSearchClauses(
+            { batch_membership: batchMemberships?.get(it.meta.id.toUpperCase()) },
+            batchSearch.clauses,
+          ),
+      );
     if (filter.parent === undefined) return items;
     // TE-0357: `parent` keeps only the item's children — the index's derived
     // child edges, so a bare id and a ws:ID ref mean the same thing

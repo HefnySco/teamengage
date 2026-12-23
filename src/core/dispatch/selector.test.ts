@@ -8,11 +8,13 @@ import {
   admit,
   admitAny,
   listDispatchCandidates,
+  matchesBatchSearchClauses,
   matchesDispatchFilter,
   parseDispatchFilter,
   pickNext,
   promptFor,
   reviewerModelAllowed,
+  splitBatchSearchQuery,
   type AdmissionContext,
   type Mode,
   type RunItem,
@@ -301,6 +303,134 @@ describe("parseDispatchFilter and matchesDispatchFilter", () => {
     ]) {
       expect(() => parseDispatchFilter(bad)).toThrow(ValidationError);
     }
+  });
+});
+
+describe("batch: target (TEO-0017)", () => {
+  const seedMember = makeItem("SE-0001", "ready", {
+    batch_membership: { open_kind: "seed", batches: ["B-0001"] },
+  });
+  const grownMember = makeItem("SE-0002", "ready", {
+    batch_membership: { open_kind: "grown", batches: ["B-0001"] },
+  });
+  const closedMember = makeItem("SE-0003", "ready", {
+    batch_membership: { batches: ["B-0002"] },
+  });
+  const outsider = makeItem("SE-0004", "ready");
+  const batchItems = makeMap([seedMember, grownMember, closedMember, outsider]);
+
+  it("parses batch:, batch:seed, batch:grown and batch:B-NNNN in any case", () => {
+    for (const expr of ["batch:", "BATCH:", "Batch:"]) {
+      const filter = parseDispatchFilter(expr);
+      expect(filter.clauses[0].target).toEqual({ kind: "batch", membership: "all" });
+    }
+    for (const expr of ["batch:seed", "BATCH:SEED", "Batch:Seed"]) {
+      const filter = parseDispatchFilter(expr);
+      expect(filter.clauses[0].target).toEqual({ kind: "batch", membership: "seed" });
+    }
+    expect(parseDispatchFilter("batch:grown").clauses[0].target).toEqual({
+      kind: "batch",
+      membership: "grown",
+    });
+    for (const expr of ["batch:B-0042", "batch:b-0042"]) {
+      const filter = parseDispatchFilter(expr);
+      expect(filter.clauses[0].target).toEqual({ kind: "batch", membership: "id", id: "B-0042" });
+    }
+    // the status suffix still parses after the spec
+    const scoped = parseDispatchFilter("batch:seed:ready");
+    expect(scoped.clauses[0].target).toEqual({ kind: "batch", membership: "seed" });
+    expect(scoped.clauses[0].status).toBe("ready");
+  });
+
+  it("rejects batch:<other> with a clear error naming the forms", () => {
+    for (const bad of ["batch:foo", "batch:B", "batch:B-x", "batch:seeds", "batch:seed:ready:extra"]) {
+      expect(() => parseDispatchFilter(bad)).toThrow(ValidationError);
+      expect(() => parseDispatchFilter(bad)).toThrow(/batch:/);
+    }
+    expect(() => parseDispatchFilter("batch:foo")).toThrow(/batch:seed, batch:grown, or batch:B-NNNN/);
+  });
+
+  it("matches the open batch's members for batch:, batch:seed and batch:grown", () => {
+    for (const [expr, seed, grown] of [
+      ["batch:", true, true],
+      ["batch:seed", true, false],
+      ["batch:grown", false, true],
+    ] as const) {
+      const filter = parseDispatchFilter(expr);
+      expect(matchesDispatchFilter(filter, seedMember, "work", batchItems)).toBe(seed);
+      expect(matchesDispatchFilter(filter, grownMember, "work", batchItems)).toBe(grown);
+      // a closed batch's member and the outsider never hit the open-batch forms
+      expect(matchesDispatchFilter(filter, closedMember, "work", batchItems)).toBe(false);
+      expect(matchesDispatchFilter(filter, outsider, "work", batchItems)).toBe(false);
+    }
+  });
+
+  it("with no open batch batch: matches nothing, but batch:B-NNNN still reads the named batch", () => {
+    const noOpen = makeMap([closedMember, outsider]);
+    expect(matchesDispatchFilter(parseDispatchFilter("batch:"), closedMember, "work", noOpen)).toBe(false);
+    expect(matchesDispatchFilter(parseDispatchFilter("batch:seed"), closedMember, "work", noOpen)).toBe(false);
+    // the named-batch form answers from membership in any state — open or closed
+    const named = parseDispatchFilter("batch:B-0002");
+    expect(matchesDispatchFilter(named, closedMember, "work", noOpen)).toBe(true);
+    expect(matchesDispatchFilter(named, outsider, "work", noOpen)).toBe(false);
+    expect(matchesDispatchFilter(parseDispatchFilter("batch:b-0001"), seedMember, "work", batchItems)).toBe(true);
+    expect(matchesDispatchFilter(parseDispatchFilter("batch:B-0002"), seedMember, "work", batchItems)).toBe(false);
+  });
+
+  it("'-batch:' removes the members from a wider filter", () => {
+    const filter = parseDispatchFilter("SE-xxxx, -batch:");
+    expect(matchesDispatchFilter(filter, seedMember, "work", batchItems)).toBe(false);
+    expect(matchesDispatchFilter(filter, grownMember, "work", batchItems)).toBe(false);
+    expect(matchesDispatchFilter(filter, outsider, "work", batchItems)).toBe(true);
+    // an exclusion-only filter admits everything but the batch's members
+    const exclusionOnly = parseDispatchFilter("-batch:seed");
+    expect(matchesDispatchFilter(exclusionOnly, seedMember, "work", batchItems)).toBe(false);
+    expect(matchesDispatchFilter(exclusionOnly, grownMember, "work", batchItems)).toBe(true);
+    expect(matchesDispatchFilter(exclusionOnly, outsider, "work", batchItems)).toBe(true);
+  });
+});
+
+describe("batch search words (TEO-0017)", () => {
+  it("splits batch: words out of the query and keeps the plain text", () => {
+    expect(splitBatchSearchQuery(undefined)).toEqual({ clauses: [] });
+    expect(splitBatchSearchQuery("fix the bug")).toEqual({ q: "fix the bug", clauses: [] });
+    const split = splitBatchSearchQuery("batch:seed fix");
+    expect(split.q).toBe("fix");
+    expect(split.clauses).toEqual([{ target: { kind: "batch", membership: "seed" } }]);
+    const only = splitBatchSearchQuery("batch:");
+    expect(only.q).toBeUndefined();
+    expect(only.clauses).toEqual([{ target: { kind: "batch", membership: "all" } }]);
+  });
+
+  it("case-converts, negates with a leading dash and rejects bad specs and status suffixes", () => {
+    const split = splitBatchSearchQuery("-BATCH:B-0007");
+    expect(split.clauses).toEqual([
+      { target: { kind: "batch", membership: "id", id: "B-0007" }, negate: true },
+    ]);
+    for (const bad of ["batch:foo", "batch:seed:ready", "-batch:grown:x"]) {
+      expect(() => splitBatchSearchQuery(bad)).toThrow(ValidationError);
+    }
+  });
+
+  it("every batch word must hit and -batch: hits when the item is not a member", () => {
+    const seed = { batch_membership: { open_kind: "seed" as const, batches: ["B-0001"] } };
+    const outsider = {};
+    const all = splitBatchSearchQuery("batch:").clauses;
+    expect(matchesBatchSearchClauses(seed, all)).toBe(true);
+    expect(matchesBatchSearchClauses(outsider, all)).toBe(false);
+    const negated = splitBatchSearchQuery("-batch:").clauses;
+    expect(matchesBatchSearchClauses(seed, negated)).toBe(false);
+    expect(matchesBatchSearchClauses(outsider, negated)).toBe(true);
+    // two positive words intersect — seed of the open batch AND member of B-0001
+    const both = splitBatchSearchQuery("batch:seed batch:B-0001").clauses;
+    expect(matchesBatchSearchClauses(seed, both)).toBe(true);
+    expect(
+      matchesBatchSearchClauses({ batch_membership: { open_kind: "seed" as const, batches: ["B-0009"] } }, both),
+    ).toBe(false);
+    // a closed batch's member has no open kind but keeps the named-batch hit
+    const closed = { batch_membership: { batches: ["B-0001"] } };
+    expect(matchesBatchSearchClauses(closed, splitBatchSearchQuery("batch:").clauses)).toBe(false);
+    expect(matchesBatchSearchClauses(closed, splitBatchSearchQuery("batch:B-0001").clauses)).toBe(true);
   });
 });
 

@@ -1,3 +1,4 @@
+import { BatchMemberKind } from "../batch/batch.js";
 import { normalizeDomain } from "../domains/domains.js";
 import { ValidationError } from "../model/errors.js";
 import { PACK, tierRank, type ReviewerSelection, type Tier } from "../model/item.js";
@@ -48,6 +49,11 @@ export interface RunItem {
   /** TE-0800: the lowercased names of the workspace app_groups that list
    *  one of the item's resolved Apps — the group: target matches it */
   app_groups?: string[];
+  /** TEO-0017: batch membership, injected by the daemon (the kernel never
+   *  reads the batch store) — `open_kind` is set only while the batch that
+   *  holds the item is open, `batches` lists every batch id that ever
+   *  listed the item. The batch: targets match against it. */
+  batch_membership?: RunItemBatchMembership;
   tier?: Tier;
   /** TE-0799: the effective policy's min_tier floor — set only when a
    *  delegation policy raises it; the folded `tier` check skips actors
@@ -117,12 +123,27 @@ export interface Pick {
 /** The three stored statuses the dispatch filter names — validated in parseStatusSuffix. */
 export type DispatchStatusFilter = string;
 
+/** TEO-0017: how a batch: target selects members — `all`/`seed`/`grown`
+ *  read the open batch, `id` reads one named batch (open or closed). */
+export type DispatchBatchTarget =
+  | { kind: "batch"; membership: "all" | BatchMemberKind }
+  | { kind: "batch"; membership: "id"; id: string };
+
 export type DispatchTarget =
   | { kind: "id"; rawPattern: string; regex: RegExp }
   | { kind: "plan"; rawPattern: string; regex: RegExp }
   | { kind: "domain"; domain: string }
   | { kind: "app"; name: string }
-  | { kind: "group"; name: string };
+  | { kind: "group"; name: string }
+  | DispatchBatchTarget;
+
+/** TEO-0017: batch facts the daemon injects onto a RunItem. */
+export interface RunItemBatchMembership {
+  /** the member kind while the holding batch is open; unset once it closes */
+  open_kind?: BatchMemberKind;
+  /** uppercase ids of every batch record (any state) that lists the item */
+  batches?: string[];
+}
 
 export interface DispatchClause {
   target: DispatchTarget;
@@ -658,6 +679,52 @@ function splitTargetAndStatus(body: string, originalToken: string): [string, str
   return [targetText.trim(), parts[1]];
 }
 
+/**
+ * TEO-0017: parse the body of a batch: target — the text after `batch:`.
+ * An empty body selects the open batch's members, `seed`/`grown` select by
+ * member kind, `B-NNNN` selects one named batch (open or closed). Case
+ * converts, never refuses; anything else is a clear error. The optional
+ * `:status` suffix of the dispatch filter grammar may follow the spec.
+ */
+export function parseBatchTarget(
+  body: string,
+  originalToken: string,
+): { target: DispatchBatchTarget; statusSuffix?: string } {
+  const parts = body.split(":");
+  if (parts.length > 2) {
+    throw new ValidationError(`invalid dispatch selector '${originalToken}'`);
+  }
+  const specText = (parts[0] ?? "").trim();
+  const spec = specText.toLowerCase();
+  let target: DispatchBatchTarget;
+  const memberKind = BatchMemberKind.safeParse(spec);
+  if (!spec) {
+    target = { kind: "batch", membership: "all" };
+  } else if (memberKind.success) {
+    target = { kind: "batch", membership: memberKind.data };
+  } else if (/^b-\d+$/.test(spec)) {
+    target = { kind: "batch", membership: "id", id: spec.toUpperCase() };
+  } else {
+    throw new ValidationError(
+      `unknown batch target '${specText}' in dispatch selector '${originalToken}' (expected batch:, batch:seed, batch:grown, or batch:B-NNNN)`,
+    );
+  }
+  return { target, statusSuffix: parts[1] };
+}
+
+/** TEO-0017: does the item's injected batch membership hit the target? */
+export function batchTargetMatches(
+  target: DispatchBatchTarget,
+  item: { batch_membership?: RunItemBatchMembership },
+): boolean {
+  const membership = item.batch_membership;
+  if (target.membership === "id") {
+    return (membership?.batches ?? []).includes(target.id);
+  }
+  if (!membership?.open_kind) return false;
+  return target.membership === "all" || membership.open_kind === target.membership;
+}
+
 function tokenizeClauses(raw: string): string[] {
   const words = raw
     .trim()
@@ -710,6 +777,13 @@ function parseClause(token: string): DispatchClause {
       allowedModes,
       ...neg,
     };
+  }
+  // TEO-0017: batch: / batch:seed / batch:grown / batch:B-NNNN — matching
+  // reads the batch membership the daemon injects onto each item
+  if (lower.startsWith("batch:")) {
+    const { target, statusSuffix } = parseBatchTarget(body.slice(6), token);
+    const { status, allowedModes } = parseStatusSuffix(statusSuffix);
+    return { target, status, allowedModes, ...neg };
   }
   // TE-0800: app:<name> / group:<name> — the name is an App key or an
   // app_groups entry, case converted, never refused for case; matching
@@ -809,6 +883,10 @@ function clauseMatchesTarget(
   if (target.kind === "group") {
     return (item.app_groups ?? []).includes(target.name);
   }
+  if (target.kind === "batch") {
+    if (item.type && NON_TASK_TYPES.has(item.type)) return false;
+    return batchTargetMatches(target, item);
+  }
   if (item.type && NON_TASK_TYPES.has(item.type)) return false;
   const itemDomains = (item.domains ?? []).map((domain) => normalizeDomain(domain));
   return itemDomains.includes(target.domain);
@@ -856,6 +934,53 @@ export function matchesDispatchFilter(
     }
   }
   return positiveHit;
+}
+
+/** TEO-0017: one batch: word of an item search query. */
+export interface BatchSearchClause {
+  target: DispatchBatchTarget;
+  negate?: boolean;
+}
+
+/**
+ * TEO-0017: split the batch: words out of an item-query `q` string. The
+ * remaining words stay the plain-text query; every batch word — like every
+ * query word — must hit, and `-batch:` negates. The search language has no
+ * status suffix, so a batch word carrying one is a clear error.
+ */
+export function splitBatchSearchQuery(query: string | undefined): {
+  q?: string;
+  clauses: BatchSearchClause[];
+} {
+  const clauses: BatchSearchClause[] = [];
+  const rest: string[] = [];
+  for (const word of (query ?? "").trim().split(/\s+/).filter(Boolean)) {
+    const negate = word.startsWith("-") && word.length > 1;
+    const body = negate ? word.slice(1) : word;
+    if (!body.toLowerCase().startsWith("batch:")) {
+      rest.push(word);
+      continue;
+    }
+    const { target, statusSuffix } = parseBatchTarget(body.slice(6), word);
+    if (statusSuffix !== undefined) {
+      throw new ValidationError(`batch search '${word}' takes no status suffix`);
+    }
+    clauses.push({ target, ...(negate ? { negate } : {}) });
+  }
+  const text = rest.join(" ").trim();
+  return { ...(text ? { q: text } : {}), clauses };
+}
+
+/** TEO-0017: every batch word must hit — `-batch:` hits when it does not. */
+export function matchesBatchSearchClauses(
+  item: { batch_membership?: RunItemBatchMembership },
+  clauses: readonly BatchSearchClause[],
+): boolean {
+  for (const clause of clauses) {
+    const hit = batchTargetMatches(clause.target, item);
+    if (clause.negate ? hit : !hit) return false;
+  }
+  return true;
 }
 
 function buildItemsById(items: RunItem[]): Map<string, RunItem> {
