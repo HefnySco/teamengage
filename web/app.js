@@ -5785,17 +5785,21 @@ const Graph = ({ onOpen, id }) => {
   const [titles, setTitles] = useState({}); // id → full title, for compact-node tooltips
   const [count, setCount] = useState(null);
   const [graphWarning, setGraphWarning] = useState("");
-  // the renderer choice is manual in TE-0886 and remembered in this tab;
-  // TE-0887 adds the large-graph default on top of the same choice
-  const [renderer, setRendererState] = useState(() => {
+  // A manual renderer choice is remembered in this tab. With no manual
+  // choice the renderer follows the shown-node threshold after a data probe.
+  const savedRenderer = () => {
     try {
-      return sessionStorage.getItem("te.graph.renderer") === "canvas" ? "canvas" : "mermaid";
+      const value = sessionStorage.getItem("te.graph.renderer");
+      return value === "canvas" || value === "mermaid" ? value : null;
     } catch {
-      return "mermaid";
+      return null;
     }
-  });
+  };
+  const [manualRenderer, setManualRenderer] = useState(savedRenderer);
+  const [renderer, setRendererState] = useState(manualRenderer ?? "mermaid");
   const [graphData, setGraphData] = useState(null);
   const chooseRenderer = (next) => {
+    setManualRenderer(next);
     setRendererState(next);
     try {
       sessionStorage.setItem("te.graph.renderer", next);
@@ -5803,6 +5807,7 @@ const Graph = ({ onOpen, id }) => {
       /* not remembered */
     }
   };
+  const LARGE_GRAPH_THRESHOLD = 350; // TE-0887 — canvas at or above this many shown nodes
   const MERMAID_TEXT_LIMIT = 250000; // bounded maxTextSize — Mermaid counts every source character
 
   // scope zoom: { id, depth } — the graph becomes the node's neighbourhood,
@@ -5816,21 +5821,11 @@ const Graph = ({ onOpen, id }) => {
   const refresh = () =>
     Promise.all([new Promise((res) => ((refreshDone.current = res), setTick((t) => t + 1))), refreshDomains()]);
   // same component stays mounted between #/graph and #/graph/<id> — reset the
-  // filters on scope switch (scoped edits never overwrite the saved ones)
-  useEffect(() => {
-    setF(
-      id
-        ? blank
-        : (() => {
-            try {
-              return { ...blank, ...JSON.parse(sessionStorage.getItem("te.graph.f") ?? "{}") };
-            } catch {
-              return blank;
-            }
-          })(),
-    );
-    setFocus(null);
-  }, [id]);
+  // filters on scope switch (scoped edits never overwrite the saved ones).
+  // The first render already holds those filters; resetting it again would
+  // replace the object and load the graph twice. The load effect owns the
+  // reset so no request leaves with the previous scope's filters first.
+  const lastScope = useRef(id ?? null);
   const update = (patch) => {
     const next = { ...f, ...patch };
     setF(next);
@@ -5851,6 +5846,23 @@ const Graph = ({ onOpen, id }) => {
     return () => clearTimeout(t);
   }, [f]);
   useEffect(() => {
+    const scopeId = id ?? null;
+    if (lastScope.current !== scopeId) {
+      lastScope.current = scopeId;
+      const next = id
+        ? blank
+        : (() => {
+            try {
+              return { ...blank, ...JSON.parse(sessionStorage.getItem("te.graph.f") ?? "{}") };
+            } catch {
+              return blank;
+            }
+          })();
+      setF(next);
+      setApplied(next);
+      setFocus(null);
+      return;
+    }
     const p = new URLSearchParams();
     if (focus) {
       // a scoped walk ignores the text/status/domain filters — like + linked,
@@ -5868,32 +5880,32 @@ const Graph = ({ onOpen, id }) => {
     if (applied.max !== 80) p.set("max", applied.max ? String(applied.max) : "all");
     const qs = p.toString();
     let live = true;
-    const path = `${renderer === "canvas" ? "/api/graph/data" : "/api/graph"}${qs ? "?" + qs : ""}`;
-    api(path).then(async (r) => {
-      if (!live) return;
-      if (renderer === "canvas") {
-        // /api/graph/data carries the same query result without the Mermaid
-        // text step; rebuild the small decoration maps the shared toolbar reads
-        const nodes = Array.isArray(r.nodes) ? r.nodes : [];
-        const edges = Array.isArray(r.edges) ? r.edges : [];
-        const nextKinds = {};
-        const nextTiers = {};
-        const nextTitles = {};
-        for (const node of nodes) {
-          nextKinds[node.id] = node.kind;
-          if (node.tier) nextTiers[node.id] = node.tier;
-          nextTitles[node.id] = node.title;
-        }
-        setSrc("");
-        setSvg("");
-        setGraphWarning("");
-        setGraphData({ ...r, nodes, edges });
-        setCount(r.count ?? null);
-        setKinds(nextKinds);
-        setTiers(nextTiers);
-        setTitles(nextTitles);
-        return;
+    const graphPath = (base) => `${base}${qs ? "?" + qs : ""}`;
+    const applyCanvasPayload = (r) => {
+      // /api/graph/data carries the same query result without the Mermaid
+      // text step; rebuild the small decoration maps the shared toolbar reads
+      const nodes = Array.isArray(r.nodes) ? r.nodes : [];
+      const edges = Array.isArray(r.edges) ? r.edges : [];
+      const nextKinds = {};
+      const nextTiers = {};
+      const nextTitles = {};
+      for (const node of nodes) {
+        nextKinds[node.id] = node.kind;
+        if (node.tier) nextTiers[node.id] = node.tier;
+        nextTitles[node.id] = node.title;
       }
+      setSrc("");
+      setSvg("");
+      setGraphWarning("");
+      setGraphData({ ...r, nodes, edges });
+      setCount(r.count ?? null);
+      setKinds(nextKinds);
+      setTiers(nextTiers);
+      setTitles(nextTitles);
+    };
+    const loadMermaid = async () => {
+      const r = await api(graphPath("/api/graph"));
+      if (!live) return;
       setGraphData(null);
       const source = r.mermaid ?? "";
       setSrc(source);
@@ -5925,14 +5937,45 @@ const Graph = ({ onOpen, id }) => {
         setSvg("");
         setGraphWarning(tk("graphRenderFailed"));
       }
-    }).then(
+    };
+    // Below the cap the shown count cannot reach the canvas threshold, so the
+    // automatic Mermaid choice needs no probe. A manual choice needs none either.
+    const directRenderer =
+      manualRenderer ?? (applied.max > 0 && applied.max < LARGE_GRAPH_THRESHOLD ? "mermaid" : null);
+    if (directRenderer) setRendererState(directRenderer);
+    const load = async () => {
+      if (directRenderer === "canvas") {
+        const r = await api(graphPath("/api/graph/data"));
+        if (!live) return;
+        applyCanvasPayload(r);
+        return;
+      }
+      if (directRenderer === "mermaid") {
+        await loadMermaid();
+        return;
+      }
+      // The cap allows a large graph. Read the structured result first: at or
+      // over the threshold this is the only request, so canvas never starts
+      // the Mermaid path; under it the small Mermaid request follows.
+      const r = await api(graphPath("/api/graph/data"));
+      if (!live) return;
+      const shown = Array.isArray(r.nodes) ? r.nodes.length : 0;
+      const automatic = shown >= LARGE_GRAPH_THRESHOLD ? "canvas" : "mermaid";
+      setRendererState(automatic);
+      if (automatic === "canvas") {
+        applyCanvasPayload(r);
+        return;
+      }
+      await loadMermaid();
+    };
+    load().then(
       () => (refreshDone.current?.(), (refreshDone.current = null)),
       () => (refreshDone.current?.(), (refreshDone.current = null)),
     );
     return () => {
       live = false;
     };
-  }, [applied, id, focus, tick, renderer]);
+  }, [applied, id, focus, tick, manualRenderer]);
   // drafts currently on screen → approve buttons in the corner panel;
   // node ids in the mermaid source look like GL_0013 — the shared item
   // store answers what ?status=draft used to fetch (TE-0567)

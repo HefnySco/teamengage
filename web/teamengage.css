@@ -936,6 +936,28 @@ details.sec > .sec-bd {
   pointer-events: none;
   font-size: 0.78rem;
 }
+.graph-canvas-mini {
+  position: absolute;
+  top: 0.55rem;
+  right: 0.55rem;
+  z-index: 5;
+  overflow: hidden;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.35rem;
+  background: var(--bs-body-bg);
+  cursor: crosshair;
+  opacity: 0.92;
+  touch-action: none;
+}
+.graph-canvas-mini canvas {
+  display: block;
+}
+.graph-canvas-mini .vp {
+  position: absolute;
+  border: 1.5px solid var(--bs-primary);
+  background: color-mix(in srgb, var(--bs-primary) 12%, transparent);
+  pointer-events: none;
+}
 .graph-canvas-hidden {
   position: absolute;
   right: 0.6rem;

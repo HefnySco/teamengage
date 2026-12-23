@@ -682,7 +682,7 @@ export const UI_STRINGS = {
   overviewDrag: { en: "overview — click or drag to move the view", ar: "نظرة عامة — انقر أو اسحب لتحريك العرض" },
   clickNodeOpen: { en: "click a node to open it — Ctrl+click or middle-click focuses the graph around it", ar: "انقر عقدة لفتحها — Ctrl+click أو الزر الأوسط يركز الرسم حولها" },
   mostNodesGraph: { en: "most nodes the graph draws — the rest fold into a '+N more' node; full draws all nodes and can be slow", ar: "أكثر عدد من العقد يرسمه الرسم — تطوى البقية في عقدة '+N أخرى'؛ يرسم الخيار كامل كل العقد وقد يكون بطيئًا" },
-  graphRenderer: { en: "choose how the graph is drawn", ar: "اختر طريقة رسم الرسم" },
+  graphRenderer: { en: "choose how the graph is drawn — the choice overrides the automatic large-graph canvas in this tab", ar: "اختر طريقة رسم الرسم — هذا الاختيار يسبق الكانفس التلقائي للرسوم الكبيرة في هذا التبويب" },
   graphRendererMermaid: { en: "Mermaid", ar: "Mermaid" },
   graphRendererCanvas: { en: "canvas", ar: "كانفس" },
   graphCanvas: { en: "dependency graph canvas", ar: "لوحة رسم التبعيات" },

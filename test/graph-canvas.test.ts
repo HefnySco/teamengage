@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { FakeDocument, FakeElement, type FakeNode } from "./fake-dom.js";
 import { tk, tfk } from "../web/i18n.js";
 import { setPackData } from "../web/pack.js";
-import { CanvasGraph, canvasElements, canvasStyle, layoutGraph, statusFill } from "../web/graph-canvas.js";
+import { CanvasGraph, canvasElements, canvasStyle, layoutGraph, miniMapFrame, statusFill } from "../web/graph-canvas.js";
 
 // The renderer reads relation semantics and status phases from the pack,
 // like the live board. The fixture carries the teamengage vocabulary the
@@ -135,6 +135,21 @@ describe("canvas graph layout (TE-0886)", () => {
     expect(Object.keys(layout.positions).sort()).toEqual(["TE-0500", "TE-0501", "TE-0502"]);
     expect(layout.cyclicEdgeIds).toEqual(data.edges.slice(0, 2).map((e) => e.id).sort());
   });
+
+  it("scales a wide layout into the canvas minimap bounds", () => {
+    const data = {
+      nodes: Array.from({ length: 100 }, (_, i) => node(`TE-08${String(i).padStart(2, "0")}`)),
+      edges: [],
+    };
+    const frame = miniMapFrame(layoutGraph(data));
+    expect(frame.width).toBe(160);
+    expect(frame.height).toBe(120);
+    expect(frame.contentWidth).toBeLessThanOrEqual(160);
+    expect(frame.contentHeight).toBeLessThanOrEqual(120);
+    expect(frame.scale).toBeGreaterThan(0);
+    expect(frame.offsetX).toBeGreaterThanOrEqual(0);
+    expect(frame.offsetY).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe("canvas graph elements (TE-0886)", () => {
@@ -249,7 +264,10 @@ const settle = async () => {
 };
 
 type GraphComponent = (props: { onOpen: (id: string) => void; id?: string }) => unknown;
-const graphComponent = (api: (path: string) => Promise<unknown>): GraphComponent => {
+const graphComponent = (
+  api: (path: string) => Promise<unknown>,
+  canvasComponent: unknown = CanvasGraph,
+): GraphComponent => {
   const js = readFileSync(join(REPO, "web", "app.js"), "utf8");
   const start = js.indexOf("const Graph =");
   const end = js.indexOf("const LOG_LINE", start);
@@ -316,7 +334,7 @@ const graphComponent = (api: (path: string) => Promise<unknown>): GraphComponent
     16,
     sessionStorage,
     async () => {},
-    CanvasGraph,
+    canvasComponent,
     tk,
     tfk,
   );
@@ -364,5 +382,129 @@ describe("graph renderer switch (TE-0886)", () => {
     mountGraph(paths);
     await settle();
     expect(paths[0]).toBe("/api/graph/data");
+  });
+
+  it("resets the saved filters when the graph scope changes to a plan", async () => {
+    storage.set(
+      "te.graph.f",
+      JSON.stringify({ q: "fox", status: "ready", domain: "flux", linked: true, max: 350 }),
+    );
+    const paths: string[] = [];
+    const Graph = graphComponent((path: string) => {
+      paths.push(path);
+      return new Promise(() => {});
+    });
+    const host = new FakeElement("div", doc);
+    render(h(Graph as never, { onOpen: () => {} }) as never, host as never);
+    await settle();
+    render(h(Graph as never, { onOpen: () => {}, id: "TE-1000" }) as never, host as never);
+    await settle();
+    expect(paths.at(-1)).toBe("/api/graph?under=TE-1000");
+  });
+});
+
+const graphDataPayload = (shown: number) => ({
+  count: shown,
+  shown,
+  hidden: 0,
+  highlight: [],
+  nodes: Array.from({ length: shown }, (_, i) => node(`TE-${String(i + 1).padStart(4, "0")}`)),
+  edges: [],
+});
+
+const largeGraphFilter = (max: number | 0) => {
+  storage.set(
+    "te.graph.f",
+    JSON.stringify({ q: "", status: "", domain: "", linked: false, max }),
+  );
+};
+
+describe("automatic graph renderer (TE-0887)", () => {
+  beforeEach(() => {
+    storage.clear();
+  });
+
+  it("chooses canvas at 350 shown nodes and never enters the Mermaid route", async () => {
+    largeGraphFilter(350);
+    const paths: string[] = [];
+    const canvasProps: Array<{ data: { nodes: unknown[] } }> = [];
+    const CanvasStub = (props: { data: { nodes: unknown[] } }) => {
+      canvasProps.push(props);
+      return h("div", { class: "canvas-stub" }, "canvas");
+    };
+    const api = (path: string) => {
+      paths.push(path);
+      return Promise.resolve(graphDataPayload(350));
+    };
+    const Graph = graphComponent(api, CanvasStub);
+    const host = new FakeElement("div", doc);
+    render(h(Graph as never, { onOpen: () => {} }) as never, host as never);
+    await settle();
+    expect(paths).toEqual(["/api/graph/data?max=350"]);
+    expect(canvasProps.at(-1)?.data.nodes).toHaveLength(350);
+    expect(paths.some((path) => path.startsWith("/api/graph?"))).toBe(false);
+  });
+
+  it("keeps Mermaid as the automatic renderer below 350 shown nodes", async () => {
+    largeGraphFilter(350);
+    const paths: string[] = [];
+    const api = (path: string) => {
+      paths.push(path);
+      if (path.startsWith("/api/graph/data")) return Promise.resolve(graphDataPayload(349));
+      return Promise.resolve({
+        mermaid: "x".repeat(250001),
+        count: 349,
+        kinds: {},
+        tiers: {},
+        titles: {},
+      });
+    };
+    const Graph = graphComponent(api, () => h("div", { class: "canvas-stub" }, "canvas"));
+    const host = new FakeElement("div", doc);
+    render(h(Graph as never, { onOpen: () => {} }) as never, host as never);
+    await settle();
+    expect(paths).toEqual(["/api/graph/data?max=350", "/api/graph?max=350"]);
+    expect(host.textContent).toContain("the graph is not drawn");
+    expect(all(host).some((el) => elementClasses(el).includes("canvas-stub"))).toBe(false);
+  });
+
+  it("lets the remembered manual Mermaid choice override the automatic large-graph default", async () => {
+    largeGraphFilter(350);
+    storage.set("te.graph.renderer", "mermaid");
+    const paths: string[] = [];
+    const api = (path: string) => {
+      paths.push(path);
+      return Promise.resolve({
+        mermaid: "x".repeat(250001),
+        count: 500,
+        kinds: {},
+        tiers: {},
+        titles: {},
+      });
+    };
+    const Graph = graphComponent(api, () => h("div", { class: "canvas-stub" }, "canvas"));
+    const host = new FakeElement("div", doc);
+    render(h(Graph as never, { onOpen: () => {} }) as never, host as never);
+    await settle();
+    expect(paths).toEqual(["/api/graph?max=350"]);
+    expect(host.textContent).toContain("the graph is not drawn");
+  });
+});
+
+describe("canvas minimap (TE-0887)", () => {
+  it("mounts the overview canvas and viewport marker with the graph", () => {
+    const data = {
+      nodes: [node("TE-0900"), node("TE-0901")],
+      edges: [edge("TE-0900", "TE-0901", "depends_on")],
+      highlight: ["TE-0901"],
+    };
+    const host = new FakeElement("div", doc);
+    render(h(CanvasGraph as never, { data, onOpen: () => {}, onFocus: () => {} }) as never, host as never);
+    const mini = all(host).find((el) => elementClasses(el).includes("graph-canvas-mini"));
+    expect(mini).toBeTruthy();
+    expect(mini?.getAttribute("title")).toBe(tk("overviewDrag"));
+    expect(all(host).some((el) => el.localName === "canvas")).toBe(true);
+    expect(all(host).some((el) => elementClasses(el).includes("vp"))).toBe(true);
+    render(null as never, host as never);
   });
 });

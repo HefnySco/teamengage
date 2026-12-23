@@ -1,7 +1,7 @@
 // TE-0886 — the canvas graph renderer. Cytoscape owns hit testing, pan and
 // wheel zoom; TeamEngage owns the deterministic layered layout so the same
 // graph draws in the same place on every machine.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { html } from "./kit/index.js";
 import { tfk, tk } from "./i18n.js";
 import * as pack from "./pack.js";
@@ -15,6 +15,8 @@ const GRID_GAP_X = 214;
 const GRID_GAP_Y = 88;
 const MARGIN_X = 110;
 const MARGIN_Y = 52;
+const CANVAS_MINI_W = 160;
+const CANVAS_MINI_H = 120;
 
 // The palette follows the kernel lifecycle phases, exactly like CLASS_DEFS
 // in src/core/mermaid/mermaid.ts. The pack answers which phase and flag a
@@ -340,6 +342,133 @@ export function statusFill(status) {
   return FLAG_FILL[pack.flagOf(status) ?? ""] ?? PHASE_FILL[pack.phaseOf(status) ?? ""] ?? "#6c757d";
 }
 
+// The canvas minimap is a small drawing of the same deterministic layout,
+// not a second cytoscape instance. The viewport rectangle reads cy.extent()
+// and click/drag recentres the main camera on the chosen model point.
+export function miniMapFrame(layout) {
+  const scale = Math.min(CANVAS_MINI_W / Math.max(1, layout.width), CANVAS_MINI_H / Math.max(1, layout.height));
+  const contentWidth = layout.width * scale;
+  const contentHeight = layout.height * scale;
+  return {
+    scale,
+    width: CANVAS_MINI_W,
+    height: CANVAS_MINI_H,
+    contentWidth,
+    contentHeight,
+    offsetX: (CANVAS_MINI_W - contentWidth) / 2,
+    offsetY: (CANVAS_MINI_H - contentHeight) / 2,
+  };
+}
+
+function drawMiniMap(canvas, data, layout, frame) {
+  if (!canvas || typeof canvas.getContext !== "function") return;
+  const ratio = Math.max(1, globalThis.devicePixelRatio || 1);
+  const pixelWidth = Math.max(1, Math.round(frame.width * ratio));
+  const pixelHeight = Math.max(1, Math.round(frame.height * ratio));
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  canvas.style.width = `${frame.width}px`;
+  canvas.style.height = `${frame.height}px`;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const { nodes, edges } = validGraphParts(data);
+  const relations = graphRelations();
+  const cyclic = new Set(layout.cyclicEdgeIds ?? []);
+  const highlight = new Set(data?.highlight ?? []);
+  ctx.save();
+  ctx.scale(ratio, ratio);
+  ctx.clearRect(0, 0, frame.width, frame.height);
+  ctx.lineCap = "round";
+  for (const edge of edges) {
+    const a = layout.positions[edge.source];
+    const b = layout.positions[edge.target];
+    if (!a || !b) continue;
+    ctx.beginPath();
+    ctx.moveTo(frame.offsetX + a.x * frame.scale, frame.offsetY + a.y * frame.scale);
+    ctx.lineTo(frame.offsetX + b.x * frame.scale, frame.offsetY + b.y * frame.scale);
+    ctx.strokeStyle = cyclic.has(edge.id) ? "#dc3545" : edge.relation === relations.origin ? "#495057" : "#8d959d";
+    ctx.lineWidth = cyclic.has(edge.id) || edge.relation === relations.origin ? 1.3 : 0.7;
+    ctx.stroke();
+  }
+  const nodeW = Math.max(1.4, NODE_WIDTH * frame.scale);
+  const nodeH = Math.max(1, NODE_HEIGHT * frame.scale);
+  for (const node of nodes) {
+    const p = layout.positions[node.id];
+    if (!p) continue;
+    const x = frame.offsetX + p.x * frame.scale - nodeW / 2;
+    const y = frame.offsetY + p.y * frame.scale - nodeH / 2;
+    ctx.fillStyle = statusFill(node.status);
+    ctx.fillRect(x, y, nodeW, nodeH);
+    if (highlight.has(node.id)) {
+      ctx.strokeStyle = "#d63384";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 0.5, y - 0.5, nodeW + 1, nodeH + 1);
+    }
+  }
+  ctx.restore();
+}
+
+const CanvasMiniMap = ({ data, layout, cy }) => {
+  const boxRef = useRef(null);
+  const canvasRef = useRef(null);
+  const viewportRef = useRef(null);
+  const dragging = useRef(false);
+  const frame = useMemo(() => miniMapFrame(layout), [layout]);
+  useEffect(() => {
+    drawMiniMap(canvasRef.current, data, layout, frame);
+  }, [data, layout, frame]);
+  useEffect(() => {
+    if (!cy) return undefined;
+    const update = () => {
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+      const extent = cy.extent();
+      const left = frame.offsetX;
+      const top = frame.offsetY;
+      const right = frame.offsetX + frame.contentWidth;
+      const bottom = frame.offsetY + frame.contentHeight;
+      const x1 = Math.max(left, frame.offsetX + extent.x1 * frame.scale);
+      const y1 = Math.max(top, frame.offsetY + extent.y1 * frame.scale);
+      const x2 = Math.min(right, frame.offsetX + extent.x2 * frame.scale);
+      const y2 = Math.min(bottom, frame.offsetY + extent.y2 * frame.scale);
+      viewport.style.left = `${x1}px`;
+      viewport.style.top = `${y1}px`;
+      viewport.style.width = `${Math.max(0, x2 - x1)}px`;
+      viewport.style.height = `${Math.max(0, y2 - y1)}px`;
+    };
+    update();
+    cy.on("pan zoom resize", update);
+    return () => cy.off("pan zoom resize", update);
+  }, [cy, frame]);
+  const jump = (event) => {
+    if (!cy || !boxRef.current) return;
+    const box = boxRef.current.getBoundingClientRect();
+    const px = Math.min(frame.offsetX + frame.contentWidth, Math.max(frame.offsetX, event.clientX - box.left));
+    const py = Math.min(frame.offsetY + frame.contentHeight, Math.max(frame.offsetY, event.clientY - box.top));
+    const x = (px - frame.offsetX) / frame.scale;
+    const y = (py - frame.offsetY) / frame.scale;
+    const zoom = cy.zoom();
+    cy.pan({ x: cy.width() / 2 - x * zoom, y: cy.height() / 2 - y * zoom });
+  };
+  const end = () => {
+    dragging.current = false;
+  };
+  return html`
+    <div ref=${boxRef} class="graph-canvas-mini" style=${{ width: `${frame.width}px`, height: `${frame.height}px` }} title=${tk("overviewDrag")}
+      onPointerDown=${(event) => {
+        event.preventDefault();
+        dragging.current = true;
+        boxRef.current?.setPointerCapture?.(event.pointerId);
+        jump(event);
+      }}
+      onPointerMove=${(event) => dragging.current && jump(event)}
+      onPointerUp=${end}
+      onPointerCancel=${end}>
+      <canvas ref=${canvasRef}></canvas>
+      <div ref=${viewportRef} class="vp"></div>
+    </div>`;
+};
+
 export function canvasElements(data, layout = layoutGraph(data)) {
   const { nodes, edges } = validGraphParts(data);
   const relations = graphRelations();
@@ -445,18 +574,19 @@ export const CanvasGraph = ({ data, onOpen, onFocus }) => {
   const openRef = useRef(onOpen);
   const focusRef = useRef(onFocus);
   const [packVersion, setPackVersion] = useState(0);
+  const [cyInstance, setCyInstance] = useState(null);
   useEffect(() => pack.onPack(() => setPackVersion((v) => v + 1)), []);
   useEffect(() => {
     openRef.current = onOpen;
     focusRef.current = onFocus;
   }, [onOpen, onFocus]);
   const packReady = pack.packReady();
+  const layout = useMemo(() => (data && packReady ? layoutGraph(data) : null), [data, packReady, packVersion]);
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !data || !packReady) return undefined;
+    if (!host || !data || !packReady || !layout) return undefined;
     let cy = null;
     let cancelled = false;
-    const layout = layoutGraph(data);
     const hideTip = () => {
       if (tipRef.current) tipRef.current.style.display = "none";
     };
@@ -506,6 +636,7 @@ export const CanvasGraph = ({ data, onOpen, onFocus }) => {
         autoungrabify: true,
         autolock: true,
       });
+      setCyInstance(cy);
       cy.on("tap", "node", tapNode);
       cy.on("mouseover", "node", moveTip);
       cy.on("mousemove", "node", moveTip);
@@ -516,13 +647,15 @@ export const CanvasGraph = ({ data, onOpen, onFocus }) => {
       cancelled = true;
       host.removeEventListener("mousedown", middleDown);
       host.removeEventListener("auxclick", auxClick);
+      setCyInstance(null);
       cy?.destroy();
     };
-  }, [data, packReady, packVersion]);
+  }, [data, packReady, packVersion, layout]);
   return html`
     <div class="graph-canvas-box">
       <div ref=${hostRef} class="graph-canvas" aria-label=${tk("graphCanvas")}></div>
       <div ref=${tipRef} class="graph-canvas-tip" role="tooltip"></div>
+      ${layout && (data?.nodes?.length ?? 0) > 0 && html`<${CanvasMiniMap} data=${data} layout=${layout} cy=${cyInstance} />`}
       ${!packReady && html`<div class="graph-canvas-loading small text-secondary">${tk("graphCanvasLoading")}</div>`}
       ${(data?.nodes?.length ?? 0) === 0 && html`<div class="graph-canvas-empty small text-secondary">${tk("graphNoMatches")}</div>`}
       ${(data?.hidden ?? 0) > 0 && html`<div class="graph-canvas-hidden small">${tfk("graphHiddenMore", { count: data.hidden })}</div>`}

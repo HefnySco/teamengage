@@ -284,10 +284,10 @@ describe("Graph size selector (TE-0882)", () => {
     await settle();
 
     await choose(host, "350");
-    expect(paths.at(-1)).toBe("/api/graph?max=350");
+    expect(paths.at(-1)).toBe("/api/graph/data?max=350");
 
     await choose(host, "0");
-    expect(paths.at(-1)).toBe("/api/graph?max=all");
+    expect(paths.at(-1)).toBe("/api/graph/data?max=all");
     expect(paths.at(-1)).not.toMatch(/max=\d/);
   });
 
@@ -300,7 +300,7 @@ describe("Graph size selector (TE-0882)", () => {
     const host = mountGraph(paths);
     await settle();
     expect(String(sizeSelect(host).value)).toBe("350");
-    expect(paths[0]).toBe("/api/graph?max=350");
+    expect(paths[0]).toBe("/api/graph/data?max=350");
   });
 
   it("restores a saved full choice in the same tab", async () => {
@@ -312,7 +312,7 @@ describe("Graph size selector (TE-0882)", () => {
     const host = mountGraph(paths);
     await settle();
     expect(String(sizeSelect(host).value)).toBe("0");
-    expect(paths[0]).toBe("/api/graph?max=all");
+    expect(paths[0]).toBe("/api/graph/data?max=all");
     expect(paths[0]).not.toMatch(/max=\d/);
   });
 });
