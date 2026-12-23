@@ -2816,7 +2816,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         throw new ForbiddenError("mandate amend is human-only");
       }
       const { id } = IdParam.parse(req.params);
-      const body = (req.body ?? {}) as { scope?: unknown; powers?: unknown };
+      const body = (req.body ?? {}) as { scope?: unknown; powers?: unknown; dry_run?: unknown };
+      if (body.dry_run !== undefined && typeof body.dry_run !== "boolean") {
+        throw new ValidationError("mandate.dry_run must be a boolean");
+      }
       const input: { scope?: string; powers?: string[] } = {};
       if (body.scope !== undefined) {
         if (typeof body.scope !== "string") {
@@ -2834,11 +2837,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         input.powers = arr.map((x) => String(x).trim()).filter(Boolean);
       }
       const ops = opsFor(ctx, wsOf(req.query));
-      const m = ops.mandateAmend(id, input, {
-        session: "human",
-        machine: ops.store.machine,
-      });
-      return { mandate: m };
+      const outcome = ops.mandateAmend(
+        id,
+        input,
+        {
+          session: "human",
+          machine: ops.store.machine,
+        },
+        { dryRun: body.dry_run === true },
+      );
+      return {
+        mandate: outcome.mandate,
+        moves: outcome.moves,
+        refusals: outcome.refusals,
+        dry_run: outcome.dry_run,
+        amended: outcome.changed.map((m) => m.id),
+      };
     } catch (e) {
       return sendErr(reply, e);
     }

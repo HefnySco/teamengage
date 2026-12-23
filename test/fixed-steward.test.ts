@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,11 @@ import { registerApiRoutes } from "../src/daemon/api/api.js";
 import { startDaemon, type DaemonHandle } from "../src/daemon/server/server.js";
 import type { DaemonCtx } from "../src/daemon/server/context.js";
 import { MandateBook } from "../src/daemon/mandate/mandates.js";
+import {
+  matchesDispatchFilter,
+  parseDispatchFilter,
+  type RunItem,
+} from "../src/core/dispatch/selector.js";
 
 /**
  * TEO-0008 — fixed stewards end to end: daemon startup creates the three
@@ -75,7 +80,13 @@ beforeAll(async () => {
   plans = join(root, ".teamengage");
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   writeFileSync(join(plans, "workspace.yaml"), "name: ws\nprefix: WS\npacks: [teamengage]\n");
-  writeFileSync(join(plans, "items", "WS", "WS-0001.md"), itemText("WS-0001", "ready"));
+  for (const [id, status] of [
+    ["WS-0001", "ready"],
+    ["WS-0002", "ready"],
+    ["WS-0003", "in_review"],
+    ["WS-0004", "ready"],
+  ] as const)
+    writeFileSync(join(plans, "items", "WS", `${id}.md`), itemText(id, status));
 
   for (const args of [
     ["init", "-b", "main"],
@@ -127,6 +138,56 @@ async function showMandate(id: string): Promise<MandateWire> {
   const res = await get(`/api/mandates/${id}`);
   expect(res.status).toBe(200);
   return (await res.json()) as MandateWire;
+}
+
+interface AmendWire {
+  mandate: MandateWire;
+  moves?: Array<{ item: string; from: string; to: string; message: string }>;
+  refusals?: Array<{ item: string; steward: string; message: string }>;
+  dry_run?: boolean;
+}
+
+async function amendScope(slot: string, scope: string, dryRun = false): Promise<AmendWire> {
+  const m = await fixedSlot(slot);
+  const res = await post(`/api/mandates/${m.id}/amend`, {
+    scope,
+    ...(dryRun ? { dry_run: true } : {}),
+  });
+  expect(res.status).toBe(200);
+  return (await res.json()) as AmendWire;
+}
+
+async function resetFixedScopes(): Promise<void> {
+  for (const slot of ["light", "full", "custom"]) {
+    const m = await fixedSlot(slot);
+    if (m.scope !== "") await amendScope(slot, "");
+  }
+}
+
+/** Sweep the whole index with the mandate match: one fixed owner at most. */
+async function expectFixedScopesExclusive(): Promise<void> {
+  const itemsById = new Map<string, RunItem>();
+  for (const x of store.idx.items.values()) {
+    const meta = x.meta;
+    itemsById.set(meta.id.toUpperCase(), {
+      id: meta.id,
+      status: meta.status,
+      title: meta.title,
+      parent: meta.parent,
+      domains: meta.domains,
+    });
+  }
+  const fixed = await fixedMandates();
+  for (const [key, item] of itemsById) {
+    const owners: string[] = [];
+    for (const m of fixed) {
+      if (!m.scope.trim()) continue;
+      if (matchesDispatchFilter(parseDispatchFilter(m.scope), item, "work", itemsById)) {
+        owners.push(`${m.fixed}:${key}`);
+      }
+    }
+    expect(owners.length, `${key} owners: ${owners.join(", ")}`).toBeLessThanOrEqual(1);
+  }
 }
 
 describe("fixed steward records (TEO-0008)", () => {
@@ -242,5 +303,98 @@ describe("fixed steward records (TEO-0008)", () => {
     const res = await post(`/api/mandates/${mandate.id}/amend`, { scope: "" });
     expect(res.status).toBe(403);
     expect(await errText(res)).toContain("not a fixed steward");
+  });
+
+  describe("exclusive scope amend (TEO-0009)", () => {
+    beforeEach(async () => {
+      await resetFixedScopes();
+    });
+
+    it("moves an explicitly named item, excludes it on the old steward, and writes both histories", async () => {
+      await amendScope("light", "*:ready");
+      const lightBefore = await fixedSlot("light");
+      const fullBefore = await fixedSlot("full");
+
+      const body = await amendScope("full", "WS-0001");
+      expect(body.moves?.map((m) => m.message)).toContain("moved WS-0001 from light to full");
+      expect((await fixedSlot("light")).scope).toBe("*:ready, -WS-0001");
+      expect((await fixedSlot("full")).scope).toBe("WS-0001");
+
+      const lightAfter = await showMandate(lightBefore.id);
+      const fullAfter = await showMandate(fullBefore.id);
+      expect(lightAfter.history?.length).toBe((lightBefore.history?.length ?? 0) + 1);
+      expect(fullAfter.history?.length).toBe((fullBefore.history?.length ?? 0) + 1);
+      expect(lightAfter.history?.at(-1)?.old_value).toBe("*:ready");
+      expect(lightAfter.history?.at(-1)?.new_value).toBe("*:ready, -WS-0001");
+      expect(fullAfter.history?.at(-1)?.old_value).toBe("");
+      expect(fullAfter.history?.at(-1)?.new_value).toBe("WS-0001");
+      await expectFixedScopesExclusive();
+    });
+
+    it("refuses a pattern that covers items another fixed steward covers, naming each item and steward", async () => {
+      await amendScope("light", "*:ready");
+      const lightBefore = await fixedSlot("light");
+      const fullBefore = await fixedSlot("full");
+
+      const res = await post(`/api/mandates/${fullBefore.id}/amend`, { scope: "WS-*:ready" });
+      expect(res.status).toBe(400);
+      const text = await errText(res);
+      for (const id of ["WS-0001", "WS-0002", "WS-0004"]) {
+        expect(text).toContain(id);
+        expect(text).toContain("light");
+      }
+      expect((await showMandate(lightBefore.id)).scope).toBe(lightBefore.scope);
+      expect((await showMandate(fullBefore.id)).scope).toBe(fullBefore.scope);
+      expect((await showMandate(lightBefore.id)).history?.length).toBe(lightBefore.history?.length ?? 0);
+      expect((await showMandate(fullBefore.id)).history?.length).toBe(fullBefore.history?.length ?? 0);
+    });
+
+    it("removes the matching exclusion when the explicit id leaves the other steward", async () => {
+      await amendScope("light", "*:ready");
+      await amendScope("full", "WS-0001");
+      const lightBefore = await fixedSlot("light");
+      const fullBefore = await fixedSlot("full");
+
+      await amendScope("full", "");
+      expect((await fixedSlot("light")).scope).toBe("*:ready");
+      expect((await fixedSlot("full")).scope).toBe("");
+      const lightAfter = await showMandate(lightBefore.id);
+      const fullAfter = await showMandate(fullBefore.id);
+      expect(lightAfter.history?.length).toBe((lightBefore.history?.length ?? 0) + 1);
+      expect(fullAfter.history?.length).toBe((fullBefore.history?.length ?? 0) + 1);
+      await expectFixedScopesExclusive();
+    });
+
+    it("dry_run reports a move without writing scope or history", async () => {
+      await amendScope("light", "*:ready");
+      const lightBefore = await fixedSlot("light");
+      const fullBefore = await fixedSlot("full");
+
+      const body = await amendScope("full", "WS-0001", true);
+      expect(body.dry_run).toBe(true);
+      expect(body.moves?.map((m) => m.message)).toContain("moved WS-0001 from light to full");
+      expect(body.mandate.scope).toBe("WS-0001");
+      expect((await showMandate(lightBefore.id)).scope).toBe(lightBefore.scope);
+      expect((await showMandate(fullBefore.id)).scope).toBe(fullBefore.scope);
+      expect((await showMandate(lightBefore.id)).history?.length).toBe(lightBefore.history?.length ?? 0);
+      expect((await showMandate(fullBefore.id)).history?.length).toBe(fullBefore.history?.length ?? 0);
+    });
+
+    it("dry_run reports pattern refusals without writing scope or history", async () => {
+      await amendScope("light", "*:ready");
+      const lightBefore = await fixedSlot("light");
+      const fullBefore = await fixedSlot("full");
+
+      const body = await amendScope("full", "WS-*:ready", true);
+      expect(body.dry_run).toBe(true);
+      expect(body.refusals?.map((r) => r.item)).toEqual(
+        expect.arrayContaining(["WS-0001", "WS-0002", "WS-0004"]),
+      );
+      expect(body.refusals?.every((r) => r.steward === "light")).toBe(true);
+      expect((await showMandate(lightBefore.id)).scope).toBe(lightBefore.scope);
+      expect((await showMandate(fullBefore.id)).scope).toBe(fullBefore.scope);
+      expect((await showMandate(lightBefore.id)).history?.length).toBe(lightBefore.history?.length ?? 0);
+      expect((await showMandate(fullBefore.id)).history?.length).toBe(fullBefore.history?.length ?? 0);
+    });
   });
 });

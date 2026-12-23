@@ -159,15 +159,14 @@ export class MandateBook {
   }
 
   /**
-   * Amend a fixed steward. Scope validation against the selector grammar is
-   * the caller's (ops) part; the record owns the slot rules and the audit
-   * write. Every accepted amend appends one entry per changed field.
+   * Validate one fixed-steward amend without writing it. Ops uses this for
+   * dry runs and for the exclusivity check, which must finish before any
+   * mandate file changes.
    */
-  amend(
+  validateAmend(
     id: string,
     input: { scope?: string; powers?: string[] },
-    by: MandateActor,
-  ): Mandate {
+  ): { mandate: Mandate; scope?: string; powers?: Mandate["powers"] } {
     const m = this.require(id);
     if (m.fixed === undefined) {
       throw new ForbiddenError(`mandate ${m.id} is not a fixed steward — amend changes fixed stewards only`);
@@ -185,6 +184,24 @@ export class MandateBook {
       }
       powers = mandatePowerList(input.powers);
     }
+    return {
+      mandate: m,
+      ...(scope !== undefined ? { scope } : {}),
+      ...(powers !== undefined ? { powers } : {}),
+    };
+  }
+
+  /**
+   * Amend a fixed steward. Scope validation against the selector grammar is
+   * the caller's (ops) part; the record owns the slot rules and the audit
+   * write. Every accepted amend appends one entry per changed field.
+   */
+  amend(
+    id: string,
+    input: { scope?: string; powers?: string[] },
+    by: MandateActor,
+  ): Mandate {
+    const { mandate: m, scope, powers } = this.validateAmend(id, input);
     const at = this.clock.iso();
     const additions: MandateHistoryEntry[] = [];
     const next: Mandate = { ...m };

@@ -201,6 +201,12 @@ import { isAutomaticItemBlock } from "../../core/dispatch/item-block.js";
 import { selectionMatchesReviewerSession } from "../../core/model/reviewer-selection.js";
 import { MandateBook } from "../mandate/mandates.js";
 import {
+  planExclusiveStewardAmend,
+  type ExclusiveMove,
+  type ExclusiveRefusal,
+  type ExclusiveSteward,
+} from "../mandate/exclusive.js";
+import {
   mandateBudgetBreach,
   mandateRefusal,
   type Mandate,
@@ -1469,6 +1475,16 @@ function stewardDecisionRow(e: Event): StewardDecisionRow {
  * annotation would bump the version and stale live advice).
  */
 const POLICY_REFUSALS_LOGGED = new Set<string>();
+
+/** What one fixed-steward amend did — or would do on a dry run. */
+export interface MandateAmendOutcome {
+  mandate: Mandate;
+  moves: ExclusiveMove[];
+  refusals: ExclusiveRefusal[];
+  /** every mandate record written by a real amend; empty on dry_run */
+  changed: Mandate[];
+  dry_run: boolean;
+}
 
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
@@ -3580,18 +3596,81 @@ export class WorkspaceOps {
   /**
    * Amend a fixed steward. The empty scope is valid here — it turns the
    * steward off — but a non-empty one must parse before the record writes.
+   * TEO-0009: fixed scopes are exclusive. Exact item ids move by adding a
+   * negated clause to every other fixed steward that covers the item; an
+   * overlap a pattern would create refuses the whole amend before any write.
    */
   mandateAmend(
     id: string,
     input: { scope?: string; powers?: string[] },
     by: { session: string; machine: string },
-  ): Mandate {
-    if (input.scope !== undefined && input.scope.trim() !== "") {
-      parseDispatchFilter(input.scope.trim());
+    opts: { dryRun?: boolean } = {},
+  ): MandateAmendOutcome {
+    const dryRun = opts.dryRun === true;
+    const validated = this.mandates.validateAmend(id, input);
+    const projected: Mandate = {
+      ...validated.mandate,
+      ...(validated.scope !== undefined ? { scope: validated.scope } : {}),
+      ...(validated.powers !== undefined ? { powers: validated.powers } : {}),
+    };
+
+    if (validated.scope === undefined) {
+      if (dryRun) {
+        return { mandate: projected, moves: [], refusals: [], changed: [], dry_run: true };
+      }
+      const m = this.mandates.amend(id, input, by);
+      this.commitMandateFilesSync([m.id], `te: amend mandate ${m.id}`);
+      return { mandate: m, moves: [], refusals: [], changed: [m], dry_run: false };
     }
-    const m = this.mandates.amend(id, input, by);
-    this.commitMandateFilesSync([m.id], `te: amend mandate ${m.id}`);
-    return m;
+
+    if (validated.scope !== "") parseDispatchFilter(validated.scope);
+    const stewards: ExclusiveSteward[] = [];
+    for (const m of this.mandates.list()) {
+      if (m.fixed !== undefined) stewards.push({ id: m.id, fixed: m.fixed, scope: m.scope });
+    }
+    const items = [...this.index.items.values()].map((it) => this.mandateRunItem(it));
+    const plan = planExclusiveStewardAmend({
+      target: { id: validated.mandate.id, fixed: validated.mandate.fixed!, scope: validated.mandate.scope },
+      stewards,
+      scope: validated.scope,
+      items,
+    });
+    if (plan.refusals.length && !dryRun) {
+      const text = plan.refusals.map((r) => r.message).join("; ");
+      throw new ValidationError(`mandate amend refused — ${text}`, {
+        refusals: plan.refusals,
+        moves: plan.moves,
+      });
+    }
+    if (dryRun) {
+      return {
+        mandate: projected,
+        moves: plan.moves,
+        refusals: plan.refusals,
+        changed: [],
+        dry_run: true,
+      };
+    }
+
+    const targetWritten = this.mandates.amend(id, input, by);
+    const changed = [targetWritten];
+    for (const steward of stewards) {
+      if (steward.id === targetWritten.id) continue;
+      const nextScope = plan.changedScopes[steward.id];
+      if (nextScope === undefined) continue;
+      changed.push(this.mandates.amend(steward.id, { scope: nextScope }, by));
+    }
+    this.commitMandateFilesSync(
+      [...new Set(changed.map((m) => m.id))],
+      `te: amend mandate ${targetWritten.id}`,
+    );
+    return {
+      mandate: targetWritten,
+      moves: plan.moves,
+      refusals: [],
+      changed,
+      dry_run: false,
+    };
   }
 
   mandateConfirm(id: string): Mandate {
