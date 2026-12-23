@@ -140,11 +140,13 @@ import {
   CLAIMABLE_TYPES,
   DEFAULT_TYPE,
   DEPENDENCY_ACCEPTANCE_STATUSES,
+  DEPENDS_FIELD,
   DISCUSSION_TYPE,
   DONE_STATUS,
   DRAFT_STATUS,
   DROPPED_STATUS,
   FEATURE_TYPE,
+  FOUND_BY_FIELD,
   HOLD_ACTION,
   IDEA_TYPE,
   PASSED_TEXT,
@@ -201,7 +203,7 @@ import { isAutomaticItemBlock } from "../../core/dispatch/item-block.js";
 import { selectionMatchesReviewerSession } from "../../core/model/reviewer-selection.js";
 import { MandateBook } from "../mandate/mandates.js";
 import { BatchBook } from "../batch/batches.js";
-import type { Batch, BatchProposal } from "../../core/batch/batch.js";
+import type { Batch, BatchMember, BatchProposal } from "../../core/batch/batch.js";
 import {
   planExclusiveStewardAmend,
   type ExclusiveMove,
@@ -3837,6 +3839,168 @@ export class WorkspaceOps {
   /** open (or an unwanted proposal) → closed, the reason recorded. */
   batchClose(id: string, reason: string | undefined, by: { session: string; machine: string }): Batch {
     return this.batches.close(id, reason, by);
+  }
+
+  /** The batch actor record for the write that triggered growth. */
+  private batchGrowthActor(actor: Session | "human" | "daemon"): { session: string; machine: string } {
+    const who = this.actorFor(actor);
+    return { session: who.session, machine: who.machine };
+  }
+
+  /** A local item a batch-growth ref names; cross-workspace refs never join a batch here. */
+  private batchGrowthItem(ref: string): IndexedItem | undefined {
+    try {
+      const parsed = parseItemRef(ref);
+      if (parsed.workspace) return undefined;
+      return this.index.getInsensitive(parsed.id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * TEO-0016: may this item join by growth? It must be claimable work —
+   * never a plan, source or delivery — and it must have been created after
+   * the batch opened. Items without a created stamp cannot prove that, so
+   * they stay out.
+   */
+  private batchGrowthEligible(item: IndexedItem, batch: Batch): boolean {
+    const pack = this.index.packOf(item) ?? PACK;
+    if (typeSpec(pack, item.meta.type)?.claimable !== true) return false;
+    const openedAt = Date.parse(batch.confirmed_at ?? "");
+    const createdAt = Date.parse(item.meta.created ?? "");
+    if (Number.isNaN(openedAt) || Number.isNaN(createdAt)) return false;
+    return createdAt > openedAt;
+  }
+
+  /**
+   * The current growth closure candidates. found_by names the member whose
+   * work found the item; depends_on runs the other way — the member needs
+   * the named item. When several members point at one item the shallowest
+   * source wins; a tie prefers the found_by reason, then the earlier seat.
+   */
+  private batchGrowthCandidates(batch: Batch): Array<{
+    item: IndexedItem;
+    source: BatchMember;
+    reason: string;
+    causeRank: number;
+    order: number;
+  }> {
+    type Candidate = {
+      item: IndexedItem;
+      source: BatchMember;
+      reason: string;
+      causeRank: number;
+      order: number;
+    };
+    const members = new Map<string, { member: BatchMember; order: number }>();
+    batch.members.forEach((member, order) => members.set(member.id.toUpperCase(), { member, order }));
+    const held = new Set(batch.held.map((h) => h.id.toUpperCase()));
+    const candidates = new Map<string, Candidate>();
+    const consider = (
+      item: IndexedItem | undefined,
+      source: BatchMember,
+      reason: string,
+      causeRank: number,
+      order: number,
+    ) => {
+      if (!item || !this.batchGrowthEligible(item, batch)) return;
+      const key = item.meta.id.toUpperCase();
+      if (members.has(key) || held.has(key)) return;
+      const existing = candidates.get(key);
+      const better =
+        !existing ||
+        source.depth < existing.source.depth ||
+        (source.depth === existing.source.depth &&
+          (causeRank < existing.causeRank || (causeRank === existing.causeRank && order < existing.order)));
+      if (better) candidates.set(key, { item, source, reason, causeRank, order });
+    };
+
+    const refsOf = (item: IndexedItem, field: string): string[] => {
+      const value = (item.meta as unknown as Record<string, unknown>)[field];
+      return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
+    };
+    const items = [...this.index.items.values()].sort((a, b) => compareIds(a.meta.id, b.meta.id));
+    for (const item of items) {
+      if (!this.batchGrowthEligible(item, batch)) continue;
+      for (const ref of refsOf(item, FOUND_BY_FIELD)) {
+        const sourceItem = this.batchGrowthItem(ref);
+        const source = sourceItem ? members.get(sourceItem.meta.id.toUpperCase()) : undefined;
+        if (!source) continue;
+        consider(item, source.member, `found by ${source.member.id}`, 0, source.order);
+      }
+    }
+    batch.members.forEach((member, order) => {
+      const sourceItem = this.index.getInsensitive(member.id);
+      if (!sourceItem) return;
+      for (const ref of refsOf(sourceItem, DEPENDS_FIELD)) {
+        consider(this.batchGrowthItem(ref), member, `needed by ${member.id}`, 1, order);
+      }
+    });
+    return [...candidates.values()].sort(
+      (a, b) => a.source.depth - b.source.depth || compareIds(a.item.meta.id, b.item.meta.id) || a.order - b.order,
+    );
+  }
+
+  /**
+   * Put the waits-for-the-human mark on an item the growth limit held.
+   * The open question is the mark the inbox and the dispatcher already
+   * understand; the batch id is in its text. An existing question is never
+   * overwritten — the Log line still names the batch there.
+   */
+  private async batchGrowthMarkHeld(itemId: string, batch: Batch, reason: string): Promise<void> {
+    const at = this.clock.iso();
+    const question = {
+      text: `Batch ${batch.id} holds this item: ${reason}.`,
+      context: "The item stays outside the batch until the human decides.",
+      asked_by: "daemon",
+      asked_at: at,
+    };
+    await this.store.annotate(itemId, {
+      heading: "Log",
+      lines: [`- batch ${batch.id} growth hold: ${reason}`],
+      metaPatch: (current) => (current.question ? {} : { question }),
+      actor: this.daemonActor(),
+    });
+  }
+
+  /**
+   * TEO-0016: grow the open batch after a write. Each pass joins every
+   * candidate the current members point at, then rescans because a new
+   * member can be the source of the next one — the transitive chain. The
+   * book refuses a duplicate or a closed batch, so the scan keys members
+   * and held items before every write. No open batch means no growth.
+   */
+  private async batchGrowthSweep(actor: Session | "human" | "daemon"): Promise<void> {
+    const by = this.batchGrowthActor(actor);
+    for (let round = 0; round < 1000; round++) {
+      const batch = this.batches.open();
+      if (!batch) return;
+      const candidates = this.batchGrowthCandidates(batch);
+      if (!candidates.length) return;
+      let changed = false;
+      for (const candidate of candidates) {
+        const live = this.batches.open();
+        if (!live || live.id !== batch.id) break;
+        const key = candidate.item.meta.id.toUpperCase();
+        if (
+          live.members.some((m) => m.id.toUpperCase() === key) ||
+          live.held.some((h) => h.id.toUpperCase() === key)
+        ) {
+          continue;
+        }
+        const grown = this.batches.grow(
+          live.id,
+          { id: candidate.item.meta.id, reason: candidate.reason, source: candidate.source.id },
+          by,
+        );
+        changed = true;
+        if (grown.outcome === "held" && grown.holdReason) {
+          await this.batchGrowthMarkHeld(candidate.item.meta.id, grown.batch, grown.holdReason);
+        }
+      }
+      if (!changed) return;
+    }
   }
 
   /**
@@ -10918,6 +11082,9 @@ export class WorkspaceOps {
       }
       if (!warn && !push.pushed && push.reason) warn = `items kept local — ${push.reason}`;
     }
+    // TEO-0016: with the final ids in the index, the open batch takes its
+    // growth closure — found_by first, then the members' depends_on edges.
+    await this.batchGrowthSweep(actor);
     // GF3: a graphify blast-radius hint per item — files the touched code
     // reaches that its Touches do not name. A hint only; it never refuses.
     const impact = await this.graphifyProposeHints(enriched, ids);
@@ -15490,6 +15657,8 @@ export class WorkspaceOps {
     // domains into the stored set after the write, while the index's
     // resolved_apps reflects the new Touches. Add only, never remove.
     await this.syncAppDomains(id);
+    // TEO-0016: a new depends_on edge of a batch member grows the batch.
+    if (change.depends_on !== undefined) await this.batchGrowthSweep(actor);
     return warning ? { ...r, warnings: [warning] } : r;
   }
 
@@ -15504,7 +15673,10 @@ export class WorkspaceOps {
       this.shapeRefResolver(),
       `setDepends ${id}`,
     );
-    return this.store.setDepends(id, dependsOn, this.actorFor("human"));
+    const r = await this.store.setDepends(id, dependsOn, this.actorFor("human"));
+    // TEO-0016: a new depends_on edge of a batch member grows the batch.
+    await this.batchGrowthSweep("human");
+    return r;
   }
 
   /** Human: replace an item's relates (any status). Reference-only refs checked here. */

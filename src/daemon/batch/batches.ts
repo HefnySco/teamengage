@@ -4,7 +4,10 @@ import { allocateId, compareIds } from "../../core/address/refs.js";
 import type { Clock } from "../../core/clock/clock.js";
 import {
   BATCH_ACTION_ADD,
+  BATCH_ACTION_HOLD,
+  BATCH_ACTION_JOIN,
   BATCH_ACTION_REMOVE,
+  BATCH_KIND_GROWN,
   BATCH_KIND_SEED,
   BATCH_STATE_CLOSED,
   BATCH_STATE_OPEN,
@@ -223,6 +226,80 @@ export class BatchBook {
     };
     this.write(next);
     return next;
+  }
+
+  /**
+   * TEO-0016: the growth rule adds one member, or holds it when a limit
+   * stops it. Only an open batch grows — a proposed batch has no run yet
+   * and a closed batch is part of the record. The ops layer decides why
+   * the item belongs; the book owns the depth, the max_grown/max_depth
+   * guards, the held row and the join/hold history entry.
+   */
+  grow(
+    id: string,
+    input: { id: string; reason: string; source: string },
+    by: BatchActor,
+  ): { batch: Batch; outcome: "joined" | "held"; depth: number; holdReason?: string } {
+    const b = this.require(id);
+    if (b.state !== BATCH_STATE_OPEN) {
+      throw new ConflictError(`batch ${b.id} is ${b.state} — only an open batch grows`);
+    }
+    const itemId = input.id.trim();
+    const reason = input.reason.trim();
+    if (!reason) throw new ValidationError(`batch grown member ${itemId} needs a reason`);
+    const key = itemId.toUpperCase();
+    if (b.members.some((m) => m.id.toUpperCase() === key)) {
+      throw new ConflictError(`batch ${b.id} already holds ${itemId}`);
+    }
+    if (b.held.some((h) => h.id.toUpperCase() === key)) {
+      throw new ConflictError(`batch ${b.id} already holds ${itemId} in its held list`);
+    }
+    const sourceKey = input.source.trim().toUpperCase();
+    const source = b.members.find((m) => m.id.toUpperCase() === sourceKey);
+    if (!source) {
+      throw new ValidationError(`batch ${b.id} growth source ${input.source.trim()} is not a member`);
+    }
+    const depth = source.depth + 1;
+    let holdReason: string | undefined;
+    if (depth > b.limits.max_depth) {
+      holdReason = `depth ${depth} is above max_depth ${b.limits.max_depth}`;
+    } else if (b.members.filter((m) => m.kind === BATCH_KIND_GROWN).length >= b.limits.max_grown) {
+      holdReason = `max_grown ${b.limits.max_grown} is full`;
+    }
+    const actor = this.actor(by);
+    const at = this.clock.iso();
+    const historyEntry = {
+      action: holdReason ? BATCH_ACTION_HOLD : BATCH_ACTION_JOIN,
+      member: itemId,
+      kind: BATCH_KIND_GROWN,
+      reason: holdReason ?? reason,
+      actor,
+      at,
+    };
+    const next: Batch = holdReason
+      ? {
+          ...b,
+          held: [...b.held, { id: itemId, reason: holdReason, source: source.id, depth, actor, at }],
+          history: [...b.history, historyEntry],
+        }
+      : {
+          ...b,
+          members: [
+            ...b.members,
+            {
+              id: itemId,
+              kind: BATCH_KIND_GROWN,
+              reason,
+              source: source.id,
+              depth,
+              added_by: actor,
+              added_at: at,
+            },
+          ],
+          history: [...b.history, historyEntry],
+        };
+    this.write(next);
+    return { batch: next, outcome: holdReason ? "held" : "joined", depth, ...(holdReason ? { holdReason } : {}) };
   }
 
   /**
