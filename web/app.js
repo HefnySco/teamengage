@@ -8,6 +8,7 @@ import {
 } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import { taskSheet, TaskSheet, ReviewActions, documentBodyText } from "./task-sheet.js";
+import { CanvasGraph } from "./graph-canvas.js";
 import * as pack from "./pack.js";
 import { firstView, readNavPref, readViewPref, taskWorkspacePack, writeNavPref, writeViewPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
@@ -5722,6 +5723,24 @@ const Graph = ({ onOpen, id }) => {
   const [titles, setTitles] = useState({}); // id → full title, for compact-node tooltips
   const [count, setCount] = useState(null);
   const [graphWarning, setGraphWarning] = useState("");
+  // the renderer choice is manual in TE-0886 and remembered in this tab;
+  // TE-0887 adds the large-graph default on top of the same choice
+  const [renderer, setRendererState] = useState(() => {
+    try {
+      return sessionStorage.getItem("te.graph.renderer") === "canvas" ? "canvas" : "mermaid";
+    } catch {
+      return "mermaid";
+    }
+  });
+  const [graphData, setGraphData] = useState(null);
+  const chooseRenderer = (next) => {
+    setRendererState(next);
+    try {
+      sessionStorage.setItem("te.graph.renderer", next);
+    } catch {
+      /* not remembered */
+    }
+  };
   const MERMAID_TEXT_LIMIT = 250000; // bounded maxTextSize — Mermaid counts every source character
 
   // scope zoom: { id, depth } — the graph becomes the node's neighbourhood,
@@ -5787,8 +5806,33 @@ const Graph = ({ onOpen, id }) => {
     if (applied.max !== 80) p.set("max", applied.max ? String(applied.max) : "all");
     const qs = p.toString();
     let live = true;
-    api(`/api/graph${qs ? "?" + qs : ""}`).then(async (r) => {
+    const path = `${renderer === "canvas" ? "/api/graph/data" : "/api/graph"}${qs ? "?" + qs : ""}`;
+    api(path).then(async (r) => {
       if (!live) return;
+      if (renderer === "canvas") {
+        // /api/graph/data carries the same query result without the Mermaid
+        // text step; rebuild the small decoration maps the shared toolbar reads
+        const nodes = Array.isArray(r.nodes) ? r.nodes : [];
+        const edges = Array.isArray(r.edges) ? r.edges : [];
+        const nextKinds = {};
+        const nextTiers = {};
+        const nextTitles = {};
+        for (const node of nodes) {
+          nextKinds[node.id] = node.kind;
+          if (node.tier) nextTiers[node.id] = node.tier;
+          nextTitles[node.id] = node.title;
+        }
+        setSrc("");
+        setSvg("");
+        setGraphWarning("");
+        setGraphData({ ...r, nodes, edges });
+        setCount(r.count ?? null);
+        setKinds(nextKinds);
+        setTiers(nextTiers);
+        setTitles(nextTitles);
+        return;
+      }
+      setGraphData(null);
       const source = r.mermaid ?? "";
       setSrc(source);
       setCount(r.count ?? null);
@@ -5826,15 +5870,17 @@ const Graph = ({ onOpen, id }) => {
     return () => {
       live = false;
     };
-  }, [applied, id, focus, tick]);
+  }, [applied, id, focus, tick, renderer]);
   // drafts currently on screen → approve buttons in the corner panel;
   // node ids in the mermaid source look like GL_0013 — the shared item
   // store answers what ?status=draft used to fetch (TE-0567)
   const drafts = useMemo(() => {
-    const shown = new Set([...src.matchAll(/[A-Z][A-Z0-9]*_\d+/g)].map((m) => m[0].replace("_", "-")));
+    const shown = renderer === "canvas"
+      ? new Set((graphData?.nodes ?? []).map((n) => n.id))
+      : new Set([...src.matchAll(/[A-Z][A-Z0-9]*_\d+/g)].map((m) => m[0].replace("_", "-")));
     if (!shown.size || !pool) return [];
     return pool.filter((i) => i.status === S.draft && shown.has(i.id));
-  }, [src, pool]);
+  }, [src, pool, renderer, graphData]);
   const act = async (itemId, action, body) => {
     await post(`/api/items/${itemId}/${action}`, body).catch((e) => toast(e.message));
     setApplied((a) => ({ ...a })); // refetch — the node redraws / drops off the filter
@@ -5964,6 +6010,12 @@ const Graph = ({ onOpen, id }) => {
       <${SmartSearch} refresh=${refresh} query=${f.q} onQuery=${onQuery}
         pool=${pool ?? []}
         style=${{ maxWidth: "22rem" }} placeholder="search id, title, project, file… · @agent #domain is:flag" />
+      <span class="btn-group btn-group-sm graph-renderer" role="group" title=${tk("graphRenderer")}>
+        <button type="button" class=${`btn ${renderer === "mermaid" ? "btn-secondary" : "btn-outline-secondary"}`} aria-pressed=${renderer === "mermaid"}
+          onClick=${() => chooseRenderer("mermaid")}>${tk("graphRendererMermaid")}</button>
+        <button type="button" class=${`btn ${renderer === "canvas" ? "btn-secondary" : "btn-outline-secondary"}`} aria-pressed=${renderer === "canvas"}
+          onClick=${() => chooseRenderer("canvas")}>${tk("graphRendererCanvas")}</button>
+      </span>
       ${id && html`<span class="badge text-bg-secondary" title="graph scoped to this plan and its parts">
         plan ${id} <a href="#/graph" class="text-reset ms-1 text-decoration-none" title="back to the full graph">×</a></span>`}
       ${focus && html`
@@ -6005,13 +6057,13 @@ const Graph = ({ onOpen, id }) => {
     </div>
     <div class="graph-wrap">
       ${graphWarning && html`<div class="alert alert-warning small py-2 px-3 graph-warning" role="alert">${graphWarning}</div>`}
-      <div class="graph-tools btn-group btn-group-sm">
+      ${renderer === "mermaid" && html`<div class="graph-tools btn-group btn-group-sm">
         <button class="btn btn-outline-secondary bg-body" title="zoom out" disabled=${zoom <= ZOOM_MIN}
           onClick=${() => applyZoom(Math.max(ZOOM_MIN, +(zoomRef.current / 1.25).toFixed(2)))}>−</button>
         <button class="btn btn-outline-secondary bg-body" title="reset zoom" onClick=${() => applyZoom(1)}>${Math.round(zoom * 100)}%</button>
         <button class="btn btn-outline-secondary bg-body" title="zoom in" disabled=${zoom >= ZOOM_MAX}
           onClick=${() => applyZoom(Math.min(ZOOM_MAX, +(zoomRef.current * 1.25).toFixed(2)))}>+</button>
-      </div>
+      </div>`}
       ${drafts.length > 0 && html`
         <div class="graph-drafts card py-1 px-2">
           <div class="small text-secondary">drafts</div>
@@ -6023,28 +6075,34 @@ const Graph = ({ onOpen, id }) => {
             </div>`)}
           ${drafts.length > 10 && html`<div class="small text-secondary">+${drafts.length - 10} more</div>`}
         </div>`}
-      <${MiniMap} view=${viewRef} svg=${svg} zoom=${zoom} />
-      <div ref=${viewRef} class="card card-body graph-view" style=${{ "--zoom": zoom }}
-        onPointerDown=${panStart} onPointerMove=${panMove} onPointerUp=${panEnd} onPointerCancel=${panEnd}
-        onWheel=${wheelZoom}
-        onClick=${(e) => {
-          if (Date.now() < panSuppressUntil.current) return;
-          // pointer capture retargets click at the view — hit-test the node actually under the pointer
-          const nid = nodeAt(e);
-          if (!nid) return;
-          if (e.ctrlKey || e.metaKey) focusOn(nid);
-          else onOpen(nid);
-        }}
-        onAuxClick=${(e) => {
-          if (e.button !== 1 || Date.now() < panSuppressUntil.current) return;
-          e.preventDefault();
-          const nid = nodeAt(e);
-          if (nid) focusOn(nid);
-        }}>
-        <div ref=${svgBox} class="graph-zoom" dangerouslySetInnerHTML=${{ __html: svg }} />
-      </div>
+      ${renderer === "mermaid" && html`<${MiniMap} view=${viewRef} svg=${svg} zoom=${zoom} />`}
+      ${renderer === "mermaid" ? html`
+        <div ref=${viewRef} class="card card-body graph-view" style=${{ "--zoom": zoom }}
+          onPointerDown=${panStart} onPointerMove=${panMove} onPointerUp=${panEnd} onPointerCancel=${panEnd}
+          onWheel=${wheelZoom}
+          onClick=${(e) => {
+            if (Date.now() < panSuppressUntil.current) return;
+            // pointer capture retargets click at the view — hit-test the node actually under the pointer
+            const nid = nodeAt(e);
+            if (!nid) return;
+            if (e.ctrlKey || e.metaKey) focusOn(nid);
+            else onOpen(nid);
+          }}
+          onAuxClick=${(e) => {
+            if (e.button !== 1 || Date.now() < panSuppressUntil.current) return;
+            e.preventDefault();
+            const nid = nodeAt(e);
+            if (nid) focusOn(nid);
+          }}>
+          <div ref=${svgBox} class="graph-zoom" dangerouslySetInnerHTML=${{ __html: svg }} />
+        </div>` : html`
+        <div class="card card-body graph-view graph-canvas-view">
+          ${graphData
+            ? html`<${CanvasGraph} data=${graphData} onOpen=${onOpen} onFocus=${focusOn} />`
+            : html`<div class="graph-canvas-loading small text-secondary">${tk("graphCanvasLoading")}</div>`}
+        </div>`}
     </div>
-    <details class="mt-2"><summary class="text-secondary">mermaid source</summary><pre class="card card-body small">${src}</pre></details>
+    ${renderer === "mermaid" && html`<details class="mt-2"><summary class="text-secondary">mermaid source</summary><pre class="card card-body small">${src}</pre></details>`}
   `;
 };
 

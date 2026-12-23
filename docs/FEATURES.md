@@ -396,7 +396,7 @@ MANUAL check for the human to run once with `te ui`.
 | `#/plans` | parity tests above · MANUAL: `te ui` → #/plans — each plan renders with its progress and children |
 | `#/ideas` | parity tests above · MANUAL: `te ui` → #/ideas — the idea table renders with state and progress |
 | `#/discussions` | parity tests above · MANUAL: `te ui` → #/discussions — the list renders and one discussion opens its transcript |
-| `#/graph` | parity tests above (the mermaid render it shows is covered: core/mermaid/mermaid.test.ts › "renders nodes, dep edges solid, parent edges dotted, classDefs") · MANUAL: `te ui` → #/graph — the dep graph renders |
+| `#/graph` — Mermaid/canvas renderer switch; canvas reads `GET /api/graph/data`, draws the same nodes and directed edges with status colours, and supports pan, wheel zoom, click-open and Ctrl/middle-click focus | parity tests above (the mermaid render it shows is covered: core/mermaid/mermaid.test.ts › "renders nodes, dep edges solid, parent edges dotted, classDefs") · test/graph-canvas.test.ts › layout and renderer-switch coverage · MANUAL: `te ui` → #/graph — switch between Mermaid and canvas |
 | `#/diagrams` | parity tests above (same mermaid coverage note) · MANUAL: `te ui` → #/diagrams — a diagram from an item body renders |
 | `#/activity` | parity tests above · MANUAL: `te ui` → #/activity — the event feed renders |
 | `#/metrics` | parity tests above · MANUAL: `te ui` → #/metrics — the scorecards render and a count drills into its item ids |

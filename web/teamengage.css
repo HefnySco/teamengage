@@ -904,6 +904,56 @@ details.sec > .sec-bd {
   cursor: grabbing !important;
   user-select: none;
 }
+/* cytoscape fills the graph card; it owns pan and wheel zoom itself */
+.graph-canvas-view {
+  overflow: hidden;
+  padding: 0;
+  cursor: grab;
+}
+.graph-canvas-box {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 20rem;
+}
+.graph-canvas {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+.graph-canvas-tip {
+  position: absolute;
+  z-index: 4;
+  display: none;
+  max-width: 24rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.35rem;
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  box-shadow: var(--bs-box-shadow-sm);
+  white-space: pre-line;
+  pointer-events: none;
+  font-size: 0.78rem;
+}
+.graph-canvas-hidden {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.55rem;
+  z-index: 3;
+  padding: 0.2rem 0.45rem;
+  border-radius: 0.35rem;
+  background: color-mix(in srgb, var(--bs-body-bg) 88%, transparent);
+  color: var(--bs-secondary-color);
+  border: 1px solid var(--bs-border-color);
+}
+.graph-canvas-empty,
+.graph-canvas-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
 /* minimap under the zoom tools: whole-graph overview + the visible window */
 .graph-mini {
   position: absolute;
