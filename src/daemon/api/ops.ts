@@ -209,10 +209,12 @@ import { MandateBook } from "../mandate/mandates.js";
 import { BatchBook } from "../batch/batches.js";
 import {
   BATCH_ACTION_REMOVE,
+  BATCH_KIND_GROWN,
   type Batch,
   type BatchMember,
   type BatchProposal,
 } from "../../core/batch/batch.js";
+import { batchNightScopeUsesOpenBatch } from "../batch/night.js";
 import {
   planExclusiveStewardAmend,
   type ExclusiveMove,
@@ -222,6 +224,7 @@ import {
 import {
   MANDATE_ESCALATE_ALL,
   mandateBudgetBreach,
+  mandatePowerList,
   mandateRefusal,
   type Mandate,
   type MandateBudget,
@@ -3512,6 +3515,75 @@ export class WorkspaceOps {
     return overlap;
   }
 
+  /** TEO-0018: the open batch a custom steward's dynamic batch scope drives. */
+  private batchNightMandateBatch(mandate: Mandate): Batch | undefined {
+    if (mandate.fixed !== "custom") return undefined;
+    if (!batchNightScopeUsesOpenBatch(mandate.scope)) return undefined;
+    return this.batches.open();
+  }
+
+  /**
+   * TEO-0018: is the item inside the dependency closure of any batch member?
+   * depends_on points from a member at the work it needs; the walk is local,
+   * cycle-safe and transitive, so a grown dependency-of-a dependency counts.
+   */
+  private batchNightDependencyOfMember(batch: Batch, itemId: string): boolean {
+    const want = itemId.toUpperCase();
+    const refsOf = (id: string): string[] => {
+      const item = this.index.getInsensitive(id);
+      const value = item ? (item.meta as unknown as Record<string, unknown>)[DEPENDS_FIELD] : undefined;
+      return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
+    };
+    const localId = (ref: string): string | undefined => {
+      try {
+        const parsed = parseItemRef(ref);
+        return parsed.workspace ? undefined : parsed.id;
+      } catch {
+        return undefined;
+      }
+    };
+    const reaches = (start: string): boolean => {
+      const seen = new Set<string>();
+      const stack = [start];
+      while (stack.length) {
+        const current = stack.pop()!;
+        for (const ref of refsOf(current)) {
+          const id = localId(ref);
+          if (!id) continue;
+          const key = id.toUpperCase();
+          if (key === want) return true;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          stack.push(id);
+        }
+      }
+      return false;
+    };
+    return batch.members.some((member) => member.id.toUpperCase() !== want && reaches(member.id));
+  }
+
+  /**
+   * TEO-0018: why the night steward may not approve this grown draft, or null
+   * when it may. A #bug always counts; otherwise the draft must be inside a
+   * member's dependency closure. Every other grown draft keeps the human seat.
+   */
+  private batchNightGrownDraftBlock(batch: Batch, member: BatchMember, itemId: string): string | undefined {
+    if (member.kind !== BATCH_KIND_GROWN) return undefined;
+    const item = this.index.getInsensitive(itemId);
+    if (!item || item.meta.status !== DRAFT_STATUS) return undefined;
+    if (
+      isProblemType(item.meta.type) ||
+      (item.meta.domains ?? []).some((domain) => isProblemType(normalizeDomain(domain)))
+    ) {
+      return undefined;
+    }
+    if (this.batchNightDependencyOfMember(batch, item.meta.id)) return undefined;
+    return (
+      `batch ${batch.id} holds grown draft ${item.meta.id} for the human — ` +
+      `only a #bug or a dependency of a member may be approved under the night steward`
+    );
+  }
+
   /**
    * The kernel check every human-seat action carrying a mandate id passes
    * first (TE-0593): the mandate must exist, be active, grant the action's
@@ -3545,7 +3617,25 @@ export class WorkspaceOps {
       const owner = this.mandateScopeOwner(id);
       if (owner) refusal = `${refusal} — owner ${owner.id}`;
     }
+    const nightBatch = this.batchNightMandateBatch(m);
+    const nightMember = nightBatch?.members.find((member) => member.id.toUpperCase() === id.toUpperCase());
+    if (
+      nightBatch &&
+      !nightMember &&
+      !inScope &&
+      m.state === "active" &&
+      m.powers.includes(power) &&
+      !m.escalate.includes(MANDATE_ESCALATE_ALL) &&
+      !m.escalate.includes(power)
+    ) {
+      refusal = `batch ${nightBatch.id} does not hold ${id} — the night steward may act only on batch members`;
+    }
     if (refusal) throw new ForbiddenError(refusal);
+    if (nightBatch && !nightMember) {
+      throw new ForbiddenError(
+        `batch ${nightBatch.id} does not hold ${id} — the night steward may act only on batch members`,
+      );
+    }
     // TE-0798: human_only bars every mandate power on the item — the human's
     // own unmandated actions never reach this check
     const it = this.index.getInsensitive(id);
@@ -3557,6 +3647,10 @@ export class WorkspaceOps {
           `mandate ${m.id} cannot ${power} ${id} — policy ${this.policySourceText(policy)} sets autonomy human_only`,
         );
       }
+    }
+    if (nightBatch && nightMember && power === "approve") {
+      const grownBlock = this.batchNightGrownDraftBlock(nightBatch, nightMember, id);
+      if (grownBlock) throw new ForbiddenError(grownBlock);
     }
     const breach = mandateBudgetBreach(m, this.clock.now());
     if (breach !== null) {
@@ -3788,6 +3882,87 @@ export class WorkspaceOps {
     return batchMembershipsFromBatches(this.batches.list());
   }
 
+  /** TEO-0018: the fixed steward records, keyed by slot for the night sweep. */
+  batchNightFixedStewards(): Partial<Record<"light" | "full" | "custom", Mandate>> {
+    const out: Partial<Record<"light" | "full" | "custom", Mandate>> = {};
+    for (const mandate of this.mandates.list()) {
+      if (mandate.fixed !== undefined && out[mandate.fixed] === undefined) out[mandate.fixed] = mandate;
+    }
+    return out;
+  }
+
+  /**
+   * TEO-0018: the member ids one steward scope covers right now, in stored-id
+   * spelling. The scope match is the same mandate match every seat action uses,
+   * with batch membership injected.
+   */
+  batchNightCoveredMembers(scope: string, memberIds: readonly string[]): string[] {
+    if (!scope.trim() || !memberIds.length) return [];
+    let filter: ReturnType<typeof parseDispatchFilter>;
+    try {
+      filter = parseDispatchFilter(scope);
+    } catch {
+      return [];
+    }
+    const batchMemberships = this.batchMemberships();
+    const itemsById = new Map<string, RunItem>();
+    for (const item of this.index.items.values()) {
+      itemsById.set(item.meta.id.toUpperCase(), this.mandateRunItem(item, batchMemberships));
+    }
+    const covered: string[] = [];
+    for (const memberId of memberIds) {
+      const item = this.index.getInsensitive(memberId);
+      if (!item) continue;
+      try {
+        if (matchesDispatchFilter(filter, this.mandateRunItem(item, batchMemberships), "work", itemsById)) {
+          covered.push(item.meta.id);
+        }
+      } catch {
+        // an unreadable selector branch covers nothing, same as mandateInScope
+      }
+    }
+    return covered;
+  }
+
+  /**
+   * TEO-0018: write the night-managed fixed-steward values in one validated
+   * batch. This deliberately bypasses the human amend planner: the night
+   * itself computes the exact member exclusions and later restores the saved
+   * scopes byte for byte. Every write still goes through MandateBook.amend,
+   * so slot rules and history entries stay intact.
+   */
+  batchNightWriteMandates(
+    changes: Array<{ id: string; scope?: string; powers?: string[] }>,
+    by: { session: string; machine: string },
+  ): Mandate[] {
+    const validated = changes.map((change) => ({
+      change,
+      check: this.mandates.validateAmend(change.id, { scope: change.scope, powers: change.powers }),
+    }));
+    for (const entry of validated) {
+      if (entry.check.scope !== undefined && entry.check.scope !== "") parseDispatchFilter(entry.check.scope);
+    }
+    const written: Mandate[] = [];
+    for (const { check } of validated) {
+      const input: { scope?: string; powers?: string[] } = {};
+      if (check.scope !== undefined && check.scope !== check.mandate.scope) input.scope = check.scope;
+      if (check.powers !== undefined) {
+        const before = new Set(check.mandate.powers);
+        const same = check.powers.length === before.size && check.powers.every((power) => before.has(power));
+        if (!same) input.powers = check.powers;
+      }
+      if (input.scope === undefined && input.powers === undefined) continue;
+      written.push(this.mandates.amend(check.mandate.id, input, by));
+    }
+    if (written.length) {
+      this.commitMandateFilesSync(
+        [...new Set(written.map((mandate) => mandate.id))],
+        "te: batch night stewards",
+      );
+    }
+    return written;
+  }
+
   /**
    * Why one seed cannot run tonight, or null when it can: the item must
    * exist, sit on a non-terminal status and carry a type an actor may
@@ -3845,7 +4020,8 @@ export class WorkspaceOps {
    */
   batchPropose(input: BatchProposal, by: { session: string; machine: string }): Batch {
     const seeds = Array.isArray(input?.seeds) ? this.batchSeedIds(input.seeds) : input.seeds;
-    return this.batches.propose({ ...input, seeds }, by);
+    const powers = input.powers !== undefined ? mandatePowerList(input.powers) : undefined;
+    return this.batches.propose({ ...input, seeds, ...(powers ? { powers } : {}) }, by);
   }
 
   /** proposed → open. The route layer owns the human-seat gate; `words` is the human's relayed instruction. */

@@ -303,6 +303,18 @@ export class BatchBook {
   }
 
   /**
+   * TEO-0018: replace the night values saved on the batch. The record is
+   * small and synchronous like every lifecycle write; callers pass the whole
+   * night object so a restart never reads a half-written recovery value.
+   */
+  saveNight(id: string, saved: Record<string, unknown>): Batch {
+    const b = this.require(id);
+    const next: Batch = { ...b, saved };
+    this.write(next);
+    return next;
+  }
+
+  /**
    * proposed or open → closed, with the reason recorded. A proposed batch
    * closes the same way — it is how an unwanted proposal leaves the live
    * slot, the same answer mandate end gives from any live state.

@@ -94,6 +94,12 @@ const ALLOW: Record<string, Set<string>> = {
   // member kind and its hold history action collide with pack spellings —
   // batch vocabulary is kernel-owned, stored in batches/*.json, pack-free
   "src/core/batch/batch.ts": new Set(["proposed", "seed", "hold"]),
+
+  // TEO-0018 / DISC-26: the night record's lifecycle phase `active` collides
+  // with the pack status spelling — the night phase vocabulary is
+  // kernel-owned, stored in the batch record's saved object, pack-free
+  "src/daemon/batch/night.ts": new Set(["active"]),
+  "src/daemon/dispatch/dispatch.ts": new Set(["active"]),
   "src/daemon/api/ops.ts": new Set(["active", "hold", "apps", "app"]), // "apps" is the K-b resolve field name for the apps pack's Apps relation; "app" is the app: selector clause kind
   "src/daemon/store/store.ts": new Set(["reference"]), // TE-0845: the artifact-link purpose vocabulary — "reference" is the default purpose, a wire spelling colliding with the research pack's type id
 

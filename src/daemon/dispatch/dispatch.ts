@@ -64,9 +64,23 @@ import { AUTO_ITEM_BLOCK, isAutomaticItemBlock } from "../../core/dispatch/item-
 import type { Actor } from "../../core/model/actor.js";
 import { selectionMatchesCommandActor } from "../../core/model/reviewer-selection.js";
 import { MandateState, type Mandate } from "../../core/mandate/mandate.js";
+import {
+  BATCH_STATE_CLOSED,
+  type Batch,
+  type BatchCloseReason,
+} from "../../core/batch/batch.js";
+import {
+  BATCH_NIGHT_SCOPE,
+  batchNightMachineWaits,
+  batchNightPowers,
+  batchNightSavedOf,
+  batchNightScopeWithExclusions,
+  type BatchNightSaved,
+} from "../batch/night.js";
 import { EventLog } from "../../core/events/log.js";
 import {
   AWAIT_STATUS,
+  DONE_STATUS,
   DRAFT_STATUS,
   PROGRESS_STATUS,
   READY_STATUS,
@@ -297,6 +311,8 @@ interface DispatchPersistedState {
   item_failures?: Record<string, number>;
   /** TE-0877: item → reviewer command → failed runs on that item */
   reviewer_item_failures?: Record<string, Record<string, number>>;
+  /** TEO-0018: open batch id → member item id → failed night runs */
+  batch_failures?: Record<string, Record<string, number>>;
   minted_ids?: string[];
   /** TE-0423: item → earliest re-pick ms after a swept claim release */
   retry_until?: Record<string, number>;
@@ -715,6 +731,10 @@ export class Dispatcher {
    *  exhausted on one item can still serve another, and the item breaker waits
    *  while a permitted reviewer can still retry there */
   private reviewerItemFailures = new Map<string, Map<string, number>>();
+  /** TEO-0018: batch id → member item id → failed runs during that night */
+  private batchFailures = new Map<string, Map<string, number>>();
+  /** TEO-0018: uppercased item id → why an offline machine keeps it waiting this sweep */
+  private batchOfflineBlocks = new Map<string, string>();
   /** automatic review blocks currently being lifted because an unexhausted reviewer exists */
   private reviewerBlockLifts = new Set<string>();
   /** session ids this dispatcher opened — resume trusts only these (TE-0208) */
@@ -830,6 +850,14 @@ export class Dispatcher {
           if (command && typeof count === "number" && Number.isFinite(count)) clean.set(command, count);
         }
         if (clean.size) this.reviewerItemFailures.set(id, clean);
+      }
+      for (const [batchId, counts] of Object.entries(saved.batch_failures ?? {})) {
+        if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+        const clean = new Map<string, number>();
+        for (const [itemId, count] of Object.entries(counts)) {
+          if (itemId && typeof count === "number" && Number.isFinite(count)) clean.set(itemId, count);
+        }
+        if (clean.size) this.batchFailures.set(batchId, clean);
       }
       for (const id of saved.minted_ids ?? []) {
         if (typeof id === "string") this.mintedIds.add(id);
@@ -990,6 +1018,9 @@ export class Dispatcher {
       item_failures: Object.fromEntries(this.itemFailures),
       reviewer_item_failures: Object.fromEntries(
         [...this.reviewerItemFailures].map(([id, counts]) => [id, Object.fromEntries(counts)]),
+      ),
+      batch_failures: Object.fromEntries(
+        [...this.batchFailures].map(([id, counts]) => [id, Object.fromEntries(counts)]),
       ),
       minted_ids: [...this.mintedIds],
       retry_until: Object.fromEntries(this.retryUntil),
@@ -2612,6 +2643,310 @@ export class Dispatcher {
     this.onEvent?.(kind, data);
   }
 
+  private batchNightActor(): { session: string; machine: string } {
+    return { session: "daemon", machine: this.wsr.store.machine };
+  }
+
+  /**
+   * TEO-0018: the night lifecycle sweep. It runs before the enabled/paused
+   * gate so the end rules and the restore still act when dispatch itself is
+   * off. Every shared value lives on the batch record; the local dispatch
+   * filter is only the machine-side half of the swap.
+   */
+  private batchNightSweep(ops: WorkspaceOps): void {
+    try {
+      let offlineBlocks = new Map<string, string>();
+      const open = ops.batches.open();
+      if (open) {
+        const started = this.batchNightEnsure(open, ops);
+        if (started) {
+          this.batchNightSyncExclusions(started, ops);
+          offlineBlocks = this.batchNightOfflineSweep(started, ops);
+          const reason = this.batchNightEndReason(started, ops);
+          if (reason) {
+            const closed = ops.batches.close(started.id, reason, this.batchNightActor());
+            this.batchNightRestore(closed, ops);
+            offlineBlocks = new Map();
+          }
+        }
+      }
+      for (const batch of ops.batches.list()) {
+        if (batch.state !== BATCH_STATE_CLOSED) continue;
+        const saved = batchNightSavedOf(batch);
+        if (!saved) continue;
+        if (saved.phase !== "restored") {
+          this.batchNightRestore(batch, ops);
+        } else if (!open && this.filter.raw === BATCH_NIGHT_SCOPE) {
+          // batch: with no open batch is only ever the night's leftover —
+          // a machine down at the close still puts its own filter back when
+          // it returns, even though the shared restore is long stamped
+          const filterBack =
+            saved.dispatch_filters?.[this.wsr.store.machine] ?? saved.dispatch_filter;
+          if (filterBack !== BATCH_NIGHT_SCOPE && this.filter.raw !== filterBack) {
+            this.update({ filter: filterBack });
+          }
+        }
+      }
+      this.batchOfflineBlocks = offlineBlocks;
+    } catch (e) {
+      this.batchOfflineBlocks = new Map();
+      this.emit("batch_night_fail", { error: (e as Error).message });
+    }
+  }
+
+  /**
+   * Start the open batch's night, or finish an interrupted start after a
+   * restart. The pre-night values are written before the swap; a batch whose
+   * saved record still says `starting` is applied again idempotently.
+   */
+  private batchNightEnsure(batch: Batch, ops: WorkspaceOps): Batch | undefined {
+    let saved = batchNightSavedOf(batch);
+    if (saved?.phase === "restored") return undefined;
+    const by = this.batchNightActor();
+    ops.ensureFixedStewards(by);
+    const fixed = ops.batchNightFixedStewards();
+    const custom = fixed.custom;
+    if (!custom) throw new ValidationError("fixed steward slot 'custom' is missing");
+    const powers = batchNightPowers(batch);
+    const machine = this.wsr.store.machine;
+    if (!saved) {
+      const stewards: BatchNightSaved["stewards"] = {};
+      for (const slot of ["light", "full"] as const) {
+        const steward = fixed[slot];
+        if (steward) stewards[slot] = { id: steward.id, scope: steward.scope };
+      }
+      saved = {
+        version: 1,
+        phase: "starting",
+        dispatch_filter: this.filter.raw,
+        dispatch_filters: { [machine]: this.filter.raw },
+        custom: { id: custom.id, scope: custom.scope, powers: [...custom.powers] },
+        stewards,
+        offline: {},
+      };
+      batch = ops.batches.saveNight(batch.id, saved as unknown as Record<string, unknown>);
+    } else if (saved.dispatch_filters?.[machine] === undefined && this.filter.raw !== BATCH_NIGHT_SCOPE) {
+      // a further machine joins the night — its own pre-night filter lands
+      // on the shared record before its swap, the same crash rule as the
+      // first; this must run before the active fast path's apply or the
+      // machine's own value is lost under the swap
+      saved = {
+        ...saved,
+        dispatch_filters: { ...(saved.dispatch_filters ?? {}), [machine]: this.filter.raw },
+      };
+      batch = ops.batches.saveNight(batch.id, saved as unknown as Record<string, unknown>);
+    }
+    if (saved.phase === "active") {
+      // the batch record is the night state — the sweep re-asserts the swap
+      // every tick, so a drifted steward or filter converges back
+      this.batchNightApply(ops, powers);
+      return batch;
+    }
+    this.batchNightApply(ops, powers);
+    return ops.batches.saveNight(
+      batch.id,
+      { ...saved, phase: "active" } as unknown as Record<string, unknown>,
+    );
+  }
+
+  /** Put the custom steward and this machine's dispatch filter on the batch. */
+  private batchNightApply(ops: WorkspaceOps, powers: ReturnType<typeof batchNightPowers>): void {
+    const custom = ops.batchNightFixedStewards().custom;
+    if (!custom) throw new ValidationError("fixed steward slot 'custom' is missing");
+    const samePowers =
+      custom.powers.length === powers.length && custom.powers.every((power) => powers.includes(power));
+    if (custom.scope !== BATCH_NIGHT_SCOPE || !samePowers) {
+      ops.batchNightWriteMandates(
+        [{ id: custom.id, scope: BATCH_NIGHT_SCOPE, powers }],
+        this.batchNightActor(),
+      );
+    }
+    if (this.filter.raw !== BATCH_NIGHT_SCOPE) this.update({ filter: BATCH_NIGHT_SCOPE });
+  }
+
+  /**
+   * Move every batch member out of light/full for the night by exact negated
+   * clauses. The sweep repeats while the batch is open, so a grown member is
+   * covered by the same rule on the tick after it joins.
+   */
+  private batchNightSyncExclusions(batch: Batch, ops: WorkspaceOps): void {
+    const fixed = ops.batchNightFixedStewards();
+    const memberIds = batch.members.map((member) => member.id);
+    const changes: Array<{ id: string; scope: string }> = [];
+    for (const slot of ["light", "full"] as const) {
+      const steward = fixed[slot];
+      if (!steward) continue;
+      const covered = ops.batchNightCoveredMembers(steward.scope, memberIds);
+      if (!covered.length) continue;
+      const scope = batchNightScopeWithExclusions(steward.scope, covered);
+      if (scope !== steward.scope) changes.push({ id: steward.id, scope });
+    }
+    if (changes.length) ops.batchNightWriteMandates(changes, this.batchNightActor());
+  }
+
+  /**
+   * Grown members that need an offline machine stay members but cannot start.
+   * The first wait is recorded on the batch and written to the child and its
+   * parent/source logs; reach itself is re-evaluated every sweep, so the item
+   * runs again when the machine returns.
+   */
+  private batchNightOfflineSweep(batch: Batch, ops: WorkspaceOps): Map<string, string> {
+    const members = batch.members.flatMap((member) => {
+      const item = ops.index.getInsensitive(member.id);
+      return item
+        ? [{ member, id: item.meta.id, meta: item.meta as unknown as Record<string, unknown> }]
+        : [];
+    });
+    const waits = batchNightMachineWaits({
+      members,
+      root: this.wsr.ws.root,
+      plansDir: this.wsr.ws.plansDir,
+      workspace: this.wsr.ws.name,
+      home: this.home,
+      targets: this.wsr.ws.config.targets,
+      now: this.clock.now(),
+    });
+    const saved = batchNightSavedOf(batch);
+    if (saved && waits.size) {
+      const offline = { ...(saved.offline ?? {}) };
+      const fresh = [];
+      for (const wait of waits.values()) {
+        const key = wait.item.toUpperCase();
+        if (offline[key]) continue;
+        offline[key] = {
+          machine: wait.machine,
+          reason: wait.reason,
+          parents: wait.parents,
+          at: this.clock.iso(),
+        };
+        fresh.push(wait);
+      }
+      if (fresh.length) {
+        ops.batches.saveNight(batch.id, { ...saved, offline } as unknown as Record<string, unknown>);
+        for (const wait of fresh) this.batchNightAnnotateOffline(batch, wait, ops);
+      }
+    }
+    return new Map([...waits.entries()].map(([key, wait]) => [key, wait.reason]));
+  }
+
+  private batchNightAnnotateOffline(
+    batch: Batch,
+    wait: { item: string; reason: string; parents: string[] },
+    ops: WorkspaceOps,
+  ): void {
+    const at = this.clock.iso();
+    const write = (id: string, lines: string[]) => {
+      if (!ops.index.getInsensitive(id)) return;
+      void ops.store
+        .annotate(id, { heading: "Log", lines, actor: this.daemonActor() })
+        .catch((e) => this.emit("batch_night_mark_fail", { batch: batch.id, item: id, error: (e as Error).message }));
+    };
+    write(wait.item, [`- ${at} batch ${batch.id} waits — ${wait.reason}`]);
+    for (const parent of [...new Set(wait.parents)]) {
+      write(parent, [`- ${at} batch ${batch.id}: ${wait.item} waits — ${wait.reason}`]);
+    }
+  }
+
+  /** The first end rule the open batch crosses, in the record's own reason vocabulary. */
+  private batchNightEndReason(batch: Batch, ops: WorkspaceOps): BatchCloseReason | undefined {
+    if (batch.end_rules.until) {
+      const until = Date.parse(batch.end_rules.until);
+      if (!Number.isNaN(until) && this.clock.now() >= until) return "until";
+    }
+    if (batch.end_rules.on_empty) {
+      const stillRuns = batch.members.some((member) => {
+        const item = ops.index.getInsensitive(member.id);
+        return (
+          item !== undefined &&
+          item.meta.archived !== true &&
+          !isTerminal(item.meta.status) &&
+          item.meta.status !== DONE_STATUS &&
+          item.meta.status !== REVIEW_STATUS
+        );
+      });
+      if (!stillRuns) return "empty";
+    }
+    if (batch.end_rules.max_failures !== undefined) {
+      const failures = [...(this.batchFailures.get(batch.id)?.values() ?? [])].reduce((sum, count) => sum + count, 0);
+      if (failures >= batch.end_rules.max_failures) return "failures";
+    }
+    if (batch.end_rules.max_questions !== undefined) {
+      let questions = 0;
+      for (const member of batch.members) {
+        const item = ops.index.getInsensitive(member.id);
+        if (item?.meta.question && item.meta.question.to !== "peer") questions += 1;
+      }
+      if (questions >= batch.end_rules.max_questions) return "questions";
+    }
+    return undefined;
+  }
+
+  /**
+   * Restore the saved steward and dispatch values once, then mark unfinished
+   * members with the batch's pool-return line. A crash anywhere before the
+   * restored stamp replays the idempotent writes on the next daemon tick.
+   */
+  private batchNightRestore(batch: Batch, ops: WorkspaceOps): void {
+    const saved = batchNightSavedOf(batch);
+    if (!saved || saved.phase === "restored") return;
+    const by = this.batchNightActor();
+    ops.ensureFixedStewards(by);
+    const fixed = ops.batchNightFixedStewards();
+    const changes: Array<{ id: string; scope?: string; powers?: string[] }> = [];
+    const custom = fixed.custom;
+    if (custom) {
+      const samePowers =
+        custom.powers.length === saved.custom.powers.length &&
+        custom.powers.every((power) => saved.custom.powers.includes(power));
+      if (custom.scope !== saved.custom.scope || !samePowers) {
+        changes.push({ id: custom.id, scope: saved.custom.scope, powers: saved.custom.powers });
+      }
+    }
+    for (const slot of ["light", "full"] as const) {
+      const before = saved.stewards[slot];
+      const steward = fixed[slot];
+      if (!before || !steward || steward.scope === before.scope) continue;
+      changes.push({ id: steward.id, scope: before.scope });
+    }
+    if (changes.length) ops.batchNightWriteMandates(changes, by);
+    const filterBack = saved.dispatch_filters?.[this.wsr.store.machine] ?? saved.dispatch_filter;
+    if (this.filter.raw !== filterBack) this.update({ filter: filterBack });
+    this.batchNightMarkUnfinished(batch, ops);
+    ops.batches.saveNight(
+      batch.id,
+      { ...saved, phase: "restored", restored_at: this.clock.iso() } as unknown as Record<string, unknown>,
+    );
+    this.emit("batch_night_restored", { batch: batch.id });
+  }
+
+  /** Write the pool-return mark once on every member that is not done or in review. */
+  private batchNightMarkUnfinished(batch: Batch, ops: WorkspaceOps): void {
+    const at = this.clock.iso();
+    for (const member of batch.members) {
+      const item = ops.index.getInsensitive(member.id);
+      if (!item || item.meta.archived === true) continue;
+      if (isTerminal(item.meta.status) || item.meta.status === DONE_STATUS || item.meta.status === REVIEW_STATUS) {
+        continue;
+      }
+      let already = false;
+      try {
+        already = readFileSync(join(this.wsr.ws.plansDir, item.path), "utf8").includes(`from batch ${batch.id}`);
+      } catch {
+        // an unreadable file still gets the normal annotate attempt below
+      }
+      if (already) continue;
+      void ops.store
+        .annotate(item.meta.id, {
+          heading: "Log",
+          lines: [`- ${at} from batch ${batch.id}`],
+          actor: this.daemonActor(),
+        })
+        .catch((e) =>
+          this.emit("batch_night_mark_fail", { batch: batch.id, item: item.meta.id, error: (e as Error).message }),
+        );
+    }
+  }
+
   tick(): void {
     // TE-0825: the opener author runs even while dispatch is disabled or paused
     try {
@@ -2628,6 +2963,10 @@ export class Dispatcher {
       }
     }
     void this.mailSweep();
+    // TEO-0018: the batch night lifecycle is independent of the enabled and
+    // paused gates — an open batch still starts its night state here, and its
+    // end rules close it even while dispatch itself is off
+    this.batchNightSweep(new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home));
     if (!this.enabled || this.pausedReason !== undefined) return;
     const resolved = this.resolveCommands();
     if (resolved.coderConfigValid) this.pruneCommandState("coder", resolved.coders);
@@ -2671,6 +3010,11 @@ export class Dispatcher {
     const admission = this.admissionCtx(resolved, ops);
 
     let pickableItems = [...items];
+    // TEO-0018: a grown member waiting for an offline machine stays on the
+    // board but out of the pick — the night sweep re-evaluates reach every tick
+    if (this.batchOfflineBlocks.size) {
+      pickableItems = pickableItems.filter((entry) => !this.batchOfflineBlocks.has(entry.id.toUpperCase()));
+    }
     while (this.enabled && onlineIds.size < this.maxIssues) {
       // TE-0707: a down role's items stay out of the pick — recomputed each
       // pass so a probe just started locks the role's other items again
@@ -5111,12 +5455,25 @@ export class Dispatcher {
   private recordItemFailure(itemId: string, why: string, waitForReviewerBackup = false): void {
     const count = (this.itemFailures.get(itemId) ?? 0) + 1;
     this.itemFailures.set(itemId, count);
-    if (count < 2 || waitForReviewerBackup) return;
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    // TEO-0018: every failed run on an open batch's member counts toward the
+    // night's max_failures end rule — the count survives restarts in the
+    // persisted dispatcher state
+    const nightBatch = ops.batches.open();
+    if (nightBatch?.members.some((member) => member.id.toUpperCase() === itemId.toUpperCase())) {
+      const batchCounts = this.batchFailures.get(nightBatch.id) ?? new Map<string, number>();
+      const key = itemId.toUpperCase();
+      batchCounts.set(key, (batchCounts.get(key) ?? 0) + 1);
+      this.batchFailures.set(nightBatch.id, batchCounts);
+    }
+    if (count < 2 || waitForReviewerBackup) {
+      this.persist();
+      return;
+    }
     this.itemFailures.delete(itemId);
     // The reviewer memory stays: the block is the item breaker's terminal
     // state, not proof that the reviewers never ran. A later unblock or a
     // mistaken down-backup block still needs it.
-    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(itemId);
     if (!it || it.meta.dispatch_blocked) return;
     void ops.store
