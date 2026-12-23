@@ -301,6 +301,8 @@ export interface AppLinkVerdict {
   reason?: string;
   /** the nearest App id, ranked against the item's title/summary/domains */
   nearest?: string;
+  /** TE-0888: the Touches set resolved only to Apps another workspace owns */
+  foreignOnly?: boolean;
 }
 
 export type Effect =
@@ -1096,10 +1098,15 @@ function apply(
       // names the reason and the nearest App for the refusal
       if (needs(e, "app_linked") && !holds(pack, "app_linked", meta, action, actor, ctx)) {
         const v = ctx.appLink;
-        throw new InvalidTransitionError(
-          `cannot approve_plan: ${meta.id} has no App — ${v?.reason ?? "no App link"}` +
+        // TE-0888: a foreign-only Touches set is its own verdict — the
+        // reason already names the App and its owner workspace
+        const detail = v?.foreignOnly
+          ? v.reason ?? "Touches resolve only to foreign Apps"
+          : `has no App — ${v?.reason ?? "no App link"}` +
             `${v?.nearest ? `; nearest App: ${v.nearest}` : ""}` +
-            `; approve with --app <id> or mark it cross-cutting`,
+            `; approve with --app <id> or mark it cross-cutting`;
+        throw new InvalidTransitionError(
+          `cannot approve_plan: ${meta.id} ${detail}`,
           from,
           action.type,
         );

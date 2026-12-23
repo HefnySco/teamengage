@@ -367,6 +367,7 @@ import {
   appDomainFindings,
   appSkillFindings,
   appLinkFindings,
+  appOwnerFindings,
   twinItemFindings,
   fileReferenceFindings,
   simpleFindings,
@@ -381,7 +382,14 @@ import {
 } from "../../core/validate/validate.js";
 import { validationRuleFindings } from "../../core/validate/rules.js";
 import { directorySignature } from "../../core/ops/doccache.js";
-import { knownAppNames, loadApps, scopeAppNames } from "../../core/ops/apps.js";
+import {
+  appOwnerOf,
+  foreignOnlyTouchesText,
+  knownAppNames,
+  loadApps,
+  scopeAppNames,
+  ownershipOfResolution,
+} from "../../core/ops/apps.js";
 import { resolveAppDoc } from "../../core/ops/facts.js";
 import { resultNode } from "../../core/verify/results.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
@@ -423,6 +431,7 @@ import {
 } from "../sync/sync.js";
 import {
   loadMachineConfig,
+  loadRegistry,
   registeredPrefixUses,
   resolveWorkspace,
   resourceRoots,
@@ -4832,6 +4841,63 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0888: count the own and foreign Apps a Touches resolution reached.
+   * Only an exactly-resolved entry counts — unknown and ambiguous prefixes
+   * keep their existing refusal. The ownership split itself lives in
+   * core/ops/apps so write time, approval and validation share one rule.
+   */
+  private touchOwnership(res: ReturnType<Index["resolveFieldKeys"]>) {
+    return ownershipOfResolution(res, this.wsr.ws.name);
+  }
+
+  /**
+   * TE-0888: the registry inputs appOwnerFindings reads — the registered
+   * workspace names from ~/.teamengage/workspaces.yaml (the validating
+   * workspace counts as registered even when the file missed it), and
+   * the copies of an App id the other loaded workspaces hold. Either
+   * piece absent keeps its check dormant — a single-workspace test rig
+   * reports nothing.
+   */
+  private appOwnerValidateOpts(): Pick<
+    ValidateOpts,
+    "registeredWorkspaces" | "foreignAppCopies"
+  > {
+    let registered: string[] | undefined;
+    try {
+      registered = Object.keys(loadRegistry(this.home).workspaces);
+    } catch {
+      registered = undefined;
+    }
+    if (
+      registered !== undefined &&
+      !registered.some((n) => sameWorkspaceName(n, this.wsr.ws.name))
+    ) {
+      registered.push(this.wsr.ws.name);
+    }
+    const foreignAppCopies = this.workspaces
+      ? (appId: string): { workspace: string; owner?: string }[] => {
+          const lower = appId.toLowerCase();
+          const copies: { workspace: string; owner?: string }[] = [];
+          for (const [, other] of this.workspaces ?? []) {
+            if (other === this.wsr || sameWorkspaceName(other.ws.name, this.wsr.ws.name)) continue;
+            for (const n of other.store.idx.items.values()) {
+              if ((n.pack ?? other.store.idx.pack) !== APPS_PACK) continue;
+              if (n.meta.id.toLowerCase() !== lower) continue;
+              const owner = appOwnerOf(n.meta);
+              copies.push({ workspace: other.ws.name, ...(owner !== undefined ? { owner } : {}) });
+              break;
+            }
+          }
+          return copies;
+        }
+      : undefined;
+    return {
+      ...(registered?.length ? { registeredWorkspaces: registered } : {}),
+      ...(foreignAppCopies !== undefined ? { foreignAppCopies } : {}),
+    };
+  }
+
+  /**
    * TE-0766 / TE-0759: the Touches→App write-time rules. Every stored
    * `repo: path` prefix resolves through the K-b resolver — an unknown
    * or ambiguous prefix refuses and names the nearest App; a case-only
@@ -4905,6 +4971,14 @@ export class WorkspaceOps {
       // case is converted, never refused — store the App key's own case
       return m.key === r.candidate ? raw : `${m.key}${r.tail}`;
     });
+    // TE-0888: foreign Apps may be touched only beside an own App. The
+    // human's cross-cutting mark keeps its effect and skips this gate.
+    if (!marked) {
+      const ownership = this.touchOwnership(res);
+      if (ownership.foreignOnly) {
+        throw new ValidationError(`${what}: ${foreignOnlyTouchesText(ownership.foreign)}`);
+      }
+    }
     if (!resolved && !marked && !isContainerType(type) && !isSourceType(type)) {
       return {
         touches: touches === undefined ? undefined : out,
@@ -6039,6 +6113,17 @@ export class WorkspaceOps {
         { max: 1 },
       )[0];
     };
+    // TE-0888: judge this item's own Touches before any derived container
+    // rule — an epic never inherits an own App from a child for this gate.
+    const ownership = this.touchOwnership(res);
+    if (ownership.foreignOnly) {
+      return {
+        holds: false,
+        foreignOnly: true,
+        reason: foreignOnlyTouchesText(ownership.foreign),
+        nearest: nearest(),
+      };
+    }
     if (isContainerType(it.meta.type) || it.meta.type === FEATURE_TYPE) {
       return it.resolved_apps?.length
         ? { holds: true }
@@ -7527,6 +7612,7 @@ export class WorkspaceOps {
       ...appDomainFindings(idx),
       ...appSkillFindings(idx),
       ...appLinkFindings(idx),
+      ...appOwnerFindings(idx, opts),
       ...this.linkHealthFindings(idx),
       ...validationRuleFindings(idx.loadedPacks(), validationNodesOf(idx)),
       ...twinItemFindings(idx),
@@ -7596,6 +7682,11 @@ export class WorkspaceOps {
       // TE-0849: a file_ref's repo name resolves through the same
       // repo-dir map `te verify` Checks `repo:` names use
       fileRepoDir: (name) => this.repoDir(name),
+      // TE-0888: the ownership findings read the registry and the other
+      // loaded workspaces — both absent in a single-workspace test rig,
+      // which keeps the checks dormant there
+      workspaceName: this.wsr.ws.name,
+      ...this.appOwnerValidateOpts(),
       ...(lessons ? { lessons } : {}),
       ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
       ...(memoryReviewAfterMs > 0 ? { memoryReviewAfterMs } : {}),

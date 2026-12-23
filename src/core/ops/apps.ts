@@ -5,6 +5,7 @@ import { appLinksOf, type AppLink } from "../address/app-ref.js";
 import { cachedDocuments, documentTreeSignature } from "./doccache.js";
 import { workspacePack } from "./machine.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
+import { sameWorkspaceName } from "../config/config.js";
 
 /**
  * Apps (TE-0332): a tool or script App document (`apps/<id>.app.md`)
@@ -24,6 +25,8 @@ export interface LoadedApp {
   id: string;
   title?: string;
   kind?: string;
+  /** owning workspace name (TE-0888); absent means the reading workspace owns the App */
+  owner?: string;
   repo?: string;
   run?: string;
   cwd?: string;
@@ -56,6 +59,81 @@ export function appDocumentTypeIds(pack: Pack): ReadonlySet<string> {
   return out;
 }
 
+/** The owner string an App node declares; absent/null means no owner declaration. */
+export function appOwnerOf(meta: unknown): string | undefined {
+  const value = (meta as Record<string, unknown> | undefined)?.owner;
+  if (value === undefined || value === null) return undefined;
+  return typeof value === "string" ? value.trim() : String(value);
+}
+
+export interface AppOwnershipSplit {
+  /** ids of Apps the workspace owns */
+  own: string[];
+  /** ids plus owner workspace of foreign Apps */
+  foreign: { id: string; owner: string }[];
+  /** at least one foreign App and no own App */
+  foreignOnly: boolean;
+}
+
+/**
+ * TE-0888: the one own/foreign decision every Touches gate shares. No
+ * owner, or an owner equal to the workspace in any letter case, is own;
+ * every other value is foreign. `workspace` may carry the registry key
+ * beside the workspace.yaml name where the two differ.
+ */
+export function splitAppOwnership(
+  nodes: { id: string; meta: unknown }[],
+  workspace: string | string[],
+): AppOwnershipSplit {
+  const names = Array.isArray(workspace) ? workspace : [workspace];
+  const own: string[] = [];
+  const foreign: { id: string; owner: string }[] = [];
+  for (const node of nodes) {
+    const owner = appOwnerOf(node.meta);
+    if (owner === undefined || names.some((name) => sameWorkspaceName(owner, name))) {
+      if (!own.includes(node.id)) own.push(node.id);
+    } else if (!foreign.some((f) => f.id === node.id && f.owner === owner)) {
+      foreign.push({ id: node.id, owner });
+    }
+  }
+  return { own, foreign, foreignOnly: foreign.length > 0 && own.length === 0 };
+}
+
+/** The refusal text the write-time and approval gates share. */
+export function foreignOnlyTouchesText(foreign: { id: string; owner: string }[]): string {
+  const named = foreign
+    .map((f) => `App '${f.id}' is owned by workspace '${f.owner}'`)
+    .join("; ");
+  return (
+    `Touches resolve only to foreign Apps — ${named}. ` +
+    `Create the task in the owner workspace, or add the own App that the integration changes`
+  );
+}
+
+/**
+ * TE-0888: the own/foreign split of a resolveFieldKeys answer — only an
+ * exactly-resolved entry counts; unknown and ambiguous prefixes keep
+ * their own refusal, so they never reach the ownership decision. The
+ * write-time gate, the approval gate and validation all read the
+ * resolution through this one helper.
+ */
+export function ownershipOfResolution(
+  res: {
+    nodes: { meta: { id: string } }[];
+    results: { matches: { id: string }[] }[];
+  },
+  workspace: string | string[],
+): AppOwnershipSplit {
+  const nodesById = new Map(res.nodes.map((n) => [n.meta.id, n]));
+  const matched = new Map<string, { id: string; meta: unknown }>();
+  for (const r of res.results) {
+    if (r.matches.length !== 1) continue;
+    const node = nodesById.get(r.matches[0].id);
+    if (node) matched.set(node.meta.id, { id: node.meta.id, meta: node.meta });
+  }
+  return splitAppOwnership([...matched.values()], workspace);
+}
+
 /** Load every `<root>/apps/*.app.md` through the kernel document seam. A missing dir means no Apps. */
 export function loadApps(root: string): LoadedApp[] {
   const pack = workspacePack(root, "apps");
@@ -84,6 +162,7 @@ function scanApps(
             : scanned.fileId,
         title: meta.title as string | undefined,
         kind: meta.kind as string | undefined,
+        owner: meta.owner as string | undefined,
         repo: meta.repo as string | undefined,
         run: meta.run as string | undefined,
         cwd: meta.cwd as string | undefined,

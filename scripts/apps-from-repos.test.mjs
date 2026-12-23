@@ -136,6 +136,40 @@ describe("apps-from-repos", () => {
     expect(appDoc("droneengage_mod_a").meta.skill).toBe("de-cpp-engineer");
   });
 
+  it("keeps a hand-set owner line on a rerun (TE-0888)", () => {
+    run();
+    const file = join(root, "apps", "droneengage_mod_a.app.md");
+    const first = readFileSync(file, "utf8");
+    expect(first).not.toContain("owner:");
+    writeFileSync(file, first.replace(/^kind: module$/m, "$&\nowner: teamengage_os"));
+    run();
+    expect(appDoc("droneengage_mod_a").meta.owner).toBe("teamengage_os");
+    // and a second rerun still keeps it — the field is not generated
+    run();
+    expect(appDoc("droneengage_mod_a").meta.owner).toBe("teamengage_os");
+  });
+
+  it("carries an owner declared in aliases.yaml (TE-0888)", () => {
+    writeFileSync(
+      join(root, "apps", "aliases.yaml"),
+      YAML.stringify({
+        aliases: { renamed_thing: "droneengage_mod_a" },
+        apps: { foreign_tool: { kind: "tool", owner: "de_tasks" } },
+      }),
+    );
+    run();
+    const doc = appDoc("foreign_tool");
+    expect(doc).not.toBeNull();
+    expect(doc.meta.owner).toBe("de_tasks");
+    // the generated baseline holds it — an untouched rerun refreshes, keeps
+    run();
+    expect(appDoc("foreign_tool").meta.owner).toBe("de_tasks");
+    writeFileSync(
+      join(root, "apps", "aliases.yaml"),
+      YAML.stringify({ aliases: { renamed_thing: "droneengage_mod_a" } }),
+    );
+  });
+
   it("merges set fields: human additions kept, human removals honoured", () => {
     run();
     const file = join(root, "apps", "droneengage_mod_a.app.md");

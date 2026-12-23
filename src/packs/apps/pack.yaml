@@ -82,7 +82,7 @@ types:
     document: {sha256: sha256}
     statuses: [active]
     initial: active
-    fields: [id, title, status, kind, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, links, publishes, version, skill, sha256]
+    fields: [id, title, status, kind, owner, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, links, publishes, version, skill, sha256]
     required: [id, title, kind]
     # TE-0847: `design_profiles` stores the selected ids; profile_sections
     # unions the `## ` headings the selection requires — common headings
@@ -172,6 +172,10 @@ fields:
   # kind by extending its pack file (K-d resolves a pack under the task
   # folder first), never by a code change
   kind:            {kind: enum, values: [module, server, tool, script, common_lib]}
+  # TE-0888: the workspace that owns this App document. Absent, or the
+  # current workspace in any letter case, means this workspace owns it;
+  # any other value makes the App foreign here. Case is converted on read.
+  owner:           {kind: string, optional: true}
   repo:            {kind: string, optional: true}
   build:           {kind: string, optional: true}
   run:             {kind: string, optional: true}

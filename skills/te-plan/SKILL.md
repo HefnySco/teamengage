@@ -87,6 +87,9 @@ that change the kernel (`src/core`, `src/daemon`, `src/mcp`,
 ## 5. Touches and tier
 
 - `touches` lists `repo: path-glob` — as narrow as you can honestly be.
+  An App with `owner:` naming another workspace is foreign: Touches on
+  only foreign Apps refuse — plan it in the owner workspace, or add the
+  own App that the integration changes.
 - `tier` = the **least capable model that can do it well**: `light` for
   mechanical one-file work, `standard` for a normal feature or fix (the
   default), `heavy` for cross-cutting design or a task that already
@@ -128,11 +131,6 @@ field in STE.
 > If you fly the same mission again, the add-ons react again.
 > Approve and an agent builds it (mavlink repo). Refuse — nothing
 > changes.
-
-A rule about how the team works → `POST /agent/remember`
-`{text, kind: "rule", domain?, scope?}` — the human approves it. Never
-write rule text or rule names into a task; the brief's rules: block
-comes from approved records, not task files.
 
 ## 7. After proposing
 

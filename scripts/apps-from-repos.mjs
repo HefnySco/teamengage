@@ -346,6 +346,9 @@ for (const [id, spec] of Object.entries(extraApps)) {
       // declare it for an App no repo scan produces; generatedFields
       // carries it into the emitted doc
       skill: typeof f.skill === "string" && f.skill.trim() ? f.skill.trim() : undefined,
+      // TE-0888: the owning workspace is hand-set data like skill —
+      // aliases.yaml may declare it for an extra App
+      owner: typeof f.owner === "string" && f.owner.trim() ? f.owner.trim() : undefined,
     },
     machines: [],
     targets: [],
@@ -548,7 +551,7 @@ function appDomains(app) {
 
 // ---------- emit files ----------
 
-const FIELD_ORDER = ["id", "title", "status", "kind", "repo", "build", "run", "cwd", "args", "aliases", "domains", "uses", "version", "skill"];
+const FIELD_ORDER = ["id", "title", "status", "kind", "repo", "build", "run", "cwd", "args", "aliases", "domains", "uses", "version", "skill", "owner"];
 const SET_FIELDS = new Set(["aliases", "domains", "uses", "args"]);
 const STATE_RE = /<!--\s*apps-from-repos-state:\s*([A-Za-z0-9+/=_-]+)\s*-->/;
 const BLOCK_RE = /<!--\s*apps-from-repos:begin\s*-->([\s\S]*?)<!--\s*apps-from-repos:end\s*-->/;
@@ -570,6 +573,9 @@ function generatedFields(app) {
   // TE-0785: `skill` is never generated — it survives a rerun through
   // the human-set path in emit(); aliases.yaml may still declare it
   if (f.skill) out.skill = f.skill;
+  // TE-0888: `owner` is never generated from the scan either — the same
+  // human-set path keeps the line on a rerun; aliases.yaml may declare it
+  if (f.owner) out.owner = f.owner;
   return out;
 }
 

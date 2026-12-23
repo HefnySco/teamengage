@@ -127,6 +127,26 @@ or a *derived* value, never the stored record.
   ambiguous; `betaflight:sim` and `droneengage:sim` each resolve one
   owner. Records never merge because names or repos match.
 
+### 3.1 The `owner` line and the Touches rule (TE-0888)
+
+A copy of an App document in a workspace that does not own the App
+declares `owner: <workspace>`. No owner line, or an owner equal to the
+reading workspace in any letter case, means the workspace owns the App.
+The line is how two workspaces can hold the same App id — the
+integration copies — without losing which one the App belongs to.
+
+The write rule the line feeds: a task that touches an App of another
+workspace must also touch an App its own workspace owns. Propose, edit
+and rescope refuse a Touches set that resolves only to foreign Apps,
+and approval refuses it too — the message names the App and the owner
+workspace and the two correct actions: create the task in the owner
+workspace, or add the own App that the integration changes. The human's
+cross-cutting mark keeps its effect. Mentions stay free: `relates`,
+`found_by`, the summary and the `apps` field of ideas and discussions
+may name a foreign App. `te validate` reports an App id active in two
+registered workspaces with no owner on any copy, an owner that is not a
+registered workspace, and an open item that breaks the rule.
+
 ## 4. Publication and access
 
 ### 4.1 The three rights

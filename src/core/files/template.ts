@@ -230,7 +230,12 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
   TBD Touches bring a warning, not a refusal — approval is the gate that
   refuses them — unless the entry is the human's
   'cross-cutting — <reason>' mark. A workspace with no apps pack skips
-  the rule.
+  the rule. An App's \`owner: <workspace>\` line makes it foreign when the
+  owner is another workspace: a write whose Touches resolve only to
+  foreign Apps is refused, and approval refuses it too — create the task
+  in the owner workspace, or add the own App that the integration
+  changes. Mentions stay free: relates, found_by and the apps field of
+  ideas and discussions may name a foreign App.
 - Never edit or remove the "te:" frontmatter line; never move files into
   done/ — status lives in TeamEngage, the human moves files.
 - Notes worth keeping in a task: note <id> {text} (appends to its "## Notes").

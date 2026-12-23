@@ -1,6 +1,6 @@
 import { isStale } from "../model/claim.js";
 import { PACK, TIERS } from "../model/item.js";
-import { relationRefs, shapeAllowed, keyValues } from "../model/refs.js";
+import { relationRefs, shapeAllowed, keyValues, soleRelation } from "../model/refs.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
 import { appLinkEntries, parseAppLinkPin, parseAppRef } from "../address/app-ref.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
@@ -30,7 +30,8 @@ import {
   typeSpec,
   type Pack,
 } from "../pack/index.js";
-import { teHome, loadMachineConfig, loadWorkspaceConfig } from "../config/config.js";
+import { teHome, loadMachineConfig, loadWorkspaceConfig, sameWorkspaceName } from "../config/config.js";
+import { appOwnerOf, foreignOnlyTouchesText, ownershipOfResolution } from "../ops/apps.js";
 import { workspacePrivacy } from "../model/workspace.js";
 import { normalizeDomain } from "../domains/domains.js";
 import { APPS_PACK, fileReferencesOf } from "../pack/load.js";
@@ -58,6 +59,15 @@ import { workspaceSkillNames } from "../index/context.js";
  * PACK is the model's single load — a fresh `loadPack()` here would pay a
  * second YAML parse on every process start.
  */
+/** TE-0888: the Touches field the app-touch resolve relation declares —
+ *  derived from the kernel pack, the same seam daemon/pack.ts uses, so the
+ *  validator never names the pack literal. */
+const TOUCHES_RESOLVE_FIELD = soleRelation(
+  PACK,
+  "app-touch",
+  (r) => typeof r.resolve === "object" && r.resolve.extract !== undefined,
+).field;
+
 const PRE_WORK_PHASES: readonly string[] = KERNEL_PHASES.slice(0, 2);
 const CLOSED_PHASE = KERNEL_PHASES[KERNEL_PHASES.length - 1];
 /** TE-0346: the phase where the holder must work — the same phase test autoReleaseDue sweeps on. */
@@ -184,6 +194,10 @@ export type FindingKind =
   // TE-0868: a workspace.yaml `links:` entry whose root does not resolve —
   // the same unavailable-source finding the App-link health pass reports
   | "workspace_link"
+  // TE-0888: an App id active in two registered workspaces with no owner
+  // on any copy, an owner that is not a registered workspace, or an open
+  // item whose Touches resolve only to foreign Apps
+  | "app_owner"
   // TE-0656 / D-0044: a container's stored status sits on a different
   // phase than its derived display status
   | "status_mismatch"
@@ -275,6 +289,18 @@ export interface ValidateOpts {
    *  references (resolveRepoDir bound by the caller). Absent, repo-rooted
    *  references report `unavailable` — never a false `missing`. */
   fileRepoDir?: (name: string) => string | undefined;
+  /** TE-0888: the validating workspace's own name — the own/foreign
+   *  split of an open item's Touches needs it. Absent skips the
+   *  open-item ownership check. */
+  workspaceName?: string;
+  /** TE-0888: every registered workspace name, the validating one
+   *  included — an App owner naming none (in any letter case) reports
+   *  app_owner. Absent skips the owner-registration check. */
+  registeredWorkspaces?: string[];
+  /** TE-0888: the copies of an App id the other registered workspaces
+   *  hold — the id matches in any letter case. Absent skips the
+   *  shared-App check. */
+  foreignAppCopies?: (appId: string) => { workspace: string; owner?: string }[];
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -839,6 +865,86 @@ export function appLinkFindings(index: Index): Finding[] {
         );
       }
     }
+  }
+  return out;
+}
+
+/**
+ * TE-0888: the ownership rule's report-only half. Three reports, all
+ * dormant without the apps pack:
+ *
+ * - an App id active in two registered workspaces when no copy declares
+ *   an owner — the write-time rule cannot tell which workspace the App
+ *   belongs to until one copy says so;
+ * - an owner that is not a registered workspace (in any letter case) —
+ *   a typo there silently makes the App foreign everywhere;
+ * - an open item whose Touches resolve only to foreign Apps — the same
+ *   decision the write-time and approval gates refuse, reported here
+ *   because a hand-written file can bypass both. Terminal and archived
+ *   items are history, and the cross-cutting mark keeps its effect.
+ */
+export function appOwnerFindings(index: Index, opts: ValidateOpts = {}): Finding[] {
+  if (!index.loadedPacks().some((p) => p.name === APPS_PACK)) return [];
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    if ((it.pack ?? index.pack) !== APPS_PACK) continue;
+    const owner = appOwnerOf(it.meta);
+    if (owner !== undefined && opts.registeredWorkspaces?.length) {
+      if (!opts.registeredWorkspaces.some((n) => sameWorkspaceName(owner, n))) {
+        out.push({
+          severity: "warning",
+          kind: "app_owner",
+          item: it.meta.id,
+          path: it.path,
+          fix: "register the owner workspace on this machine, or fix the owner line",
+          message: `${it.meta.id} owner '${owner}' is not a registered workspace`,
+        });
+      }
+    }
+    if (opts.foreignAppCopies !== undefined) {
+      const copies = opts.foreignAppCopies(it.meta.id);
+      if (
+        copies.length > 0 &&
+        owner === undefined &&
+        copies.every((c) => c.owner === undefined)
+      ) {
+        const where = copies.map((c) => c.workspace).join(", ");
+        out.push({
+          severity: "warning",
+          kind: "app_owner",
+          item: it.meta.id,
+          path: it.path,
+          fix: "declare owner: <owning workspace> on the copies in the other workspaces",
+          message:
+            `${it.meta.id} is active here and in ${where} with no owner — ` +
+            `a task in the wrong workspace cannot be told apart from an integration`,
+        });
+      }
+    }
+  }
+  const wsName = opts.workspaceName;
+  if (wsName === undefined) return out;
+  for (const it of index.items.values()) {
+    if ((it.pack ?? index.pack) === APPS_PACK) continue;
+    const pack = index.packOf(it);
+    if (!pack) continue;
+    if (pack.terminal.has(it.meta.status) || it.meta.archived) continue;
+    if (it.cross_cutting !== undefined) continue;
+    // a hand-written file can carry junk — findings never throw
+    const touches = (it.meta.touches ?? []).filter((t): t is string => typeof t === "string");
+    if (!touches.length) continue;
+    const res = index.resolveFieldKeys(pack, TOUCHES_RESOLVE_FIELD, touches);
+    if (res.dormant) continue;
+    const ownership = ownershipOfResolution(res, wsName);
+    if (!ownership.foreignOnly) continue;
+    out.push({
+      severity: "error",
+      kind: "app_owner",
+      item: it.meta.id,
+      path: it.path,
+      fix: "move the item to the owner workspace, or add the own App the integration changes",
+      message: `${it.meta.id} ${foreignOnlyTouchesText(ownership.foreign)}`,
+    });
   }
   return out;
 }
@@ -2189,6 +2295,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...appDomainFindings(index));
   findings.push(...appSkillFindings(index));
   findings.push(...appLinkFindings(index));
+  findings.push(...appOwnerFindings(index, opts));
   findings.push(...policyFindings(index));
   findings.push(...privacyFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
