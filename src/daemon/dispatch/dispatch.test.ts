@@ -5833,6 +5833,47 @@ describe("reviewer conflict escalation (TE-0873)", () => {
     expect(conflicts[0].reviewers[1].reason).toContain("same model family");
   });
 
+  it("asks for a lone item after its only reviewer fails twice, and the selection lifts the block", async () => {
+    const countFile = join(home, `reviewer-count-${Math.random().toString(36).slice(2, 7)}`);
+    const script = join(home, `reviewer-${Math.random().toString(36).slice(2, 7)}.sh`);
+    writeFileSync(
+      script,
+      `count=0\n[ -f "${countFile}" ] && count=$(cat "${countFile}")\ncount=$((count + 1))\necho "$count" > "${countFile}"\nif [ "$count" -le 2 ]; then\n  exit 1\nfi\nsleep 30\n`,
+    );
+    const reviewer = `sh ${script} --model claude-sonnet-5-6`;
+    writeMachineReviewers([reviewer]);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: "WS-0001", status: "in_review", submittedModel: "gemini-3-pro" }],
+    );
+    await claimReviews(wsr, ["WS-0001"]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+
+    await failNextRun(d);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+    await failNextRun(d);
+    const blockDeadline = Date.now() + 8000;
+    while (!ops.index.get("WS-0001")?.meta.dispatch_blocked && Date.now() < blockDeadline) {
+      await sleep(40);
+    }
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked?.reason).toContain("two failed dispatch runs");
+
+    const conflicts = d.reviewerConflicts(ops);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].item_ids).toEqual(["WS-0001"]);
+    expect(conflicts[0].reviewers[0].reason).toContain("failed twice on this item");
+
+    const startsBefore = dispatchStarts().length;
+    await d.applyReviewerSelection(ops, conflicts[0], "r1");
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked).toBeUndefined();
+    d.tick();
+    await untilEvent("dispatch_start", startsBefore + 1);
+    expect(dispatchStarts().length).toBe(startsBefore + 1);
+    expect(dispatchStarts().at(-1)?.data.command).toBe(reviewer);
+    expect(d.reviewerConflicts(ops)).toEqual([]);
+  });
+
   it("removes the entry when a permitted reviewer becomes available", async () => {
     const gate = join(home, `gate-${Math.random().toString(36).slice(2, 7)}`);
     writeMachineReviewers([

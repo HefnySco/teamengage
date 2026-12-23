@@ -30,12 +30,12 @@ import {
   WorkspaceOps,
 } from "../api/ops.js";
 import { loadMachineConfig, niceCommandAvailable, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
-import { normalizeDomain } from "../../core/domains/domains.js";
 import { parseTargetRef } from "../../core/address/refs.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, runCoderCommands, runReviewerCommands, type DispatchAgent } from "../../core/model/workspace.js";
-import type { Tier } from "../../core/model/item.js";
+import type { ReviewerSelection, Tier } from "../../core/model/item.js";
 import {
+  actorDomainRefusal,
   actorOfCommand,
   admit,
   agentName,
@@ -60,6 +60,7 @@ import {
   reviewerConflicts as collectReviewerConflicts,
   type ReviewerConflict,
 } from "../../core/dispatch/reviewer-conflicts.js";
+import { AUTO_ITEM_BLOCK, isAutomaticItemBlock } from "../../core/dispatch/item-block.js";
 import type { Actor } from "../../core/model/actor.js";
 import { selectionMatchesCommandActor } from "../../core/model/reviewer-selection.js";
 import { MandateState, type Mandate } from "../../core/mandate/mandate.js";
@@ -206,18 +207,6 @@ const ROLE_DOWN_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
 
 /** TE-0707: a stored failure cause caps at 240 characters. */
 const ROLE_CAUSE_MAX = 240;
-
-/** TE-0208: the reason prefix the per-item breaker writes — automatic-block guards match it. */
-const AUTO_ITEM_BLOCK = "two failed dispatch runs";
-
-/** The breaker's own block: legacy records can lack the actor, so the reason prefix decides there. */
-function isAutomaticItemBlock(block: { reason: string; actor?: string } | undefined): boolean {
-  return (
-    !!block &&
-    block.reason.startsWith(AUTO_ITEM_BLOCK) &&
-    (block.actor === undefined || block.actor === "daemon")
-  );
-}
 
 /**
  * TE-0594: the event kinds a steward run answers. The spellings avoid the
@@ -1459,11 +1448,7 @@ export class Dispatcher {
   private permittedReviewerCommands(item: RunItem, reviewers: ResolvedCommand[]): ResolvedCommand[] {
     if (item.reviewer_selection?.kind === "human") return [];
     return reviewers.filter((entry) => {
-      const excluded = new Set((entry.actor.exclude_domains ?? []).map((domain) => normalizeDomain(domain)));
-      const domainHit = (item.domains ?? [])
-        .map((domain) => normalizeDomain(domain))
-        .find((domain) => excluded.has(domain));
-      if (domainHit) return false;
+      if (actorDomainRefusal(entry.actor, item)) return false;
       return item.reviewer_selection
         ? selectionMatchesCommandActor(item.reviewer_selection, entry.actor)
         : reviewerModelAllowed(entry.actor.model, item, this.wsr.ws.config.review_models);
@@ -4901,7 +4886,35 @@ export class Dispatcher {
         };
       }),
       this.wsr.ws.config.review_models,
+      (itemId, command) => this.reviewerItemFailures.get(itemId)?.get(command) ?? 0,
     );
+  }
+
+  /** Apply the human's reviewer answer and give that command a fresh two-run item allowance. */
+  async applyReviewerSelection(
+    ops: WorkspaceOps,
+    conflict: ReviewerConflict,
+    choice: string,
+  ): Promise<{ item_ids: string[]; selection: ReviewerSelection }> {
+    const result = await ops.applyReviewerSelection(conflict, choice);
+    this.noteReviewerSelection(result.item_ids, result.selection);
+    return result;
+  }
+
+  private noteReviewerSelection(itemIds: string[], selection: ReviewerSelection): void {
+    if (selection.kind !== "agent") return;
+    const selected = this.resolveCommands().reviewers.find((entry) =>
+      selectionMatchesCommandActor(selection, entry.actor),
+    );
+    if (!selected) return;
+    let changed = false;
+    for (const itemId of itemIds) {
+      const counts = this.reviewerItemFailures.get(itemId);
+      if (!counts?.delete(selected.command)) continue;
+      changed = true;
+      if (!counts.size) this.reviewerItemFailures.delete(itemId);
+    }
+    if (changed) this.persist();
   }
 
   private recordFailure(role: string, itemId: string, why: string, cause?: string, command?: string): void {

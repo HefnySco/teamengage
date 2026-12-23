@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Actor } from "../model/actor.js";
 import type { ReviewerSelection, Tier } from "../model/item.js";
 import { selectionMatchesCommandActor } from "../model/reviewer-selection.js";
-import { reviewerModelRefusal, REVIEW_STATUS, type RunItem } from "./selector.js";
+import { actorDomainRefusal, reviewerModelRefusal, REVIEW_STATUS, type RunItem } from "./selector.js";
 
 /** One configured reviewer command and its dispatcher down state. */
 export interface ReviewerConflictCommand {
@@ -44,6 +44,8 @@ export interface ReviewerConflict {
   options: ReviewerConflictOption[];
 }
 
+type ConflictRefusal = ReviewerConflictRefusal & { selectable: boolean };
+
 const reviewerLabel = (actor: Actor): string =>
   `${actor.session}${actor.model ? ` — model ${actor.model}` : " — no declared model"}`;
 
@@ -61,12 +63,16 @@ const conflictId = (key: string): string =>
  * down carries both parts in its reason. A live agent selection closes its
  * item's entry only while it names a configured command that is not down
  * after a failed retry; a missing or down selection asks again. A personal
- * selection closes the entry for the current submission.
+ * selection closes the entry for the current submission. Two failed runs
+ * on the item itself exhaust a reviewer for that item; a domain exclusion
+ * is permanent, so that reviewer is named in the cause but never offered
+ * as an answer admit would refuse.
  */
 export function reviewerConflicts(
   items: RunItem[],
   reviewers: ReviewerConflictCommand[],
   reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier },
+  itemFailureCount?: (itemId: string, command: string) => number,
 ): ReviewerConflict[] {
   if (!reviewers.length) return [];
   const groups = new Map<
@@ -74,7 +80,7 @@ export function reviewerConflicts(
     {
       coder_model?: string;
       selection_problem?: string;
-      refusals: ReviewerConflictRefusal[];
+      refusals: ConflictRefusal[];
       items: Array<{ id: string; title: string }>;
     }
   >();
@@ -91,26 +97,39 @@ export function reviewerConflicts(
       if (selectedIndex < 0) {
         selectionProblem = `the selected reviewer ${selectionLabel(selection)} is not configured`;
       } else {
-        const down = reviewers[selectedIndex].down;
-        if (down && down.retries > 0) {
-          selectionProblem = `the selected reviewer ${selectionLabel(selection)} is down after a failed retry`;
+        const selected = reviewers[selectedIndex];
+        const domainReason = actorDomainRefusal(selected.actor, item);
+        const failures = itemFailureCount?.(item.id, selected.command) ?? 0;
+        if (domainReason) {
+          selectionProblem = `the selected reviewer ${selectionLabel(selection)} is permanently refused — ${domainReason}`;
+        } else {
+          const down = selected.down;
+          if (down && down.retries > 0) {
+            selectionProblem = `the selected reviewer ${selectionLabel(selection)} is down after a failed retry`;
+          } else if (failures >= 2) {
+            selectionProblem = `the selected reviewer ${selectionLabel(selection)} failed twice on this item`;
+          }
         }
       }
       if (!selectionProblem) continue;
     }
 
-    const refusals: ReviewerConflictRefusal[] = [];
+    const refusals: ConflictRefusal[] = [];
     let available = false;
     for (const [index, reviewer] of reviewers.entries()) {
       const reasons: string[] = [];
       if (selectionProblem && index !== selectedIndex) {
         reasons.push("the human selected another reviewer for this item");
       }
+      const domainReason = actorDomainRefusal(reviewer.actor, item);
+      if (domainReason) reasons.push(domainReason);
       const modelReason = reviewerModelRefusal(reviewer.actor.model, item, reviewModels);
       if (modelReason) reasons.push(modelReason);
       if (reviewer.down && reviewer.down.retries > 0) {
         reasons.push(`down after a failed retry — ${reviewer.down.cause}`);
       }
+      const failures = itemFailureCount?.(item.id, reviewer.command) ?? 0;
+      if (failures >= 2) reasons.push("failed twice on this item");
       if (!selectionProblem && !reasons.length) {
         available = true;
         break;
@@ -123,6 +142,7 @@ export function reviewerConflicts(
         command: reviewer.command,
         label,
         reason: reasons.join("; "),
+        selectable: !domainReason,
       });
     }
     if (!selectionProblem && (available || refusals.length !== reviewers.length)) continue;
@@ -160,15 +180,17 @@ export function reviewerConflicts(
         ...(group.coder_model ? { coder_model: group.coder_model } : {}),
         item_ids: itemsInGroup.map((item) => item.id),
         items: itemsInGroup,
-        reviewers: group.refusals,
+        reviewers: group.refusals.map(({ selectable: _selectable, ...refusal }) => refusal),
         options: [
-          ...group.refusals.map((refusal) => ({
-            id: refusal.option,
-            kind: "agent" as const,
-            agent: refusal.agent,
-            ...(refusal.model ? { model: refusal.model } : {}),
-            label: refusal.label,
-          })),
+          ...group.refusals
+            .filter((refusal) => refusal.selectable)
+            .map((refusal) => ({
+              id: refusal.option,
+              kind: "agent" as const,
+              agent: refusal.agent,
+              ...(refusal.model ? { model: refusal.model } : {}),
+              label: refusal.label,
+            })),
           { id: "human", kind: "human" as const, label: "review personally" },
         ],
       };

@@ -281,6 +281,14 @@ export function reviewerModelAllowed(
   return reviewerModelRefusal(model, item, reviewModels) === undefined;
 }
 
+/** The actor's permanent domain gate for one item, or undefined when it may run there. */
+export function actorDomainRefusal(actor: Actor, item: RunItem): string | undefined {
+  const excluded = new Set((actor.exclude_domains ?? []).map((d) => normalizeDomain(d)));
+  if (!excluded.size) return undefined;
+  const hit = (item.domains ?? []).map((d) => normalizeDomain(d)).find((d) => excluded.has(d));
+  return hit ? `domain #${hit} excluded by machine.yaml exclude_domains` : undefined;
+}
+
 /**
  * TE-0208 / TE-0386 (K4): the ONE admission answer — a pure function over
  * (item, actor, view, clock): an item and an actor give ok or the refusal
@@ -300,11 +308,8 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
   // TE-0248 → TE-0386: the actor's domain access is a permanent gate — an
   // item in an excluded domain never runs for this actor, whatever the
   // filter or a dispatch_push flag says. The reason names the refused domain.
-  const excluded = new Set((actor.exclude_domains ?? []).map((d) => normalizeDomain(d)));
-  if (excluded.size) {
-    const hit = (item.domains ?? []).map((d) => normalizeDomain(d)).find((d) => excluded.has(d));
-    if (hit) failed.push(`domain #${hit} excluded by machine.yaml exclude_domains`);
-  }
+  const domainRefusal = actorDomainRefusal(actor, item);
+  if (domainRefusal) failed.push(domainRefusal);
   // actor tier — a declared tier below the item's can never take it; the
   // claim gate's state machine refuses the same with the same words.
   // A reviewer actor's tier is not checked here — the review_models rule

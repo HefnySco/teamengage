@@ -2979,7 +2979,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         .find((entry) => entry.id.toLowerCase() === wanted);
       if (!conflict) throw new NotFoundError(`no reviewer conflict '${body.entry.trim()}'`);
       return await deltaReply(ops, async () => {
-        const result = await ops.applyReviewerSelection(conflict, body.choice as string);
+        const result = await d.applyReviewerSelection(ops, conflict, body.choice as string);
         if (d.isEnabled()) d.tick();
         return result;
       });

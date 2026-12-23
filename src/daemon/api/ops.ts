@@ -197,6 +197,7 @@ import {
   type WaitState,
 } from "../../core/dispatch/selector.js";
 import type { ReviewerConflict } from "../../core/dispatch/reviewer-conflicts.js";
+import { isAutomaticItemBlock } from "../../core/dispatch/item-block.js";
 import { selectionMatchesReviewerSession } from "../../core/model/reviewer-selection.js";
 import { MandateBook } from "../mandate/mandates.js";
 import {
@@ -9370,6 +9371,11 @@ export class WorkspaceOps {
         metaPatch: { reviewer_selection: selection },
         actor: this.actorFor("human"),
       });
+      if (isAutomaticItemBlock(meta.dispatch_blocked)) {
+        await this.store.perform(storedId, meta.version, this.actorFor("human"), {
+          type: "dispatch_unblock",
+        });
+      }
       item_ids.push(meta.id);
     }
     return { item_ids, selection };
