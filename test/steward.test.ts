@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Dispatcher } from "../src/daemon/dispatch/dispatch.js";
+import { WorkspaceOps } from "../src/daemon/api/ops.js";
 import { FakeClock, type Clock } from "../src/core/clock/clock.js";
 import { resolveWorkspace, type LoadedWorkspace } from "../src/core/config/config.js";
 import { PlansStore } from "../src/daemon/store/store.js";
@@ -595,5 +596,160 @@ describe("steward seat sessions (TE-0677)", () => {
     const start = events.find((e) => e.kind === "steward_start")!.data;
     // the source node has no approval transition — only the task draft waits
     expect(start.items).toEqual(["WS-0002"]);
+  }, 30_000);
+
+  it("TEO-0010: a fixed steward with an empty scope starts no run and reads off in dispatch status", async () => {
+    writeMachineRunSteward(fakeSteward(undefined, { quick: true }));
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "waiting", question: { text: "waits in every fixed scope" } },
+    ]);
+    ctx.workspaces.set("ws", wsr);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const fixed = ops.ensureFixedStewards({ session: "test", machine: "test" });
+    expect(fixed.map((m) => m.fixed).sort()).toEqual(["custom", "full", "light"]);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    d.tick();
+    await sleep(400);
+    d.tick();
+    await sleep(400);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(0);
+
+    const res = await api("/api/dispatch?ws=ws");
+    expect(res.status).toBe(200);
+    const status = (await res.json()) as {
+      fixed_stewards?: Array<{ slot?: string; state?: string; scope?: string; off?: boolean }>;
+    };
+    expect(status.fixed_stewards?.map((row) => row.slot).sort()).toEqual(["custom", "full", "light"]);
+    for (const row of status.fixed_stewards ?? []) {
+      expect(row.state).toBe("active");
+      expect(row.scope).toBe("");
+      expect(row.off).toBe(true);
+    }
+  }, 30_000);
+
+  it("TEO-0010: an amend waits for the next fixed run, and pause plus resume keeps the scope", async () => {
+    writeMachineRunSteward(fakeSteward());
+    const wsr = await makeWs(`autonomy: solo\ndispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "waiting", question: { text: "first scope" } },
+      { id: "WS-0002", status: "waiting", question: { text: "second scope" } },
+    ]);
+    ctx.workspaces.set("ws", wsr);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const fixed = ops.ensureFixedStewards({ session: "test", machine: "test" });
+    const light = fixed.find((m) => m.fixed === "light");
+    expect(light).toBeDefined();
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+    const amend = (scope: string) =>
+      api(`/api/mandates/${light!.id}/amend?ws=ws`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope }),
+      });
+
+    let res = await amend("WS-0001");
+    expect(res.status, await res.clone().text()).toBe(200);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const first = events.filter((e) => e.kind === "steward_start")[0].data;
+    expect(first.mandate).toBe(light!.id);
+    expect(first.items).toEqual(["WS-0001"]);
+    const runId = String(first.run);
+
+    res = await amend("WS-0002");
+    expect(res.status, await res.clone().text()).toBe(200);
+    const notInLiveRun = await decide({
+      run: runId,
+      mandate: light!.id,
+      item: "WS-0002",
+      action: "advice",
+      recommendation: "the amended scope has not reached this run yet",
+    });
+    expect(notInLiveRun.status).toBe(403);
+    expect(((await notInLiveRun.json()) as { message?: string }).message).toContain(
+      `steward run '${runId}' does not cover item WS-0002`,
+    );
+
+    const pause = await api(`/api/mandates/${light!.id}/pause?ws=ws`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(pause.status, await pause.clone().text()).toBe(200);
+    const paused = (await pause.json()) as { mandate: { state: string; scope: string } };
+    expect(paused.mandate.state).toBe("paused");
+    expect(paused.mandate.scope).toBe("WS-0002");
+    d.tick();
+    await untilEvent("steward_exit", 1);
+
+    const resume = await api(`/api/mandates/${light!.id}/resume?ws=ws`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(resume.status, await resume.clone().text()).toBe(200);
+    const resumed = (await resume.json()) as { mandate: { state: string; scope: string } };
+    expect(resumed.mandate.state).toBe("active");
+    expect(resumed.mandate.scope).toBe("WS-0002");
+    d.tick();
+    await untilEvent("steward_start", 2);
+    const second = events.filter((e) => e.kind === "steward_start")[1].data;
+    expect(second.mandate).toBe(light!.id);
+    expect(second.items).toEqual(["WS-0002"]);
+  }, 30_000);
+
+  it("TEO-0010: a live fixed run cannot act on a moved item, and the refusal names the new owner", async () => {
+    writeMachineRunSteward(fakeSteward());
+    const wsr = await makeWs(`autonomy: solo\ndispatch:\n  enabled: true\n  filter: "*"\n`, [
+      {
+        id: "WS-0001",
+        status: "in_review",
+        aiReview: { verdict: "ok", summary: "ready to accept" },
+      },
+    ]);
+    ctx.workspaces.set("ws", wsr);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const fixed = ops.ensureFixedStewards({ session: "test", machine: "test" });
+    const light = fixed.find((m) => m.fixed === "light");
+    const full = fixed.find((m) => m.fixed === "full");
+    expect(light).toBeDefined();
+    expect(full).toBeDefined();
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+    const amend = (id: string, scope: string) =>
+      api(`/api/mandates/${id}/amend?ws=ws`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope }),
+      });
+
+    let res = await amend(light!.id, "WS-0001");
+    expect(res.status, await res.clone().text()).toBe(200);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const start = events.find((e) => e.kind === "steward_start")!.data;
+    expect(start.mandate).toBe(light!.id);
+    const runId = String(start.run);
+
+    res = await amend(light!.id, "");
+    expect(res.status, await res.clone().text()).toBe(200);
+    res = await amend(full!.id, "WS-0001");
+    expect(res.status, await res.clone().text()).toBe(200);
+
+    const moved = await decide({
+      run: runId,
+      mandate: light!.id,
+      item: "WS-0001",
+      event: "verdict",
+      action: "answer",
+      text: "the old run still tries its item",
+    });
+    expect(moved.status).toBe(403);
+    const message = ((await moved.json()) as { message?: string }).message ?? "";
+    expect(message).toContain(light!.id);
+    expect(message).toContain(full!.id);
+    expect(message).toMatch(/owner|owns/);
   }, 30_000);
 });

@@ -207,6 +207,7 @@ import {
   type ExclusiveSteward,
 } from "../mandate/exclusive.js";
 import {
+  MANDATE_ESCALATE_ALL,
   mandateBudgetBreach,
   mandateRefusal,
   type Mandate,
@@ -3409,6 +3410,47 @@ export class WorkspaceOps {
   }
 
   /**
+   * TEO-0010: the active mandate that owns one item under the seat sweep's
+   * overlap rule — the narrower coverage wins, the oldest mandate id breaks
+   * a tie. The refusal text names this owner when an amended fixed steward
+   * no longer covers an item its live run started with.
+   */
+  private mandateScopeOwner(itemId: string): Mandate | undefined {
+    const key = itemId.toUpperCase();
+    const scopeItems = new Map<string, RunItem>();
+    for (const x of this.index.items.values()) {
+      scopeItems.set(x.meta.id.toUpperCase(), this.mandateRunItem(x));
+    }
+    if (!scopeItems.has(key)) return undefined;
+    const covering: Array<{ mandate: Mandate; covered: number }> = [];
+    for (const mandate of this.mandates.list()) {
+      if (mandate.state !== "active") continue;
+      let filter: ReturnType<typeof parseDispatchFilter> | undefined;
+      try {
+        filter = parseDispatchFilter(mandate.scope);
+      } catch {
+        filter = undefined;
+      }
+      let covered = 0;
+      let hasItem = false;
+      for (const [id, item] of scopeItems) {
+        let hit = false;
+        try {
+          hit = matchesDispatchFilter(filter, item, "work", scopeItems);
+        } catch {
+          hit = false;
+        }
+        if (!hit) continue;
+        covered += 1;
+        if (id === key) hasItem = true;
+      }
+      if (hasItem) covering.push({ mandate, covered });
+    }
+    covering.sort((a, b) => a.covered - b.covered || compareIds(a.mandate.id, b.mandate.id));
+    return covering[0]?.mandate;
+  }
+
+  /**
    * TE-0709: the active mandates whose scope covers at least one item this
    * scope also covers. Two mandates over the same item would each start a
    * seat run on one event, so the propose reply and the confirm preview
@@ -3467,7 +3509,21 @@ export class WorkspaceOps {
     const m = this.mandates.require(raw);
     const id = itemId.toUpperCase();
     const inScope = m.state === "active" ? this.mandateInScope(m, id) : false;
-    const refusal = mandateRefusal(m, power, inScope, id);
+    let refusal = mandateRefusal(m, power, inScope, id);
+    // TEO-0010: when scope alone refuses the use, name the mandate the
+    // overlap rule now gives the item to — a live run that started before
+    // the amend must say who took the item over, not only why it lost it
+    if (
+      refusal &&
+      !inScope &&
+      m.state === "active" &&
+      m.powers.includes(power) &&
+      !m.escalate.includes(MANDATE_ESCALATE_ALL) &&
+      !m.escalate.includes(power)
+    ) {
+      const owner = this.mandateScopeOwner(id);
+      if (owner) refusal = `${refusal} — owner ${owner.id}`;
+    }
     if (refusal) throw new ForbiddenError(refusal);
     // TE-0798: human_only bars every mandate power on the item — the human's
     // own unmandated actions never reach this check

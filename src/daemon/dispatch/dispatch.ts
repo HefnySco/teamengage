@@ -249,6 +249,18 @@ export interface StewardRun {
   started_at: string;
 }
 
+/** TEO-0010: one fixed steward slot in GET /api/dispatch. */
+export interface DispatchFixedSteward {
+  id: string;
+  slot: NonNullable<Mandate["fixed"]>;
+  state: Mandate["state"];
+  scope: string;
+  powers: Mandate["powers"];
+  /** an empty scope is the fixed steward's off switch */
+  off: boolean;
+  run: { id: string; items: string[]; pid: number; started_at: string } | null;
+}
+
 interface StewardChild extends StewardRun {
   child?: ChildProcess;
   command?: string;
@@ -294,6 +306,8 @@ interface DispatchPersistedState {
   now_runs?: string[];
   /** TE-0678: mandate id → in-scope item id → board fingerprint of its last seat run */
   seat_state?: Record<string, Record<string, string>>;
+  /** TEO-0010: mandate id → the scope text the seat memory belongs to */
+  seat_scopes?: Record<string, string>;
   /** TE-0679: mandate id → item id → seat touches without a powered action */
   seat_no_progress?: Record<string, Record<string, number>>;
   /** TE-0679: mandate id → item id → the board fingerprint it was held at */
@@ -717,6 +731,8 @@ export class Dispatcher {
   private eventLog: Array<{ kind: string; at: string; data: Record<string, unknown> }> = [];
   /** TE-0678: mandate id → in-scope item id → the board fingerprint its last seat run saw */
   private seatState = new Map<string, Record<string, string>>();
+  /** TEO-0010: mandate id → the scope text that seatState, holds and retry memory belong to */
+  private seatScopes = new Map<string, string>();
   /** TE-0679: mandate id → item id → no-progress strikes under stop.no_progress */
   private seatNoProgress = new Map<string, Map<string, number>>();
   /** TE-0679: mandate id → item id → the board fingerprint it was held at */
@@ -828,6 +844,9 @@ export class Dispatcher {
           if (typeof fp === "string") clean[itemId] = fp;
         }
         this.seatState.set(mandateId, clean);
+      }
+      for (const [mandateId, scope] of Object.entries(saved.seat_scopes ?? {})) {
+        if (typeof scope === "string") this.seatScopes.set(mandateId, scope);
       }
       for (const [mandateId, counts] of Object.entries(saved.seat_no_progress ?? {})) {
         if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
@@ -979,6 +998,7 @@ export class Dispatcher {
       // deliberate overrun; every other dispatch claim still stops at the cap
       now_runs: [...this.children.values()].filter((e) => e.now).map((e) => e.id),
       seat_state: Object.fromEntries(this.seatState),
+      seat_scopes: Object.fromEntries(this.seatScopes),
       seat_no_progress: Object.fromEntries(
         [...this.seatNoProgress].map(([mandateId, counts]) => [mandateId, Object.fromEntries(counts)]),
       ),
@@ -1902,6 +1922,29 @@ export class Dispatcher {
     };
   }
 
+  /** TEO-0010: the fixed steward slots as GET /api/dispatch reports them. */
+  private fixedStewardViews(ops: WorkspaceOps): DispatchFixedSteward[] {
+    const out: DispatchFixedSteward[] = [];
+    for (const m of ops.mandates.list()) {
+      if (m.fixed === undefined) continue;
+      const live = [...this.stewardRuns.values()].find(
+        (run) => run.mandate === m.id && (run.pid <= 0 || pidAlive(run.pid)),
+      );
+      out.push({
+        id: m.id,
+        slot: m.fixed,
+        state: m.state,
+        scope: m.scope,
+        powers: m.powers,
+        off: m.scope.trim() === "",
+        run: live
+          ? { id: live.id, items: [...live.items], pid: live.pid, started_at: live.started_at }
+          : null,
+      });
+    }
+    return out;
+  }
+
   status() {
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const resolved = this.resolveCommands();
@@ -2007,6 +2050,8 @@ export class Dispatcher {
       // TE-0638: machine.yaml run.steward — the command or null; the your-desk
       // mandate form reads it to say when no steward can act on a mandate
       steward: resolved.steward ?? null,
+      // TEO-0010: the fixed steward slots — an empty scope reads as off here
+      fixed_stewards: this.fixedStewardViews(ops),
       failures: Object.fromEntries(this.failures),
       // TE-0707: down roles with their cause, down-since and next retry time
       role_downs: this.roleDownsList(),
@@ -3773,6 +3818,7 @@ export class Dispatcher {
   resetSeat(mandateId: string): { mandate: string } {
     const id = mandateId.trim().toUpperCase();
     this.seatState.delete(id);
+    this.seatScopes.delete(id);
     this.seatNoProgress.delete(id);
     this.seatHolds.delete(id);
     this.seatRetry.delete(id);
@@ -3830,12 +3876,37 @@ export class Dispatcher {
    */
   private async stewardSweep(resolved: ResolvedCommands, ops: WorkspaceOps, items: RunItem[]): Promise<void> {
     const mandates = ops.mandates.list();
-    const activeIds = new Set(
-      mandates.filter((m) => m.state === MandateState.enum.active).map((m) => m.id),
+    const activeById = new Map(
+      mandates.filter((m) => m.state === MandateState.enum.active).map((m) => [m.id, m] as const),
     );
+    const activeIds = new Set(activeById.keys());
     // TE-0677: pause and end kill the seat session — the exit handler
     // drops the run and reports steward_exit with the reason
     let seatStateDirty = false;
+    // TEO-0010: the seat memory belongs to one scope text. An amend is a
+    // new board for the seat — its next run starts clean, while a live
+    // run keeps the item list it started with.
+    for (const [id, mandate] of activeById) {
+      const remembered = this.seatScopes.get(id);
+      if (remembered === undefined && !this.seatScopes.has(id)) {
+        this.seatScopes.set(id, mandate.scope);
+        seatStateDirty = true;
+        continue;
+      }
+      if (remembered === mandate.scope) continue;
+      this.seatScopes.set(id, mandate.scope);
+      this.seatState.delete(id);
+      this.seatNoProgress.delete(id);
+      this.seatHolds.delete(id);
+      this.seatRetry.delete(id);
+      seatStateDirty = true;
+    }
+    for (const id of [...this.seatScopes.keys()]) {
+      if (!activeIds.has(id)) {
+        this.seatScopes.delete(id);
+        seatStateDirty = true;
+      }
+    }
     for (const id of [...this.seatState.keys()]) {
       if (!activeIds.has(id)) {
         this.seatState.delete(id);
@@ -4060,10 +4131,13 @@ export class Dispatcher {
       if (this.stewardBusy(entry.mandate.id)) continue;
       const live = ops.mandates.get(entry.mandate.id);
       if (!live || live.state !== MandateState.enum.active) continue;
+      // TEO-0010: an amend during the sweep applies from the next run —
+      // this resolved item list belongs to the scope the sweep started with
+      if (live.scope !== entry.mandate.scope) continue;
       // TE-0684: the fingerprints ride on the run — seatState learns them
       // only when the run exits with code 0, so a failed run leaves the
       // board diff open for the backed-off retry
-      this.startSteward(entry.mandate, entry.scopeIds, entry.waiting, entry.held, entry.fingerprints, decisions, command, ops);
+      this.startSteward(live, entry.scopeIds, entry.waiting, entry.held, entry.fingerprints, decisions, command, ops);
     }
   }
 
