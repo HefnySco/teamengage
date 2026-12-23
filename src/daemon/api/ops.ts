@@ -203,7 +203,12 @@ import { isAutomaticItemBlock } from "../../core/dispatch/item-block.js";
 import { selectionMatchesReviewerSession } from "../../core/model/reviewer-selection.js";
 import { MandateBook } from "../mandate/mandates.js";
 import { BatchBook } from "../batch/batches.js";
-import type { Batch, BatchMember, BatchProposal } from "../../core/batch/batch.js";
+import {
+  BATCH_ACTION_REMOVE,
+  type Batch,
+  type BatchMember,
+  type BatchProposal,
+} from "../../core/batch/batch.js";
 import {
   planExclusiveStewardAmend,
   type ExclusiveMove,
@@ -3873,6 +3878,15 @@ export class WorkspaceOps {
     return createdAt > openedAt;
   }
 
+  /** Items the human removed from this batch. Growth never puts one back; only the human add lever can. */
+  private batchGrowthRemoved(batch: Batch): Set<string> {
+    const removed = new Set<string>();
+    for (const entry of batch.history) {
+      if (entry.action === BATCH_ACTION_REMOVE) removed.add(entry.member.toUpperCase());
+    }
+    return removed;
+  }
+
   /**
    * The current growth closure candidates. found_by names the member whose
    * work found the item; depends_on runs the other way — the member needs
@@ -3896,6 +3910,7 @@ export class WorkspaceOps {
     const members = new Map<string, { member: BatchMember; order: number }>();
     batch.members.forEach((member, order) => members.set(member.id.toUpperCase(), { member, order }));
     const held = new Set(batch.held.map((h) => h.id.toUpperCase()));
+    const removed = this.batchGrowthRemoved(batch);
     const candidates = new Map<string, Candidate>();
     const consider = (
       item: IndexedItem | undefined,
@@ -3906,7 +3921,7 @@ export class WorkspaceOps {
     ) => {
       if (!item || !this.batchGrowthEligible(item, batch)) return;
       const key = item.meta.id.toUpperCase();
-      if (members.has(key) || held.has(key)) return;
+      if (members.has(key) || held.has(key) || removed.has(key)) return;
       const existing = candidates.get(key);
       const better =
         !existing ||
@@ -3946,12 +3961,14 @@ export class WorkspaceOps {
    * Put the waits-for-the-human mark on an item the growth limit held.
    * The open question is the mark the inbox and the dispatcher already
    * understand; the batch id is in its text. An existing question is never
-   * overwritten — the Log line still names the batch there.
+   * overwritten — the hold fact joins its context, so the same inbox card
+   * names the batch and keeps the question the human already owes.
    */
   private async batchGrowthMarkHeld(itemId: string, batch: Batch, reason: string): Promise<void> {
     const at = this.clock.iso();
+    const holdText = `Batch ${batch.id} holds this item: ${reason}.`;
     const question = {
-      text: `Batch ${batch.id} holds this item: ${reason}.`,
+      text: holdText,
       context: "The item stays outside the batch until the human decides.",
       asked_by: "daemon",
       asked_at: at,
@@ -3959,7 +3976,13 @@ export class WorkspaceOps {
     await this.store.annotate(itemId, {
       heading: "Log",
       lines: [`- batch ${batch.id} growth hold: ${reason}`],
-      metaPatch: (current) => (current.question ? {} : { question }),
+      metaPatch: (current) => {
+        const existing = current.question as Question | undefined;
+        if (!existing || typeof existing.text !== "string") return { question };
+        if (existing.text.includes(batch.id) || existing.context?.includes(batch.id)) return {};
+        const context = [existing.context?.trimEnd(), holdText].filter(Boolean).join("\n\n");
+        return { question: { ...existing, context } };
+      },
       actor: this.daemonActor(),
     });
   }
@@ -3985,7 +4008,8 @@ export class WorkspaceOps {
         const key = candidate.item.meta.id.toUpperCase();
         if (
           live.members.some((m) => m.id.toUpperCase() === key) ||
-          live.held.some((h) => h.id.toUpperCase() === key)
+          live.held.some((h) => h.id.toUpperCase() === key) ||
+          this.batchGrowthRemoved(live).has(key)
         ) {
           continue;
         }
@@ -15657,8 +15681,8 @@ export class WorkspaceOps {
     // domains into the stored set after the write, while the index's
     // resolved_apps reflects the new Touches. Add only, never remove.
     await this.syncAppDomains(id);
-    // TEO-0016: a new depends_on edge of a batch member grows the batch.
-    if (change.depends_on !== undefined) await this.batchGrowthSweep(actor);
+    // TEO-0016: a member's new depends_on edge, or a found_by edge that names one, grows the batch.
+    if (change.depends_on !== undefined || change.found_by !== undefined) await this.batchGrowthSweep(actor);
     return warning ? { ...r, warnings: [warning] } : r;
   }
 
@@ -15704,7 +15728,10 @@ export class WorkspaceOps {
       this.shapeRefResolver(),
       `setFoundBy ${id}`,
     );
-    return this.store.setFoundBy(id, foundBy, this.actorFor("human"));
+    const r = await this.store.setFoundBy(id, foundBy, this.actorFor("human"));
+    // TEO-0016: a found_by edge that names a batch member grows the batch.
+    await this.batchGrowthSweep("human");
+    return r;
   }
 
   /**

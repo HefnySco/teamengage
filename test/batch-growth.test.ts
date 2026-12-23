@@ -167,6 +167,33 @@ describe("TEO-0016 — found_by growth", () => {
 
     expect(memberOf(f, id)).toMatchObject({ source: "WS-0001", depth: 1 });
   });
+
+  it("a draft edit that adds found_by runs the sweep at once", async () => {
+    const f = await growthFixture();
+    await openBatch(f);
+
+    const id = await proposeOne(f, { type: "bug", title: "linked after propose" });
+    expect(memberOf(f, id)).toBeUndefined();
+
+    await f.ops.editDraft(id, "human", {
+      reason: "the seed found it",
+      found_by: ["WS-0001"],
+    });
+
+    expect(memberOf(f, id)).toMatchObject({ kind: "grown", source: "WS-0001", depth: 1 });
+  });
+
+  it("the human found_by edit runs the sweep at once", async () => {
+    const f = await growthFixture();
+    await openBatch(f);
+
+    const id = await proposeOne(f, { type: "bug", title: "linked by the human" });
+    expect(memberOf(f, id)).toBeUndefined();
+
+    await f.ops.setFoundBy(id, ["WS-0001"]);
+
+    expect(memberOf(f, id)).toMatchObject({ kind: "grown", source: "WS-0001", depth: 1 });
+  });
 });
 
 describe("TEO-0016 — depends_on growth", () => {
@@ -235,6 +262,30 @@ describe("TEO-0016 — depends_on growth", () => {
   });
 });
 
+describe("TEO-0016 — removed members stay out", () => {
+  it("a removed grown member does not rejoin on a later write, and the human can add it again", async () => {
+    const f = await growthFixture();
+    await openBatch(f);
+    const human = { session: "human", machine: "test" };
+
+    const id = await proposeOne(f, { type: "bug", title: "removed by the human", found_by: ["WS-0001"] });
+    expect(memberOf(f, id)).toMatchObject({ kind: "grown" });
+
+    await f.ops.batchRemoveMember("B-0001", id, human, "the human took it out");
+    expect(memberOf(f, id)).toBeUndefined();
+
+    await proposeOne(f, { type: "task", title: "an unrelated later write" });
+    let batch = f.ops.batches.require("B-0001");
+    expect(batch.members.some((m) => m.id === id)).toBe(false);
+    expect(batch.history.map((h) => h.action)).toEqual(["join", "remove"]);
+
+    await f.ops.batchAddMember("B-0001", { id, reason: "the human chose it again" }, human);
+    batch = f.ops.batches.require("B-0001");
+    expect(batch.members.find((m) => m.id === id)).toMatchObject({ kind: "seed", depth: 0 });
+    expect(batch.history.map((h) => h.action)).toEqual(["join", "remove", "add"]);
+  });
+});
+
 describe("TEO-0016 — exclusions", () => {
   it("relates-only links, epics, ideas, discussions and pre-open items do not join", async () => {
     const f = await growthFixture();
@@ -300,6 +351,37 @@ describe("TEO-0016 — growth limits hold items for the human", () => {
     expect(batch.held[0].reason).toContain("max_depth");
     expect(batch.history.map((h) => h.action)).toEqual(["join", "hold"]);
     expect(f.store.idx.get(held)?.meta.question?.text).toContain("B-0001");
+  });
+
+  it("a held item with an open question keeps that question and the mark names the batch", async () => {
+    const f = await growthFixture();
+    await openBatch(f, { max_grown: 0, max_depth: 5 });
+
+    const held = await proposeOne(f, { type: "bug", title: "already has a question" });
+    await f.store.annotate(held, {
+      heading: "Log",
+      lines: ["- test question"],
+      metaPatch: {
+        question: {
+          text: "Which part is broken?",
+          asked_by: "human",
+          asked_at: f.clock.iso(),
+        },
+      },
+    });
+
+    await f.ops.editDraft(held, "human", {
+      reason: "the seed found it",
+      found_by: ["WS-0001"],
+    });
+
+    const batch = f.ops.batches.require("B-0001");
+    expect(batch.held).toHaveLength(1);
+    expect(batch.held[0]).toMatchObject({ id: held });
+    const question = f.store.idx.get(held)?.meta.question;
+    expect(question?.text).toBe("Which part is broken?");
+    expect(question?.context).toContain("Batch B-0001 holds this item");
+    expect(question?.context).toContain("max_grown 0 is full");
   });
 });
 
