@@ -5963,12 +5963,13 @@ const Graph = ({ onOpen, id }) => {
         f.domain && !(domains ?? []).some((d) => d.name === f.domain) && html`<option value=${f.domain}>#${f.domain}</option>`}
         ${(domains ?? []).map((d) => html`<option value=${d.name}>#${d.name}</option>`)}
       </select>
-      <select class="form-select form-select-sm w-auto" value=${f.max} title="most nodes the graph draws — the rest fold into a '+N more' node"
+      <select class="form-select form-select-sm w-auto" value=${f.max} title="most nodes the graph draws — full can be slow; the rest fold into a '+N more' node"
         onChange=${(e) => update({ max: Number(e.target.value) })}>
         <option value=${80}>80 nodes</option>
         <option value=${200}>200 nodes</option>
+        <option value=${350}>350 nodes</option>
         <option value=${500}>500 nodes</option>
-        <option value=${0}>all nodes</option>
+        <option value=${0}>full</option>
       </select>
       <label class="form-check-label small d-flex align-items-center gap-1" title="also show tasks one step away: dependencies, dependents, parent and children">
         <input type="checkbox" class="form-check-input mt-0" checked=${f.linked} disabled=${!filtering}
