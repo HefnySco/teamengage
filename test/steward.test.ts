@@ -49,6 +49,7 @@ let daemon: DaemonHandle;
 let api: (path: string, init?: RequestInit) => Promise<Response>;
 const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
 const activeDispatchers: Dispatcher[] = [];
+let stewardScriptSeq = 0;
 
 async function makeWs(
   config: string,
@@ -123,7 +124,9 @@ function fakeSteward(model?: string, opts: { quick?: boolean; promptOut?: string
   const dir = join(home, "bin");
   mkdirSync(dir, { recursive: true });
   const tag = `${model ? `-${model}` : ""}${opts.quick ? "-quick" : ""}${opts.promptOut ? "-prompt" : ""}`;
-  const script = join(dir, `fake-steward${tag}`);
+  // one file per fake — a quick script can still execute when the next test
+  // writes, and Linux refuses a write to a running executable (ETXTBSY)
+  const script = join(dir, `fake-steward${tag}-${++stewardScriptSeq}`);
   const body = opts.quick
     ? [`echo "seat done under $TE_MANDATE ($TE_STEWARD_RUN)"`]
     : [`echo "seat alive under $TE_MANDATE ($TE_STEWARD_RUN)"`, "exec sleep 120"];
