@@ -165,6 +165,19 @@ function coverage(scope: string, itemsById: ReadonlyMap<string, RunItem>): Set<s
   return out;
 }
 
+function scopeCoversItem(
+  scope: string,
+  item: RunItem,
+  itemsById: ReadonlyMap<string, RunItem>,
+): boolean {
+  if (!scope.trim()) return false;
+  try {
+    return matchesDispatchFilter(parseDispatchFilter(scope.trim()), item, "work", itemsById);
+  } catch {
+    return false;
+  }
+}
+
 function pushMove(
   moves: ExclusiveMove[],
   item: string,
@@ -186,8 +199,9 @@ function pushMove(
  * Plan one fixed steward's scope amend against the other fixed stewards.
  * Exact positive id clauses move their items by adding `-ID` to every other
  * fixed steward that covers them now. When such an id leaves the target
- * scope, its automatic `-ID` clauses leave the other stewards again. Every
- * remaining overlap is a refusal: a pattern may not take items silently.
+ * scope, only a current owner releases it: the `-ID` clause leaves only the
+ * one steward that takes the item back, while the others stay excluded.
+ * Every remaining overlap is a refusal: a pattern may not take items silently.
  *
  * The function is pure — ops decides whether to write it (amend) or only
  * report it (dry_run).
@@ -203,13 +217,20 @@ export function planExclusiveStewardAmend(input: {
 
   const scopes = new Map<string, string>();
   for (const steward of input.stewards) scopes.set(steward.id, steward.scope.trim());
+  const originalScopes = new Map(scopes);
   const target = input.stewards.find((m) => m.id === input.target.id) ?? input.target;
   const oldScope = target.scope.trim();
   const newScope = input.scope.trim();
   scopes.set(target.id, newScope);
 
-  const coversNow = (stewardId: string, itemKey: string): boolean =>
-    coverage(scopes.get(stewardId) ?? "", itemsById).has(itemKey);
+  const coversNow = (stewardId: string, itemKey: string): boolean => {
+    const item = itemsById.get(itemKey);
+    return item !== undefined && scopeCoversItem(scopes.get(stewardId) ?? "", item, itemsById);
+  };
+  const coversBefore = (stewardId: string, itemKey: string): boolean => {
+    const item = itemsById.get(itemKey);
+    return item !== undefined && scopeCoversItem(originalScopes.get(stewardId) ?? "", item, itemsById);
+  };
 
   const moves: ExclusiveMove[] = [];
   const newExact = exactPositiveIds(newScope);
@@ -225,22 +246,34 @@ export function planExclusiveStewardAmend(input: {
   }
 
   const oldExact = exactPositiveIds(oldScope);
-  const released = [...oldExact]
-    .filter((key) => !newExact.has(key))
-    .filter((key) => !itemsById.has(key) || !coversNow(target.id, key))
-    .sort();
-  if (released.length) {
-    const releasedSet = new Set(released);
+  const released = [...oldExact].filter((key) => !newExact.has(key)).sort();
+  for (const key of released) {
+    const item = itemsById.get(key);
+    if (!item) continue;
+    if (!coversBefore(target.id, key)) continue;
+    if (coversNow(target.id, key)) continue;
+    if (input.stewards.some((other) => other.id !== target.id && coversNow(other.id, key))) {
+      continue;
+    }
+
+    const probeSet = new Set([key]);
+    const candidates: Array<{ steward: ExclusiveSteward; scope: string }> = [];
     for (const other of input.stewards) {
       if (other.id === target.id) continue;
-      const next = removeNegativeClauses(scopes.get(other.id) ?? "", releasedSet);
-      if (!next.changed) continue;
-      scopes.set(other.id, next.scope);
-      for (const key of released) {
-        const item = itemsById.get(key);
-        if (item && coversNow(other.id, key)) pushMove(moves, item.id, target, other);
-      }
+      const currentScope = scopes.get(other.id) ?? "";
+      const stripped = removeNegativeClauses(currentScope, probeSet);
+      if (!stripped.changed) continue;
+      if (!scopeCoversItem(stripped.scope, item, itemsById)) continue;
+      candidates.push({ steward: other, scope: stripped.scope });
     }
+    if (!candidates.length) continue;
+
+    const exactCandidates = candidates.filter(({ steward }) =>
+      exactPositiveIds(scopes.get(steward.id) ?? "").has(key),
+    );
+    const chosen = exactCandidates[0] ?? candidates[0];
+    scopes.set(chosen.steward.id, chosen.scope);
+    if (coversNow(chosen.steward.id, key)) pushMove(moves, item.id, target, chosen.steward);
   }
 
   const coverages = new Map<string, Set<string>>();

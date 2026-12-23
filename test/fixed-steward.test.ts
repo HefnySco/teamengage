@@ -365,6 +365,63 @@ describe("fixed steward records (TEO-0008)", () => {
       await expectFixedScopesExclusive();
     });
 
+    it("moves one item twice, then turns off each holder in reverse order", async () => {
+      await amendScope("light", "*:ready");
+      await amendScope("full", "WS-0001");
+      await amendScope("custom", "WS-0001");
+      expect((await fixedSlot("light")).scope).toBe("*:ready, -WS-0001");
+      expect((await fixedSlot("full")).scope).toBe("WS-0001, -WS-0001");
+      expect((await fixedSlot("custom")).scope).toBe("WS-0001");
+
+      const customOff = await amendScope("custom", "");
+      expect(customOff.moves?.map((m) => m.message)).toContain("moved WS-0001 from custom to full");
+      expect((await fixedSlot("light")).scope).toBe("*:ready, -WS-0001");
+      expect((await fixedSlot("full")).scope).toBe("WS-0001");
+      expect((await fixedSlot("custom")).scope).toBe("");
+      await expectFixedScopesExclusive();
+
+      const fullOff = await amendScope("full", "");
+      expect(fullOff.moves?.map((m) => m.message)).toContain("moved WS-0001 from full to light");
+      expect((await fixedSlot("light")).scope).toBe("*:ready");
+      expect((await fixedSlot("full")).scope).toBe("");
+      expect((await fixedSlot("custom")).scope).toBe("");
+      await expectFixedScopesExclusive();
+    });
+
+    it("turns off a steward that no longer holds the item, then releases it to the pattern owner", async () => {
+      await amendScope("light", "*:ready");
+      await amendScope("full", "WS-0001");
+      await amendScope("custom", "WS-0001");
+
+      await amendScope("full", "");
+      expect((await fixedSlot("light")).scope).toBe("*:ready, -WS-0001");
+      expect((await fixedSlot("full")).scope).toBe("");
+      expect((await fixedSlot("custom")).scope).toBe("WS-0001");
+      await expectFixedScopesExclusive();
+
+      const customOff = await amendScope("custom", "");
+      expect(customOff.moves?.map((m) => m.message)).toContain("moved WS-0001 from custom to light");
+      expect((await fixedSlot("light")).scope).toBe("*:ready");
+      expect((await fixedSlot("full")).scope).toBe("");
+      expect((await fixedSlot("custom")).scope).toBe("");
+      await expectFixedScopesExclusive();
+    });
+
+    it("changes the current holder to another item while the previous exact owner takes the released item back", async () => {
+      await amendScope("light", "*:ready");
+      await amendScope("full", "WS-0001");
+      await amendScope("custom", "WS-0001");
+
+      const changed = await amendScope("custom", "WS-0002");
+      expect(changed.moves?.map((m) => m.message)).toEqual(
+        expect.arrayContaining(["moved WS-0002 from light to custom", "moved WS-0001 from custom to full"]),
+      );
+      expect((await fixedSlot("light")).scope).toBe("*:ready, -WS-0001, -WS-0002");
+      expect((await fixedSlot("full")).scope).toBe("WS-0001");
+      expect((await fixedSlot("custom")).scope).toBe("WS-0002");
+      await expectFixedScopesExclusive();
+    });
+
     it("dry_run reports a move without writing scope or history", async () => {
       await amendScope("light", "*:ready");
       const lightBefore = await fixedSlot("light");
