@@ -89,6 +89,11 @@ const ALLOW: Record<string, Set<string>> = {
   // vocabulary is kernel-owned, stored in mandates/*.json, pack-free
   "src/core/mandate/mandate.ts": new Set(["proposed", "active", "hold"]),
   "src/daemon/mandate/mandates.ts": new Set(["proposed", "active"]),
+
+  // TEO-0015 / DISC-26: the batch record's lifecycle (proposed), its seed
+  // member kind and its hold history action collide with pack spellings —
+  // batch vocabulary is kernel-owned, stored in batches/*.json, pack-free
+  "src/core/batch/batch.ts": new Set(["proposed", "seed", "hold"]),
   "src/daemon/api/ops.ts": new Set(["active", "hold", "apps", "app"]), // "apps" is the K-b resolve field name for the apps pack's Apps relation; "app" is the app: selector clause kind
   "src/daemon/store/store.ts": new Set(["reference"]), // TE-0845: the artifact-link purpose vocabulary — "reference" is the default purpose, a wire spelling colliding with the research pack's type id
 

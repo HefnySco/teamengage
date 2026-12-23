@@ -200,6 +200,8 @@ import type { ReviewerConflict } from "../../core/dispatch/reviewer-conflicts.js
 import { isAutomaticItemBlock } from "../../core/dispatch/item-block.js";
 import { selectionMatchesReviewerSession } from "../../core/model/reviewer-selection.js";
 import { MandateBook } from "../mandate/mandates.js";
+import { BatchBook } from "../batch/batches.js";
+import type { Batch, BatchProposal } from "../../core/batch/batch.js";
 import {
   planExclusiveStewardAmend,
   type ExclusiveMove,
@@ -3743,6 +3745,98 @@ export class WorkspaceOps {
   }
   mandateAck(id: string): Mandate {
     return this.mandates.ack(id);
+  }
+
+  // ---- batches (TEO-0015 / DISC-26): agents propose, the human seat ------
+  // ---- confirms, edits membership and closes -----------------------------
+
+  private _batches?: BatchBook;
+  /** The workspace's batch records — batches/B-NNNN.json in the plans repo. */
+  get batches(): BatchBook {
+    return (this._batches ??= new BatchBook(this.wsr.ws.plansDir, this.clock));
+  }
+
+  /**
+   * Why one seed cannot run tonight, or null when it can: the item must
+   * exist, sit on a non-terminal status and carry a type an actor may
+   * claim — a plan, a source or a delivery never runs. The answer names
+   * the seed so the chat can fix its choice. A batch only points at the
+   * item — nothing here writes it.
+   */
+  private batchSeedProblem(seedId: string): { id: string; problem: string } | null {
+    const it = this.index.getInsensitive(seedId);
+    if (!it) return { id: seedId, problem: `${seedId} — no item with this id` };
+    const pack = this.index.packOf(it) ?? PACK;
+    if (pack.terminal.has(String(it.meta.status))) {
+      return {
+        id: it.meta.id,
+        problem: `${it.meta.id} is ${it.meta.status} — a finished item cannot join a batch`,
+      };
+    }
+    const spec = typeSpec(pack, it.meta.type);
+    if (spec?.claimable !== true) {
+      return {
+        id: it.meta.id,
+        problem: `${it.meta.id} is type '${it.meta.type}' — a batch member must be work an agent can claim`,
+      };
+    }
+    return null;
+  }
+
+  /** The seed ids as stored, or one refusal naming every seed that cannot run. */
+  private batchSeedIds(seeds: Array<{ id: string; reason: string }>): Array<{ id: string; reason: string }> {
+    const problems: string[] = [];
+    const out: Array<{ id: string; reason: string }> = [];
+    for (const seed of seeds) {
+      if (typeof seed?.id !== "string" || !seed.id.trim()) {
+        problems.push("a seed needs an item id");
+        continue;
+      }
+      const problem = this.batchSeedProblem(seed.id);
+      if (problem) {
+        problems.push(problem.problem);
+        continue;
+      }
+      const it = this.index.getInsensitive(seed.id);
+      out.push({ id: it ? it.meta.id : seed.id.trim(), reason: seed.reason });
+    }
+    if (problems.length) {
+      throw new ValidationError(`batch seeds refused — ${problems.join("; ")}`, { seeds: problems });
+    }
+    return out;
+  }
+
+  /**
+   * Propose one batch — the chat's chosen seeds with their reasons, the
+   * end rules and the growth limits. One live batch per workspace; the
+   * record is inert until the human seat confirms it.
+   */
+  batchPropose(input: BatchProposal, by: { session: string; machine: string }): Batch {
+    const seeds = Array.isArray(input?.seeds) ? this.batchSeedIds(input.seeds) : input.seeds;
+    return this.batches.propose({ ...input, seeds }, by);
+  }
+
+  /** proposed → open. The route layer owns the human-seat gate; `words` is the human's relayed instruction. */
+  batchConfirm(id: string, by: { session: string; machine: string }, words?: string): Batch {
+    return this.batches.confirm(id, by, words);
+  }
+
+  /** The human seat adds one member — the same seed rules as a proposal's. */
+  batchAddMember(id: string, input: { id: string; reason: string }, by: { session: string; machine: string }): Batch {
+    const problem = this.batchSeedProblem(input.id);
+    if (problem) throw new ValidationError(`batch member refused — ${problem.problem}`);
+    const it = this.index.getInsensitive(input.id);
+    return this.batches.addMember(id, { id: it ? it.meta.id : input.id.trim(), reason: input.reason }, by);
+  }
+
+  /** The human seat removes one member — the history entry keeps the reason. */
+  batchRemoveMember(id: string, itemId: string, by: { session: string; machine: string }, reason?: string): Batch {
+    return this.batches.removeMember(id, itemId, by, reason);
+  }
+
+  /** open (or an unwanted proposal) → closed, the reason recorded. */
+  batchClose(id: string, reason: string | undefined, by: { session: string; machine: string }): Batch {
+    return this.batches.close(id, reason, by);
   }
 
   /**

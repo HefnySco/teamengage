@@ -2858,6 +2858,151 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // ---- batches (TEO-0015 / DISC-26): propose is open to agents, the ------
+  // ---- lifecycle levers are the human seat's — a session may confirm ------
+  // ---- only when it relays the human's recorded words ---------------------
+  app.get("/api/batches", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      // newest first — the run the human looks for is the latest one
+      return { batches: ops.batches.list().reverse() };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.get("/api/batches/:id", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return ops.batches.require(id);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/batches", async (req, reply) => {
+    try {
+      const body = (req.body ?? {}) as {
+        seeds?: unknown;
+        end_rules?: unknown;
+        limits?: unknown;
+        powers?: unknown;
+      };
+      if (!Array.isArray(body.seeds)) {
+        throw new ValidationError("batch propose needs a seeds list — [{id, reason}]");
+      }
+      const seeds = body.seeds.map((s) => {
+        const seed = (s ?? {}) as { id?: unknown; reason?: unknown };
+        return {
+          id: typeof seed.id === "string" ? seed.id : "",
+          reason: typeof seed.reason === "string" ? seed.reason : "",
+        };
+      });
+      const obj = (v: unknown, field: string): Record<string, unknown> | undefined => {
+        if (v === undefined) return undefined;
+        if (!v || typeof v !== "object" || Array.isArray(v)) {
+          throw new ValidationError(`batch.${field} must be an object`);
+        }
+        return v as Record<string, unknown>;
+      };
+      const powers = body.powers === undefined
+        ? undefined
+        : Array.isArray(body.powers)
+          ? body.powers.map((x) => String(x))
+          : (() => {
+              throw new ValidationError("batch.powers must be a list");
+            })();
+      const session = req.headers["x-te-session"];
+      const ops = opsFor(ctx, wsOf(req.query));
+      const b = ops.batchPropose(
+        {
+          seeds,
+          end_rules: (obj(body.end_rules, "end_rules") ?? {}) as never,
+          ...(obj(body.limits, "limits") ? { limits: obj(body.limits, "limits") as never } : {}),
+          ...(powers ? { powers } : {}),
+        },
+        {
+          session: typeof session === "string" && session ? session : "human",
+          machine: ops.store.machine,
+        },
+      );
+      return { batch: b };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  // literal paths — the web-route guard scans app.post("…") strings
+  app.post("/api/batches/:id/confirm", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const body = (req.body ?? {}) as { words?: unknown };
+      const words = typeof body.words === "string" && body.words.trim() ? body.words.trim() : undefined;
+      const session = req.headers["x-te-session"];
+      // an agent session confirms only as the seat — relaying the human's
+      // recorded words, the same answer tell gives (TE-0285)
+      if (typeof session === "string" && session && words === undefined) {
+        throw new ForbiddenError(
+          "batch confirm is the human seat's — a session must pass the human's recorded words",
+        );
+      }
+      const ops = opsFor(ctx, wsOf(req.query));
+      const b = ops.batchConfirm(
+        id,
+        {
+          session: typeof session === "string" && session ? session : "human",
+          machine: ops.store.machine,
+        },
+        words,
+      );
+      return { batch: b };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/batches/:id/members", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("batch membership is human-only");
+      }
+      const { id } = IdParam.parse(req.params);
+      const body = (req.body ?? {}) as { op?: unknown; id?: unknown; reason?: unknown };
+      if (typeof body.op !== "string" || !body.op.trim()) {
+        throw new ValidationError("batch members needs op — add or remove");
+      }
+      if (typeof body.id !== "string" || !body.id.trim()) {
+        throw new ValidationError("batch members needs an item id");
+      }
+      const itemId = body.id.trim();
+      const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+      const ops = opsFor(ctx, wsOf(req.query));
+      const by = { session: "human", machine: ops.store.machine };
+      const op = body.op.trim().toLowerCase();
+      if (op === "add") {
+        return { batch: ops.batchAddMember(id, { id: itemId, reason }, by) };
+      }
+      if (op === "remove") {
+        return { batch: ops.batchRemoveMember(id, itemId, by, reason || undefined) };
+      }
+      throw new ValidationError(`unknown batch members op '${body.op.trim()}' — ops are add, remove`);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/batches/:id/close", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("batch close is human-only");
+      }
+      const { id } = IdParam.parse(req.params);
+      const body = (req.body ?? {}) as { reason?: unknown };
+      const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : undefined;
+      const ops = opsFor(ctx, wsOf(req.query));
+      const b = ops.batchClose(id, reason, { session: "human", machine: ops.store.machine });
+      return { batch: b };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   /**
    * TE-0778: the steward's decision log — every steward_decision event,
    * newest first. The My desk tab reads it here now that the inbox keeps
