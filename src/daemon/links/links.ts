@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Index } from "../../core/index/index.js";
+import { Index, type IndexedItem } from "../../core/index/index.js";
 import {
   expandTilde,
   loadRegistry,
@@ -33,14 +34,43 @@ export interface KnownWorkspaceIndex {
   reload?: () => Promise<void>;
 }
 
+/** One document file's metadata fingerprint. */
+interface DocumentInputFile {
+  mtimeMs: number;
+  size: number;
+}
+
 /**
  * The file inputs a source's document index depends on: metadata that moves
  * when bytes change, plus the document-file paths the live index must cover.
+ * The split signatures let a read tell a document edit from a sibling file
+ * it cannot prove (for example a machine overlay file).
  */
 interface DocumentInputScan {
   signature: string;
+  workspaceSignature: string;
+  documentSignature: string;
+  otherSignature: string;
   /** document-file paths relative to the plans dir, with `/` separators */
   paths: Set<string>;
+  files: Map<string, DocumentInputFile>;
+}
+
+/** One watcher turn: debounce plus write-stability time, with a bounded poll interval. */
+const SHARED_INDEX_CATCH_UP_MS = 750;
+const SHARED_INDEX_CATCH_UP_POLL_MS = 50;
+
+/** Hash a file only when it stayed still for the read; otherwise the hash proves nothing. */
+function stableFileSha256(path: string): string | undefined {
+  try {
+    const before = statSync(path);
+    const text = readFileSync(path, "utf8");
+    const after = statSync(path);
+    if (before.mtimeMs !== after.mtimeMs || before.size !== after.size) return undefined;
+    return createHash("sha256").update(text).digest("hex");
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -57,6 +87,8 @@ interface DocumentInputScan {
  * sizes. The source therefore does not wait until it sees the outage: every
  * health pass and read compares the live inputs with a primed metadata scan,
  * and also checks that each document file still has a node in the live index.
+ * A document-only move is still not an outage when the live index proves it
+ * holds exactly those file bytes; only an unproven move reloads the store.
  */
 class TrackedWorkspaceSource implements AppDirectorySource {
   /** AppDirectorySource.index — unavailable sources fail here, never silently. */
@@ -64,6 +96,9 @@ class TrackedWorkspaceSource implements AppDirectorySource {
 
   private standalone?: Index;
   private inputSignature?: string;
+  private inputScan?: DocumentInputScan;
+  private inputScanPasses = new Set<number>();
+  private inputScanCache?: { passId: number; plansDir: string; scan: DocumentInputScan };
   private documentGlobs?: string[];
   private monitorDocumentInputs = false;
   private down: boolean;
@@ -133,11 +168,36 @@ class TrackedWorkspaceSource implements AppDirectorySource {
       this.standalone !== undefined &&
       (this.fallback || this.shared === undefined) &&
       signature !== this.inputSignature;
-    const sharedDocumentsMoved =
+    let sharedDocumentsMoved = false;
+    if (
       inputs !== undefined &&
       hasInputBaseline &&
       this.shared !== undefined &&
-      signature !== this.inputSignature;
+      signature !== this.inputSignature
+    ) {
+      // A normal edit is not an outage when the live index already holds
+      // exactly these bytes. Prove that per changed document and adopt the
+      // scan as the new baseline; anything unproven still reloads.
+      if (!this.fallback && this.sharedIndexHasCurrentDocuments(inputs)) {
+        this.adoptDocumentInputs(inputs);
+      } else if (
+        !this.fallback &&
+        this.sharedReload !== undefined &&
+        this.inputMoveCanProve(inputs)
+      ) {
+        // The scan can see the write before chokidar's write-stability delay
+        // publishes it to the store. Give the live watcher one bounded turn
+        // to prove those bytes before paying a full store reload.
+        const caughtUp = await this.sharedIndexCaughtUp(plansDir, inputs);
+        if (caughtUp !== undefined) {
+          this.adoptDocumentInputs(caughtUp);
+        } else {
+          sharedDocumentsMoved = true;
+        }
+      } else {
+        sharedDocumentsMoved = true;
+      }
+    }
     // A short rename can make the watcher drop a document node while the
     // files come back byte-identical. Metadata cannot see that case; the
     // path coverage check can.
@@ -152,17 +212,16 @@ class TrackedWorkspaceSource implements AppDirectorySource {
         await this.sharedReload();
         const live = this.shared?.();
         if (live !== undefined) this.captureDocumentGlobs(live);
-        const reloadedInputs = this.scanDocumentInputs(plansDir);
+        const reloadedInputs = this.scanDocumentInputs(plansDir, true);
         if (
           live !== undefined &&
           reloadedInputs.signature === signature &&
           this.documentPathsCovered(reloadedInputs.paths, live)
         ) {
           this.standalone = undefined;
-          this.inputSignature = reloadedInputs.signature;
+          this.adoptDocumentInputs(reloadedInputs);
           this.fallback = false;
           this.down = false;
-          this.monitorDocumentInputs = true;
           return true;
         }
         // The tree moved while the store reloaded, or the reload itself
@@ -185,13 +244,13 @@ class TrackedWorkspaceSource implements AppDirectorySource {
         if (inputs === undefined) {
           scanned = await Index.load(plansDir);
           this.captureDocumentGlobs(scanned);
-          scannedInputs = this.scanDocumentInputs(plansDir);
+          scannedInputs = this.scanDocumentInputs(plansDir, true);
         } else {
           let before = signature;
           for (let attempt = 0; attempt < 2; attempt++) {
             const next = await Index.load(plansDir);
             this.captureDocumentGlobs(next);
-            const after = this.scanDocumentInputs(plansDir);
+            const after = this.scanDocumentInputs(plansDir, true);
             scannedInputs = after;
             if (after.signature === before) {
               scanned = next;
@@ -204,8 +263,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
           throw new Error("workspace source changed during scan");
         }
         this.standalone = scanned;
-        this.inputSignature = scannedInputs.signature;
-        this.monitorDocumentInputs = true;
+        this.adoptDocumentInputs(scannedInputs);
       } catch {
         this.markDown();
         return false;
@@ -233,8 +291,16 @@ class TrackedWorkspaceSource implements AppDirectorySource {
         ? this.scanDocumentInputs(this.plansDir)
         : undefined;
     if (inputs !== undefined && inputs.signature !== this.inputSignature) {
-      void this.sync().catch(() => {});
-      throw new Error("workspace source unavailable");
+      if (
+        !this.fallback &&
+        this.shared !== undefined &&
+        this.sharedIndexHasCurrentDocuments(inputs)
+      ) {
+        this.adoptDocumentInputs(inputs);
+      } else {
+        void this.sync().catch(() => {});
+        throw new Error("workspace source unavailable");
+      }
     }
     if (inputs !== undefined && !this.fallback && this.sharedMissesDocuments(inputs.paths)) {
       void this.sync().catch(() => {});
@@ -258,6 +324,7 @@ class TrackedWorkspaceSource implements AppDirectorySource {
   }
 
   private captureDocumentGlobs(index: Index): void {
+    this.inputScanCache = undefined;
     const globs = new Set<string>();
     for (const pack of index.loadedPacks()) {
       for (const type of pack.types) {
@@ -269,10 +336,130 @@ class TrackedWorkspaceSource implements AppDirectorySource {
 
   /** Prime the metadata scan later reads compare against. */
   private primeDocumentInputs(plansDir: string): DocumentInputScan {
-    const scan = this.scanDocumentInputs(plansDir);
+    const scan = this.scanDocumentInputs(plansDir, true);
+    this.adoptDocumentInputs(scan);
+    return scan;
+  }
+
+  /** Accept a scan as the source's current input baseline. */
+  private adoptDocumentInputs(scan: DocumentInputScan): void {
+    this.inputScan = scan;
     this.inputSignature = scan.signature;
     this.monitorDocumentInputs = true;
-    return scan;
+  }
+
+  /**
+   * True when the shared live index already holds the exact bytes of every
+   * document whose metadata moved. Adds and content edits prove through the
+   * document's derived content hash; removes prove through the absence of
+   * that file's node. A workspace config move, a sibling-file move or a
+   * document type without a derived content hash cannot prove currency and
+   * stays on the reload path.
+   */
+  private sharedIndexHasCurrentDocuments(inputs: DocumentInputScan): boolean {
+    const previous = this.inputScan;
+    if (this.shared === undefined || this.plansDir === undefined || previous === undefined) {
+      return false;
+    }
+    if (!this.inputMoveCanProve(inputs)) return false;
+    let live: Index;
+    try {
+      live = this.shared();
+    } catch {
+      return false;
+    }
+    if (!this.documentPathsCovered(inputs.paths, live)) return false;
+    const changed = [...inputs.paths].filter((path) => {
+      const before = previous.files.get(path);
+      const now = inputs.files.get(path);
+      return (
+        before === undefined ||
+        now === undefined ||
+        before.mtimeMs !== now.mtimeMs ||
+        before.size !== now.size
+      );
+    });
+    const removed = [...previous.paths].filter((path) => !inputs.paths.has(path));
+    if (!changed.length && !removed.length) return false;
+    return (
+      changed.every((path) => this.liveDocumentMatchesBytes(live, path)) &&
+      removed.every((path) => this.liveDocumentRemoved(live, path))
+    );
+  }
+
+  /** A document-only move is the one shape the per-document currency proof can answer. */
+  private inputMoveCanProve(inputs: DocumentInputScan): boolean {
+    const previous = this.inputScan;
+    return (
+      previous !== undefined &&
+      inputs.workspaceSignature === previous.workspaceSignature &&
+      inputs.otherSignature === previous.otherSignature &&
+      inputs.documentSignature !== previous.documentSignature
+    );
+  }
+
+  /**
+   * Poll briefly for the shared watcher to publish the scan's document bytes.
+   * The wait is bounded; a dead watcher or a genuinely missed update still
+   * falls through to the reload path.
+   */
+  private async sharedIndexCaughtUp(
+    plansDir: string,
+    initial: DocumentInputScan,
+  ): Promise<DocumentInputScan | undefined> {
+    const deadline = performance.now() + SHARED_INDEX_CATCH_UP_MS;
+    let inputs = initial;
+    for (;;) {
+      // A read outside this sync can prove and adopt the same scan while the
+      // watcher turn is still being polled. That adoption is already the
+      // currency proof; do not mistake it for no change and reload anyway.
+      if (!this.fallback && inputs.signature === this.inputSignature) return inputs;
+      if (this.sharedIndexHasCurrentDocuments(inputs)) return inputs;
+      if (performance.now() >= deadline) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, SHARED_INDEX_CATCH_UP_POLL_MS));
+      inputs = this.scanDocumentInputs(plansDir, true);
+    }
+  }
+
+  /** The indexed document node backed by exactly this file path. */
+  private documentNodeForPath(index: Index, path: string): IndexedItem | undefined {
+    if (this.plansDir === undefined) return undefined;
+    const abs = isAbsolute(path) ? path : resolve(this.plansDir, path);
+    const rel = relative(this.plansDir, abs).split(sep).join("/");
+    return [...index.items.values(), ...index.duplicateNodes].find(
+      (it) => it.path.split(sep).join("/") === rel,
+    );
+  }
+
+  /** The live index no longer carries a document entry backed by exactly this file path. */
+  private liveDocumentRemoved(index: Index, path: string): boolean {
+    if (this.plansDir === undefined) return false;
+    const abs = isAbsolute(path) ? path : resolve(this.plansDir, path);
+    if (index.docTypeForPath(abs)?.type.document?.sha256 === undefined) return false;
+    if (this.documentNodeForPath(index, path) !== undefined) return false;
+    const rel = relative(this.plansDir, abs).split(sep).join("/");
+    for (const invalidPath of index.invalidFiles.keys()) {
+      const invalidAbs = isAbsolute(invalidPath)
+        ? invalidPath
+        : resolve(this.plansDir, invalidPath);
+      const invalidRel = relative(this.plansDir, invalidAbs).split(sep).join("/");
+      if (invalidRel === rel) return false;
+    }
+    return true;
+  }
+
+  /** The live node for `path` carries the same content hash as the file on disk. */
+  private liveDocumentMatchesBytes(index: Index, path: string): boolean {
+    if (this.plansDir === undefined) return false;
+    const abs = isAbsolute(path) ? path : resolve(this.plansDir, path);
+    const hashField = index.docTypeForPath(abs)?.type.document?.sha256;
+    if (typeof hashField !== "string" || !hashField) return false;
+    const item = this.documentNodeForPath(index, path);
+    if (item === undefined) return false;
+    const indexed = (item.meta as unknown as Record<string, unknown>)[hashField];
+    if (typeof indexed !== "string") return false;
+    const actual = stableFileSha256(abs);
+    return actual !== undefined && indexed.toLowerCase() === actual;
   }
 
   /**
@@ -319,6 +506,17 @@ class TrackedWorkspaceSource implements AppDirectorySource {
     return true;
   }
 
+  /** Start one bounded input-scan pass; repeated reads in it share one scan. */
+  beginInputScanPass(passId: number): void {
+    this.inputScanPasses.add(passId);
+  }
+
+  /** End one input-scan pass; the next pass must stat the tree again. */
+  endInputScanPass(passId: number): void {
+    this.inputScanPasses.delete(passId);
+    if (this.inputScanPasses.size === 0) this.inputScanCache = undefined;
+  }
+
   /**
    * The document inputs an App read can depend on. A missing directory scans
    * as empty; when a file later appears the signature moves and sync reloads.
@@ -326,19 +524,47 @@ class TrackedWorkspaceSource implements AppDirectorySource {
    * The walk mirrors documentTreeSignature's metadata exactly, and also
    * returns the paths that match the declared document globs.
    */
-  private scanDocumentInputs(plansDir: string): DocumentInputScan {
+  private scanDocumentInputs(plansDir: string, fresh = false): DocumentInputScan {
+    // Cache only inside an explicit pass. A time-based cache can serve a scan
+    // taken before the caller's write; a read outside every pass stats fresh.
+    const passId =
+      this.inputScanPasses.size === 1 ? this.inputScanPasses.values().next().value : undefined;
+    const hit = this.inputScanCache;
+    if (
+      !fresh &&
+      passId !== undefined &&
+      hit !== undefined &&
+      hit.passId === passId &&
+      hit.plansDir === plansDir
+    ) {
+      return hit.scan;
+    }
+    const scan = this.readDocumentInputs(plansDir);
+    this.inputScanCache = passId === undefined ? undefined : { passId, plansDir, scan };
+    return scan;
+  }
+
+  /**
+   * Read the document input tree. Matched document files keep per-path
+   * metadata for the currency proof; sibling files stay in one separate
+   * signature because some document forms read them too (machine overlays),
+   * and an unexplained move there is not proof of currency.
+   */
+  private readDocumentInputs(plansDir: string): DocumentInputScan {
     const root = taskFolderOf(plansDir);
-    const parts: string[] = [];
     const paths = new Set<string>();
+    const files = new Map<string, DocumentInputFile>();
+    const documentParts: string[] = [];
+    const otherParts: string[] = [];
+    let workspaceSignature: string;
     try {
       const st = statSync(join(plansDir, "workspace.yaml"));
-      parts.push(`workspace.yaml:${st.mtimeMs}:${st.size}`);
+      workspaceSignature = `workspace.yaml:${st.mtimeMs}:${st.size}`;
     } catch {
-      parts.push("workspace.yaml:gone");
+      workspaceSignature = "workspace.yaml:gone";
     }
-    for (const files of this.documentGlobs ?? []) {
-      const treeParts: string[] = [];
-      const re = globToRegExp(files);
+    for (const glob of this.documentGlobs ?? []) {
+      const re = globToRegExp(glob);
       const walk = (dir: string): void => {
         let entries;
         try {
@@ -353,22 +579,46 @@ class TrackedWorkspaceSource implements AppDirectorySource {
             walk(p);
           } else if (entry.isFile()) {
             const relTask = relative(root, p).split(sep).join("/");
+            let stamp: string;
+            let stat: DocumentInputFile | undefined;
             try {
               const st = statSync(p);
-              treeParts.push(`${relTask}:${st.mtimeMs}:${st.size}`);
+              stat = { mtimeMs: st.mtimeMs, size: st.size };
+              stamp = `${relTask}:${st.mtimeMs}:${st.size}`;
             } catch {
-              treeParts.push(`${relTask}:gone`);
+              stamp = `${relTask}:gone`;
             }
             if (re.test(relTask)) {
-              paths.add(relative(plansDir, p).split(sep).join("/"));
+              documentParts.push(stamp);
+              if (stat !== undefined) {
+                const relPlans = relative(plansDir, p).split(sep).join("/");
+                paths.add(relPlans);
+                files.set(relPlans, stat);
+              }
+            } else {
+              otherParts.push(stamp);
             }
           }
         }
       };
-      walk(documentGlobDir(root, files));
-      parts.push(`${files}:${treeParts.sort().join("|")}`);
+      walk(documentGlobDir(root, glob));
     }
-    return { signature: parts.sort().join(";"), paths };
+    const documentSignature = documentParts.sort().join("|");
+    const otherSignature = otherParts.sort().join("|");
+    const globSignature = (this.documentGlobs ?? []).slice().sort().join("&");
+    return {
+      signature: [
+        `globs:${globSignature}`,
+        workspaceSignature,
+        `docs:${documentSignature}`,
+        `other:${otherSignature}`,
+      ].join(";"),
+      workspaceSignature,
+      documentSignature,
+      otherSignature,
+      paths,
+      files,
+    };
   }
 }
 
@@ -385,6 +635,7 @@ export class LinkedWorkspaces implements Links {
   private linkMissing = new Map<string, boolean>();
   private linkSources = new Map<string, TrackedWorkspaceSource>();
   private trackedSources: TrackedWorkspaceSource[] = [];
+  private inputScanPassSeq = 0;
   private refreshing?: Promise<void>;
 
   constructor(
@@ -545,6 +796,25 @@ export class LinkedWorkspaces implements Links {
     return this.refreshing;
   }
 
+  private beginInputScanPass(): number {
+    const passId = ++this.inputScanPassSeq;
+    for (const source of new Set(this.trackedSources)) source.beginInputScanPass(passId);
+    return passId;
+  }
+
+  private endInputScanPass(passId: number): void {
+    for (const source of new Set(this.trackedSources)) source.endInputScanPass(passId);
+  }
+
+  private withInputScanPass<T>(run: () => T): T {
+    const passId = this.beginInputScanPass();
+    try {
+      return run();
+    } finally {
+      this.endInputScanPass(passId);
+    }
+  }
+
   private async reconcile(): Promise<void> {
     const unique = [...new Set(this.trackedSources)];
     const results = new Map<TrackedWorkspaceSource, boolean>();
@@ -560,16 +830,18 @@ export class LinkedWorkspaces implements Links {
 
   /** TE-0868: the consumer's declared App links checked against the live directory. */
   appHealth(index: Index, workspace: string): Finding[] {
-    return appLinkHealthFindings(
-      index,
-      this.appDirectory,
-      new AppAccess(this.appSources, this.appDirectory),
-      workspace,
+    return this.withInputScanPass(() =>
+      appLinkHealthFindings(
+        index,
+        this.appDirectory,
+        new AppAccess(this.appSources, this.appDirectory),
+        workspace,
+      ),
     );
   }
 
   /** TE-0868: the foreign-index signature the findings cache must watch. */
   appHealthSignature(index: Index): string {
-    return appLinkHealthSignature(index, this.appDirectory);
+    return this.withInputScanPass(() => appLinkHealthSignature(index, this.appDirectory));
   }
 }

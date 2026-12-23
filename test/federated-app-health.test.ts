@@ -164,6 +164,7 @@ beforeAll(async () => {
       linksField([
         { name: "sim", target: "owner:sim", extra: 'purpose: "outage test", version: 9' },
         { name: "probe-fast", target: "owner:probe-fast" },
+        { name: "probe-normal", target: "owner:probe-normal" },
         { name: "probe-short", target: "owner:probe-short" },
         { name: "probe-frozen", target: "owner:probe-frozen" },
         { name: "gone", target: "owner:gone" },
@@ -192,6 +193,7 @@ beforeAll(async () => {
     {
       "sim.app.md": appDoc("sim", `version: 7\n${publishesTo("consumer")}`),
       "probe-fast.app.md": appDoc("probe-fast", `version: 11\n${publishesTo("consumer")}`),
+      "probe-normal.app.md": appDoc("probe-normal", `version: 41\n${publishesTo("consumer")}`),
       "probe-short.app.md": appDoc("probe-short", `version: 21\n${publishesTo("consumer")}`),
       "probe-frozen.app.md": appDoc("probe-frozen", `version: 31\n${publishesTo("consumer")}`),
       "closed.app.md": appDoc(
@@ -408,10 +410,14 @@ describe("findings() surface and recovery (TE-0868)", () => {
 async function realOwnerHarness() {
   const owner = fx("owner");
   const realKnown = known();
+  let reloadCount = 0;
   realKnown.set(realpathSync(owner.ws.plansDir), {
     name: "owner",
     index: () => owner.store.idx,
-    reload: () => owner.store.enqueue(() => owner.store.reindex()),
+    reload: () => {
+      reloadCount += 1;
+      return owner.store.enqueue(() => owner.store.reindex());
+    },
   });
   const links = await LinkedWorkspaces.load(fx("consumer").ws, home, realKnown);
   const clock = new FakeClock();
@@ -433,6 +439,7 @@ async function realOwnerHarness() {
     owner,
     ops,
     read,
+    reloads: () => reloadCount,
     close: async () => {
       await overlayTracker.close();
       await watcher.close();
@@ -584,6 +591,64 @@ describe("real source outage and late recovery (TE-0868)", () => {
       },
       { timeout: 2_000, interval: 50 },
     );
+  }, 20_000);
+
+  it("a normal edit in a healthy producer stays readable and never reloads the store", async () => {
+    const h = await realOwnerHarness();
+    try {
+      const before = h.read("owner:probe-normal");
+      expect(before.ok).toBe(true);
+      if (before.ok) expect(before.projection.fields.version).toBe(41);
+
+      writeFileSync(
+        join(h.owner.root, "apps", "probe-normal.app.md"),
+        appDoc("probe-normal", `version: 42\n${publishesTo("consumer")}`),
+      );
+      // Start the health pass before chokidar can publish the edit. The
+      // source must wait for the live index to prove the bytes, not reload.
+      const during = await h.ops.findings();
+      expect(findingsFor(during, "hub", "probe-normal")).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+      // The edit is in another document: even an unchanged App must not
+      // read as unavailable, and the live index must not pay a full reload.
+      const unchanged = h.read("owner:sim");
+      expect(unchanged.ok).toBe(true);
+      const edited = h.read("owner:probe-normal");
+      expect(edited.ok).toBe(true);
+      if (edited.ok) expect(edited.projection.fields.version).toBe(42);
+      expect(h.reloads()).toBe(0);
+    } finally {
+      await h.close();
+    }
+  }, 20_000);
+
+  it("a normal document add and remove in a healthy producer never reloads the store", async () => {
+    const h = await realOwnerHarness();
+    const file = join(h.owner.root, "apps", "probe-dynamic.app.md");
+    try {
+      writeFileSync(
+        file,
+        appDoc("probe-dynamic", `version: 51\n${publishesTo("consumer")}`),
+      );
+      await h.ops.findings();
+      const added = h.read("owner:probe-dynamic");
+      expect(added.ok).toBe(true);
+      if (added.ok) expect(added.projection.fields.version).toBe(51);
+      expect(h.reloads()).toBe(0);
+
+      rmSync(file);
+      await h.ops.findings();
+      const unchanged = h.read("owner:sim");
+      expect(unchanged.ok).toBe(true);
+      const removed = h.read("owner:probe-dynamic");
+      expect(removed.ok).toBe(false);
+      if (!removed.ok) expect(removed.code).toBe("NOT_FOUND");
+      expect(h.reloads()).toBe(0);
+    } finally {
+      rmSync(file, { force: true });
+      await h.close();
+    }
   }, 20_000);
 
   it("a fast unseen folder rename stays correct when the producer later changes", async () => {
