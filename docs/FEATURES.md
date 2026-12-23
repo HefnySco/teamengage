@@ -126,7 +126,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/items/:id/followup-hints` | daemon/api/api.test.ts › "followup-hints: default title names the source; suggested domains merge its own with inferred (TE-0250)" |
 | `GET /api/items/:id/artifacts` · `GET /api/artifacts` · `GET /api/artifacts/file` | daemon/api/api.test.ts › "serves files under .artifacts, refuses escapes, lists per item and workspace" |
 | `POST /api/artifacts/import` | daemon/api/api.test.ts › "dry-run plans; --apply attaches and moves; reruns are no-ops" |
-| `GET /api/artifacts/approval` · `POST /api/artifacts/approval` — the read is open, the write is human-only; approval binds workspace + path + SHA-256 on this machine (TE-0876) | daemon/api/api.test.ts › "interactive artifact approval (TE-0876)" |
+| `GET /api/artifacts/approval` · `POST /api/artifacts/approval` — the read and the write are human-only; approval binds workspace + path + SHA-256 on this machine (TE-0876) | daemon/api/api.test.ts › "interactive artifact approval (TE-0876)" |
 | `GET /api/search` — hits carry `section` (the document heading) when the match is a document section (TE-0843) | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" · "TE-0843: an active document section matches by text and names its heading" |
 | `GET /api/history` | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
 | `GET /api/why` | test/why.test.ts › "the surfaces agree (TE-0407)" |

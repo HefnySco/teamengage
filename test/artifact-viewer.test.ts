@@ -240,6 +240,7 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
       "artInteractiveApproved",
       "artInteractiveNotApproved",
       "artInteractiveFirstRun",
+      "artInteractiveChanged",
     ]) {
       expect(UI_STRINGS[key]?.en, key).toBeTruthy();
       expect(UI_STRINGS[key]?.ar, key).toBeTruthy();
@@ -277,6 +278,7 @@ describe("artifactViewer — pack-declared viewers (TE-0851)", () => {
     await settle();
     expect(postCalls).toHaveLength(0);
     expect(frame()).toBe(false);
+    expect(host.textContent).toContain("artInteractiveChanged");
 
     runButton().fire("click");
     await settle();

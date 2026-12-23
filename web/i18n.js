@@ -423,6 +423,7 @@ export const UI_STRINGS = {
   artInteractiveApproved: { en: "approved for this file version", ar: "معتمد لهذه النسخة من الملف" },
   artInteractiveNotApproved: { en: "not approved for this file version", ar: "غير معتمد لهذه النسخة من الملف" },
   artInteractiveFirstRun: { en: "The first Run approves this exact file version.", ar: "أول تشغيل يعتمد هذه النسخة نفسها من الملف." },
+  artInteractiveChanged: { en: "The file changed. Check the new version before you approve it.", ar: "تغير الملف. راجع النسخة الجديدة قبل اعتمادها." },
   allProjects: { en: "all projects", ar: "كل المشاريع" },
   noDomainMatches: { en: "no domain matches", ar: "لا مجال يطابق" },
   noDomainsYet: { en: "no domains yet — add one, or type one on an item page", ar: "لا مجالات بعد — أضف واحدًا أو اكتب واحدًا في صفحة عنصر" },

@@ -6515,12 +6515,14 @@ const ArtInteractivePane = ({ a }) => {
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [changed, setChanged] = useState(false);
   useEffect(() => {
     let live = true;
     setState(null);
     setRunning(false);
     setBusy(false);
     setError(null);
+    setChanged(false);
     api(`/api/artifacts/approval?path=${encodeURIComponent(a.path)}`)
       .then((s) => live && setState(s))
       .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
@@ -6536,8 +6538,10 @@ const ArtInteractivePane = ({ a }) => {
       let s = await api(`/api/artifacts/approval?path=${encodeURIComponent(a.path)}`);
       if (!shown || s?.sha256 !== shown.sha256 || Boolean(s?.approved) !== Boolean(shown.approved)) {
         setState(s);
+        setChanged(true);
         return;
       }
+      setChanged(false);
       if (!s?.approved) {
         s = await post("/api/artifacts/approval", {
           path: a.path,
@@ -6563,6 +6567,7 @@ const ArtInteractivePane = ({ a }) => {
       ${tk("artInteractiveApproval")}:
       <b>${state ? (state.approved ? tk("artInteractiveApproved") : tk("artInteractiveNotApproved")) : "…"}</b>
     </div>
+    ${changed ? html`<div class="small text-warning">${tk("artInteractiveChanged")}</div>` : ""}
     ${state && !state.approved ? html`<div class="small text-secondary">${tk("artInteractiveFirstRun")}</div>` : ""}
     <button type="button" class="btn btn-sm btn-primary" disabled=${busy || !state} onClick=${run}>
       ${busy ? "…" : tk("artInteractiveRun")}
