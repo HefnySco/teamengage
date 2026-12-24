@@ -35,11 +35,13 @@ phases: [draft, ready, closed]
 statuses:
   - {id: proposed,   phase: draft}
   - {id: active,     phase: ready}
+  # TEO-0028: a public seed card that waits for contributors
+  - {id: stub,       phase: ready}
   - {id: superseded, phase: closed, terminal: true, closed_as: archived}
 
 turn:
   human: [proposed]            # the human approves
-  agent: [active, superseded]
+  agent: [active, stub, superseded]
 
 actors: [agent, human, daemon]
 
@@ -80,9 +82,9 @@ types:
     # with the declared `version` it names one contract revision of the
     # document exactly (docs/FEDERATED-APPS.md §5); derived, never stored
     document: {sha256: sha256}
-    statuses: [active]
+    statuses: [active, stub]
     initial: active
-    fields: [id, title, status, kind, owner, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, links, publishes, version, skill, sha256]
+    fields: [id, title, status, kind, owner, design_profiles, design_files, repo, public, public_repo, build, run, cwd, args, aliases, domains, uses, links, publishes, version, skill, sha256]
     required: [id, title, kind]
     # TE-0847: `design_profiles` stores the selected ids; profile_sections
     # unions the `## ` headings the selection requires — common headings
@@ -177,6 +179,11 @@ fields:
   # any other value makes the App foreign here. Case is converted on read.
   owner:           {kind: string, optional: true}
   repo:            {kind: string, optional: true}
+  # TEO-0028: the Contributor Kit allowlist marks. `public` opens the card
+  # to export; `public_repo` is the public git URL the export prints in
+  # place of the private repo locator.
+  public:          {kind: boolean, optional: true, default: false}
+  public_repo:     {kind: string, optional: true}
   build:           {kind: string, optional: true}
   run:             {kind: string, optional: true}
   cwd:             {kind: string, optional: true}

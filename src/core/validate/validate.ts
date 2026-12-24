@@ -32,7 +32,8 @@ import {
 } from "../pack/index.js";
 import { teHome, loadMachineConfig, loadWorkspaceConfig, sameWorkspaceName } from "../config/config.js";
 import { appOwnerOf, foreignOnlyTouchesText, ownershipOfResolution } from "../ops/apps.js";
-import { workspacePrivacy } from "../model/workspace.js";
+import { KitConfig, workspacePrivacy } from "../model/workspace.js";
+import { workspaceSkillEntries } from "../skills/workspace.js";
 import { normalizeDomain } from "../domains/domains.js";
 import { APPS_PACK, fileReferencesOf } from "../pack/load.js";
 import { agentModel } from "../metrics/metrics.js";
@@ -191,6 +192,11 @@ export type FindingKind =
   // <workspace>:<app> reference, or repeats a name case-insensitively
   // TE-0865: or carries a malformed pin — anything but {version, sha256}
   | "app_link"
+  // TEO-0028: a Contributor Kit public mark with the wrong shape, or a
+  // public App card that names no repository URL at all
+  | "app_public"
+  // TEO-0028: a kit.yaml key whose value has the wrong shape
+  | "kit_config"
   // TE-0868: a workspace.yaml `links:` entry whose root does not resolve —
   // the same unavailable-source finding the App-link health pass reports
   | "workspace_link"
@@ -465,6 +471,55 @@ export function shapeFindings(index: Index): Finding[] {
 }
 
 /**
+ * TEO-0028: the Contributor Kit marks on one App card. These are field
+ * checks, so they ride typeFieldFindings — the daemon's incremental scan
+ * recomputes that same section when a document changes.
+ */
+function appPublicFieldFindings(it: IndexedItem, admitted: ReadonlySet<string> | undefined): Finding[] {
+  if (admitted !== undefined && !admitted.has("public")) return [];
+  const out: Finding[] = [];
+  const stored = it.meta as unknown as Record<string, unknown>;
+  const publicValue = stored.public;
+  if (publicValue !== undefined && typeof publicValue !== "boolean") {
+    out.push({
+      severity: "error",
+      kind: "app_public",
+      item: it.meta.id,
+      path: it.path,
+      fix: "use public: true or public: false",
+      message: `${it.meta.id} public: ${JSON.stringify(publicValue)} is not a boolean — use true or false`,
+    });
+  }
+  const publicRepo = stored.public_repo;
+  if (publicRepo !== undefined && typeof publicRepo !== "string") {
+    out.push({
+      severity: "error",
+      kind: "app_public",
+      item: it.meta.id,
+      path: it.path,
+      fix: "use public_repo: <public git url>",
+      message: `${it.meta.id} public_repo is not a string — use the public git URL`,
+    });
+  }
+  if (publicValue === true) {
+    const hasPublicRepo = typeof publicRepo === "string" && publicRepo.trim() !== "";
+    const repo = stored.repo;
+    const hasRepo = typeof repo === "string" && repo.trim() !== "";
+    if (!hasPublicRepo && !hasRepo) {
+      out.push({
+        severity: "warning",
+        kind: "app_public",
+        item: it.meta.id,
+        path: it.path,
+        fix: "add public_repo: <public git url>, or repo: <repository url>",
+        message: `${it.meta.id} is public but names no public_repo and no repo — the kit cannot publish a source URL`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Per-type field sets in the loaded graph (TE-0308 / K2): a type's
  * declared `fields` bounds what a node of it may carry — a stored field
  * outside the set is a finding, and so is a declared `required` field
@@ -494,6 +549,9 @@ export function typeFieldFindings(index: Index, ids?: ReadonlySet<string>): Find
           message: `${it.meta.id} misses '${fn}' — type '${it.meta.type}' requires it`,
         });
       }
+    }
+    if (pack.name === APPS_PACK && it.meta.type === "app") {
+      out.push(...appPublicFieldFindings(it, set));
     }
     if (!set) continue;
     // a glob-loaded document node is checked against the fields its file
@@ -1893,53 +1951,77 @@ function lessonMemoryFindings(index: Index, opts: ValidateOpts): Finding[] {
   return out;
 }
 
-/** The frontmatter map of a SKILL.md — {} when absent or unparseable. */
-function skillFrontmatter(text: string): Record<string, unknown> {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!m) return {};
-  try {
-    const doc = YAML.parse(m[1]) as unknown;
-    return doc !== null && typeof doc === "object" && !Array.isArray(doc)
-      ? (doc as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
 /**
  * TE-0746: a `<task folder>/skills/<name>/` workspace skill folder — its
  * SKILL.md must exist and carry the name+description frontmatter agents
  * load. Report-only: a bad folder is skipped by install and MCP serving.
  */
 function workspaceSkillFindings(taskRoot: string, f: (x: Finding) => void): void {
-  const wsSkillsDir = join(taskRoot, "skills");
-  if (!existsSync(wsSkillsDir)) return;
-  for (const e of readdirSync(wsSkillsDir, { withFileTypes: true })) {
-    if (!e.isDirectory()) continue;
-    const skillDir = join(wsSkillsDir, e.name);
-    const skillFile = join(skillDir, "SKILL.md");
-    if (!existsSync(skillFile)) {
+  for (const skill of workspaceSkillEntries(taskRoot)) {
+    if (skill.skillFile === undefined) {
       f({
         severity: "warning",
         kind: "workspace_skill",
-        path: skillDir,
-        message: `workspace skill '${e.name}' has no SKILL.md`,
+        path: skill.dir,
+        message: `workspace skill '${skill.name}' has no SKILL.md`,
       });
       continue;
     }
-    const fm = skillFrontmatter(readFileSync(skillFile, "utf8"));
+    const publicValue = skill.frontmatter.public;
+    if (publicValue !== undefined && typeof publicValue !== "boolean") {
+      f({
+        severity: "error",
+        kind: "workspace_skill",
+        item: skill.name,
+        path: skill.skillFile,
+        fix: "use public: true or public: false",
+        message: `workspace skill '${skill.name}' public: ${JSON.stringify(publicValue)} is not a boolean — use true or false`,
+      });
+    }
     const missing = ["name", "description"].filter(
-      (k) => typeof fm[k] !== "string" || fm[k] === "",
+      (key) => typeof skill.frontmatter[key] !== "string" || skill.frontmatter[key] === "",
     );
     if (missing.length) {
       f({
         severity: "warning",
         kind: "workspace_skill",
-        path: skillFile,
-        message: `workspace skill '${e.name}' SKILL.md frontmatter misses ${missing.join(" and ")}`,
+        path: skill.skillFile,
+        message: `workspace skill '${skill.name}' SKILL.md frontmatter misses ${missing.join(" and ")}`,
       });
     }
+  }
+}
+
+/**
+ * TEO-0028: kit.yaml is optional. When it exists, every declared key must
+ * carry the shape the Contributor Kit reads; wrong-shaped data is an error
+ * because an export must never guess at it.
+ */
+function kitConfigFindings(taskRoot: string, f: (x: Finding) => void): void {
+  const path = join(taskRoot, "kit.yaml");
+  if (!existsSync(path)) return;
+  let raw: unknown;
+  try {
+    raw = YAML.parse(readFileSync(path, "utf8")) ?? {};
+  } catch (error) {
+    f({
+      severity: "error",
+      kind: "kit_config",
+      path,
+      message: `kit.yaml is not valid YAML — ${(error as Error).message}`,
+    });
+    return;
+  }
+  const parsed = KitConfig.safeParse(raw);
+  if (parsed.success) return;
+  for (const issue of parsed.error.issues) {
+    const key = issue.path.join(".");
+    f({
+      severity: "error",
+      kind: "kit_config",
+      path,
+      message: `kit.yaml${key ? ` ${key}` : ""} is wrong — ${issue.message}`,
+    });
   }
 }
 
@@ -2087,6 +2169,9 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
   // folder needs its SKILL.md and the name+description frontmatter an
   // agent loads; a bad folder simply never installs or serves
   workspaceSkillFindings(taskRoot, f);
+
+  // TEO-0028: the optional Contributor Kit declaration at the workspace root
+  kitConfigFindings(taskRoot, f);
 
   // TE-0583 + TE-0605: a lesson selector naming an unknown kind, role or
   // axis — or a repos glob no workspace repo matches — the finding names
