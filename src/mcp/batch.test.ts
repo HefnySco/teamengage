@@ -101,6 +101,13 @@ function writeReport(id: string, report: Record<string, unknown>): void {
   writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
 }
 
+function deleteReport(id: string): void {
+  const file = join(plans, "batches", `${id}.json`);
+  const record = batchRecord(id);
+  delete record.report;
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+}
+
 async function capture(fn: () => Promise<number>): Promise<{ code: number; text: string }> {
   const lines: string[] = [];
   const originalOut = process.stdout.write.bind(process.stdout);
@@ -369,6 +376,17 @@ describe("TEO-0020 — MCP batch tools", () => {
       const closed = await apiPost("/api/batches/B-0001/close?ws=ws", { reason: "manual" });
       expect(closed.status).toBe(200);
 
+      const generatedReply = await client.callTool({ name: "batch_report", arguments: { id: "b-0001" } });
+      const generated = JSON.parse(text(generatedReply as never)) as {
+        close_reason: string;
+        skipped: Array<{ id: string }>;
+        held: Array<{ id: string }>;
+      };
+      expect(generated.close_reason).toBe("manual");
+      expect(generated.skipped.map((entry) => entry.id)).toEqual(["WS-0001", "WS-0002", "WS-0003"]);
+      expect(generated.held.map((entry) => entry.id)).toEqual(["WS-0004"]);
+
+      deleteReport("B-0001");
       const emptyReply = await client.callTool({ name: "batch_report", arguments: { id: "b-0001" } });
       expect(text(emptyReply as never)).toContain("B-0001 closed — no report stored");
 
@@ -466,6 +484,14 @@ describe("TEO-0020 — te batch command", () => {
     expect(closed.code).toBe(0);
     expect(closed.text).toContain("B-0002 → closed (manual)");
 
+    const generatedReport = await batchCli(["report", "b-0002", "--ws", "ws"]);
+    expect(generatedReport.code).toBe(0);
+    expect(generatedReport.text).toContain("B-0002 report");
+    expect(generatedReport.text).toContain("skipped:");
+    expect(generatedReport.text).toContain("WS-0001 ready WS-0001 title");
+    expect(generatedReport.text).toContain("WS-0004 ready WS-0004 title");
+
+    deleteReport("B-0002");
     const noReport = await batchCli(["report", "b-0002", "--ws", "ws"]);
     expect(noReport.code).toBe(0);
     expect(noReport.text).toContain("B-0002 closed — no report stored");

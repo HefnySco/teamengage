@@ -108,6 +108,7 @@ import {
   loadWorkspacePacks,
   observedSpec,
   packScreenFile,
+  flagOf,
   phaseOf,
   phaseStatus,
   renderView,
@@ -131,6 +132,7 @@ import {
   KERNEL_PHASES,
   DISCUSSION_SECTIONS,
   KERNEL_NODE_SECTIONS,
+  STATUS_FLAGS,
   type LayoutEntrySpec,
   type LayoutSectionSpec,
 } from "../../core/pack/schema.js";
@@ -215,6 +217,11 @@ import {
   type BatchProposal,
 } from "../../core/batch/batch.js";
 import { batchNightScopeUsesOpenBatch } from "../batch/night.js";
+import {
+  buildBatchReport,
+  type BatchReport,
+  type BatchReportItem,
+} from "../batch/report.js";
 import {
   planExclusiveStewardAmend,
   type ExclusiveMove,
@@ -3875,9 +3882,37 @@ export class WorkspaceOps {
   // ---- confirms, edits membership and closes -----------------------------
 
   private _batches?: BatchBook;
+
+  private batchReportItem(it: IndexedItem): BatchReportItem {
+    const pack = this.index.packOf(it) ?? PACK;
+    const phase = phaseOf(pack, String(it.meta.status));
+    return {
+      id: it.meta.id,
+      title: metaTitleText(it.meta),
+      status: String(it.meta.status),
+      ...(phase !== undefined ? { phase } : {}),
+      terminal: pack.terminal.has(String(it.meta.status)),
+      awaiting: flagOf(pack, String(it.meta.status)) === STATUS_FLAGS[1],
+      human_question: it.meta.question !== undefined && it.meta.question.to !== "peer",
+      dispatch_blocked: it.meta.dispatch_blocked !== undefined,
+      evidence: it.sections.find((section) => section.heading.toLowerCase() === "evidence")?.body ?? "",
+    };
+  }
+
+  private batchCloseReport(batch: Batch): BatchReport {
+    return buildBatchReport(batch, (id) => {
+      const item = this.index.getInsensitive(id);
+      return item === undefined ? undefined : this.batchReportItem(item);
+    });
+  }
+
   /** The workspace's batch records — batches/B-NNNN.json in the plans repo. */
   get batches(): BatchBook {
-    return (this._batches ??= new BatchBook(this.wsr.ws.plansDir, this.clock));
+    return (this._batches ??= new BatchBook(
+      this.wsr.ws.plansDir,
+      this.clock,
+      (batch) => this.batchCloseReport(batch),
+    ));
   }
 
   /**
@@ -4055,6 +4090,11 @@ export class WorkspaceOps {
   /** open (or an unwanted proposal) → closed, the reason recorded. */
   batchClose(id: string, reason: string | undefined, by: { session: string; machine: string }): Batch {
     return this.batches.close(id, reason, by);
+  }
+
+  /** Acknowledge the closed batch's inbox card; the report is part of the record and stays. */
+  batchAck(id: string): Batch {
+    return this.batches.ack(id);
   }
 
   /** The batch actor record for the write that triggered growth. */

@@ -95,6 +95,10 @@ const ALLOW: Record<string, Set<string>> = {
   // batch vocabulary is kernel-owned, stored in batches/*.json, pack-free
   "src/core/batch/batch.ts": new Set(["proposed", "seed", "hold"]),
 
+  // TEO-0019 / DISC-26: the morning report's section names share pack status
+  // spellings — report vocabulary is kernel-owned inside batches/*.json
+  "src/daemon/batch/report.ts": new Set(["done", "in_review", "waiting", "failed", "skipped"]),
+
   // TEO-0018 / DISC-26: the night record's lifecycle phase `active` collides
   // with the pack status spelling — the night phase vocabulary is
   // kernel-owned, stored in the batch record's saved object, pack-free

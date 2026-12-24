@@ -22,6 +22,7 @@ import {
 } from "../../core/batch/batch.js";
 import { ConflictError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { writeFileAtomicSync } from "../store/atomic.js";
+import { batchReportNotice, type BatchCloseReporter } from "./report.js";
 
 /**
  * TEO-0015 (DISC-26): the batch store — one JSON record per batch under
@@ -41,6 +42,7 @@ export class BatchBook {
   constructor(
     readonly plansDir: string,
     readonly clock: Clock,
+    private readonly closeReporter?: BatchCloseReporter,
   ) {
     this.dir = join(plansDir, "batches");
   }
@@ -90,6 +92,11 @@ export class BatchBook {
   /** The open batch — the run the night steward drives; undefined while none is confirmed. */
   open(): Batch | undefined {
     return this.list().find((b) => b.state === BATCH_STATE_OPEN);
+  }
+
+  /** Closed batches whose report notice the human has not acknowledged. */
+  inboxBatches(): Batch[] {
+    return this.list().filter((b) => b.state === BATCH_STATE_CLOSED && b.notice !== undefined);
   }
 
   private write(b: Batch): void {
@@ -330,13 +337,29 @@ export class BatchBook {
         `unknown batch close reason '${reasonInput}' — reasons are manual, until, empty, failures, questions`,
       );
     }
-    const next: Batch = {
+    const closing: Batch = {
       ...b,
       state: BATCH_STATE_CLOSED,
       closed_by: this.actor(by),
       closed_at: this.clock.iso(),
       closed_reason: reason,
     };
+    const next: Batch = this.closeReporter
+      ? {
+          ...closing,
+          report: this.closeReporter(closing),
+          notice: batchReportNotice(closing),
+        }
+      : closing;
+    this.write(next);
+    return next;
+  }
+
+  /** Clear the close notice only — the stored morning report never changes. */
+  ack(id: string): Batch {
+    const b = this.require(id);
+    if (b.notice === undefined) return b;
+    const next: Batch = { ...b, notice: undefined };
     this.write(next);
     return next;
   }

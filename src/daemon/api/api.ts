@@ -15,6 +15,7 @@ import { deskFor } from "./recommend.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
 import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
+import { BATCH_STATE_CLOSED, type Batch } from "../../core/batch/batch.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter, resolveSource } from "../../core/files/source.js";
 import { liveBody, liveRecords } from "../../core/files/records.js";
 import { allocateId, compareIds, parseItemRef, parseTargetRef } from "../../core/address/refs.js";
@@ -1115,6 +1116,14 @@ const cardAcceptance = async (
   };
 };
 
+const batchInboxCard = (batch: Batch) => ({
+  id: batch.id,
+  notice: String(batch.notice),
+  report_link: `/api/batches/${encodeURIComponent(batch.id)}/report`,
+  ...(batch.closed_at !== undefined ? { closed_at: batch.closed_at } : {}),
+  ...(batch.closed_reason !== undefined ? { close_reason: batch.closed_reason } : {}),
+});
+
 /**
  * TE-0551: the item-derived inbox sections — the same filters /api/inbox
  * applies, shared with /api/inbox/counts so the badge's numbers can never
@@ -1176,6 +1185,7 @@ export const inboxSections = (ops: WorkspaceOps) => {
   // TE-0593: proposed mandates waiting on confirm, and auto-end notices
   // a budget stop posted — the mandate's own inbox section
   const mandates = ops.mandates.inboxMandates();
+  const batches = ops.batches.inboxBatches();
   return {
     items,
     drafts,
@@ -1189,6 +1199,7 @@ export const inboxSections = (ops: WorkspaceOps) => {
     dispatchBlocks,
     promotions,
     mandates,
+    batches,
   };
 };
 
@@ -2525,6 +2536,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         dispatchBlocks,
         promotions,
         mandates,
+        batches,
       } = inboxSections(ops);
       // TE-0363: one decision card per entry of the four decide lists —
       // decisionCard() is the same pure function the web inbox draws from
@@ -2612,6 +2624,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           : {}),
         // TE-0593: proposed mandates and budget-stop notices
         mandates,
+        batches: batches.map(batchInboxCard),
         // TE-0778: the steward's decision log moved to
         // GET /api/steward/decisions — the inbox keeps only the escalations
         // still waiting on the human (their items sit in the sections above)
@@ -2674,6 +2687,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         dispatch_blocks: s.dispatchBlocks.length,
         promotions: s.promotions.length,
         mandates: s.mandates.length,
+        batches: s.batches.length,
         // TE-0776: pending proposals are one inbox card — the Memory page
         // does the per-proposal triage, so the count is 0 or 1
         pending_lessons: (await ops.pendingLessons()).length ? 1 : 0,
@@ -2890,6 +2904,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+  app.get("/api/batches/:id/report", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      const batch = ops.batches.require(id);
+      if (batch.state !== BATCH_STATE_CLOSED) {
+        throw new ConflictError(`batch ${batch.id} is ${batch.state} — the report exists after close`);
+      }
+      if (batch.report === undefined) {
+        throw new NotFoundError(`batch ${batch.id} has no report — it closed before reports existed`);
+      }
+      return batch.report;
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
   app.post("/api/batches", async (req, reply) => {
     try {
       const body = (req.body ?? {}) as {
@@ -3009,6 +3039,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const b = ops.batchClose(id, reason, { session: "human", machine: ops.store.machine });
       return { batch: b };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/batches/:id/ack", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("batch report acknowledgement is human-only");
+      }
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return { batch: ops.batchAck(id) };
     } catch (e) {
       return sendErr(reply, e);
     }
