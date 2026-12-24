@@ -24,6 +24,7 @@ import {
 import { actorOfSession } from "../../core/model/actor.js";
 import type { Session } from "../../core/model/session.js";
 import { appendLessonScope, type LessonScope } from "../../core/files/lessons.js";
+import { refuseOneOffMandateProposal } from "../../core/mandate/mandate.js";
 import { loadApps } from "../../core/ops/apps.js";
 import { kebab, loadMachines, sameApp } from "../../core/ops/machine.js";
 import {
@@ -1697,18 +1698,16 @@ export function registerWriteTools(
     },
   );
 
-  // TE-0593 / DC4: an agent proposes a mandate — scope, powers, budget and
-  // stop rules in one record. It is only a proposal: nothing runs under it
-  // until the human confirms (te mandate confirm, the inbox card, or the
-  // human MCP). drop/delete/rollback/push are never grantable.
+  // TE-0593 / DC4 + TEO-0022: the tool stays registered, but a new one-off
+  // mandate is refused. The fixed stewards carry new work; existing one-off
+  // records stay readable and the human can end them.
   server.registerTool(
     "mandate_propose",
     {
       description:
-        "Propose a mandate (M-NNNN) — the human's request turned into scope (a dispatch " +
-        "selector), powers (approve, answer, accept, reject, hold, block, unblock), budget " +
-        "(max_runs/max_hours/max_cost) and stop rules. Inert until the human confirms it; " +
-        "every refusal names the mandate. drop/delete/rollback/push can never be powers.",
+        "Propose a mandate (M-NNNN). New one-off mandates are legacy and are refused; " +
+        "use the fixed stewards light, full or custom. Existing one-off mandates stay readable " +
+        "and the human can end them.",
       inputSchema: {
         request: z.string().min(1),
         scope: z.string().min(1),
@@ -1725,27 +1724,11 @@ export function registerWriteTools(
         ws: z.string().optional(),
       },
     },
-    async ({ request, scope, powers, budget, stop, escalate, ws }) => {
+    async () => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = opsFor(binding, ctx, ws);
-        if (isToolResult(o)) return o;
-        const m = o.mandatePropose(
-          {
-            request,
-            scope,
-            powers,
-            ...(budget ? { budget } : {}),
-            ...(stop ? { stop } : {}),
-            ...(escalate ? { escalate } : {}),
-          },
-          { session: s.id, machine: s.machine },
-        );
-        return okText(
-          `${m.id} proposed — inert until the human confirms it ` +
-            `(te mandate confirm ${m.id}); scope '${m.scope}', powers ${m.powers.join(",")}`,
-        );
+        refuseOneOffMandateProposal();
       } catch (e) {
         return errFrom(e);
       }

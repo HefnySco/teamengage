@@ -74,6 +74,27 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
 const get = (path: string) =>
   fetch(`${daemon.url}${path}`, { headers: { authorization: `Bearer ${daemon.token}` } });
 
+function seedLegacyMandate(id: string, scope: string): void {
+  mkdirSync(join(plans, "mandates"), { recursive: true });
+  writeFileSync(
+    join(plans, "mandates", `${id}.json`),
+    `${JSON.stringify(
+      {
+        id,
+        request: "one-off work",
+        scope,
+        powers: ["approve"],
+        state: "active",
+        created_by: { session: "test", machine: "test" },
+        created_at: "2026-12-01T00:00:00.000Z",
+        confirmed_at: "2026-12-01T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "te-fixed-steward-"));
   const root = join(home, "ws");
@@ -293,14 +314,8 @@ describe("fixed steward records (TEO-0008)", () => {
     expect(agent.status).toBe(403);
     expect(await errText(agent)).toContain("human-only");
 
-    const proposed = await post("/api/mandates", {
-      request: "one-off work",
-      scope: "WS-0001",
-      powers: ["approve"],
-    });
-    expect(proposed.status).toBe(200);
-    const { mandate } = (await proposed.json()) as { mandate: MandateWire };
-    const res = await post(`/api/mandates/${mandate.id}/amend`, { scope: "" });
+    seedLegacyMandate("M-0004", "WS-0001");
+    const res = await post("/api/mandates/M-0004/amend", { scope: "" });
     expect(res.status).toBe(403);
     expect(await errText(res)).toContain("not a fixed steward");
   });

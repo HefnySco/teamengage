@@ -7,6 +7,7 @@ import {
   mandateProposalFields,
   mandateRefusal,
   MANDATE_POWERS,
+  refuseOneOffMandateProposal,
 } from "./mandate.js";
 import { ValidationError } from "../model/errors.js";
 
@@ -26,8 +27,17 @@ const base: Mandate = {
   confirmed_at: "2026-12-06T00:00:00.000Z",
 };
 
-describe("mandateProposalFields", () => {
-  it("accepts a well-formed proposal", () => {
+describe("refuseOneOffMandateProposal", () => {
+  it("refuses a new one-off mandate in plain words", () => {
+    expect(() => refuseOneOffMandateProposal()).toThrow(ValidationError);
+    expect(() => refuseOneOffMandateProposal()).toThrow(
+      "one-off mandates are legacy — use the fixed stewards light, full or custom",
+    );
+  });
+});
+
+describe("legacy mandate proposal fields", () => {
+  it("accepts well-formed legacy fields", () => {
     const f = mandateProposalFields({
       request: " drive the plan ",
       scope: "plan:TE-0574 -TE-0581",
@@ -41,7 +51,7 @@ describe("mandateProposalFields", () => {
     expect(f.escalate).toEqual(["accept"]);
   });
 
-  it("refuses drop, delete, rollback and push at propose", () => {
+  it("refuses drop, delete, rollback and push on legacy fields", () => {
     for (const power of ["drop", "delete", "rollback", "push"]) {
       expect(() =>
         mandateProposalFields({ request: "r", scope: "*", powers: ["approve", power] }),

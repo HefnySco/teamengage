@@ -151,21 +151,28 @@ async function untilEvent(kind: string, count: number, timeoutMs = 8000) {
   }
 }
 
-async function proposeMandate(body: Record<string, unknown>): Promise<string> {
-  const res = await api("/api/mandates?ws=ws", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  expect(res.status).toBe(200);
-  const { mandate } = (await res.json()) as { mandate: { id: string } };
-  const confirm = await api(`/api/mandates/${mandate.id}/confirm?ws=ws`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
-  expect(confirm.status).toBe(200);
-  return mandate.id;
+function seedLegacyMandate(input: { request: string; scope: string; powers: string[] }): string {
+  const wsr = ctx.workspaces.get("ws");
+  if (!wsr) throw new Error("workspace ws missing");
+  mkdirSync(join(wsr.ws.plansDir, "mandates"), { recursive: true });
+  writeFileSync(
+    join(wsr.ws.plansDir, "mandates", "M-0001.json"),
+    `${JSON.stringify(
+      {
+        id: "M-0001",
+        request: input.request,
+        scope: input.scope,
+        powers: input.powers,
+        state: "active",
+        created_by: { session: "test", machine: "test" },
+        created_at: "2026-12-01T00:00:00.000Z",
+        confirmed_at: "2026-12-01T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return "M-0001";
 }
 
 const stewardDecisions = async () =>
@@ -234,7 +241,7 @@ describe("steward seat sessions (TE-0677)", () => {
     ctx.workspaces.set("ws", wsr);
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
-    const mandateId = await proposeMandate({
+    const mandateId = seedLegacyMandate({
       request: "clear the review queue and answer what waits",
       scope: "WS-0001 WS-0002 WS-0003",
       powers: ["accept", "answer"],
@@ -340,7 +347,7 @@ describe("steward seat sessions (TE-0677)", () => {
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
     // autonomy stays strict (the default)
-    await proposeMandate({
+    seedLegacyMandate({
       request: "watch the review",
       scope: "WS-0001",
       powers: ["accept"],
@@ -412,7 +419,7 @@ describe("steward seat sessions (TE-0677)", () => {
     ctx.workspaces.set("ws", wsr);
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
-    await proposeMandate({
+    seedLegacyMandate({
       request: "watch the stuck run",
       scope: "WS-0001",
       powers: ["accept"],
@@ -474,7 +481,7 @@ describe("steward seat sessions (TE-0677)", () => {
     ctx.workspaces.set("ws", wsr);
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
-    await proposeMandate({
+    seedLegacyMandate({
       request: "watch the review",
       scope: "WS-0001",
       powers: ["accept"],
@@ -516,7 +523,7 @@ describe("steward seat sessions (TE-0677)", () => {
     ctx.workspaces.set("ws", wsr);
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
-    await proposeMandate({
+    seedLegacyMandate({
       request: "answer the in-scope question",
       scope: "WS-0001",
       powers: ["answer"],
@@ -549,7 +556,7 @@ describe("steward seat sessions (TE-0677)", () => {
     ctx.workspaces.set("ws", wsr);
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
-    await proposeMandate({
+    seedLegacyMandate({
       request: "watch the review",
       scope: "WS-0001",
       powers: ["accept"],
@@ -587,7 +594,7 @@ describe("steward seat sessions (TE-0677)", () => {
     ctx.workspaces.set("ws", wsr);
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
-    await proposeMandate({
+    seedLegacyMandate({
       request: "approve the drafts",
       scope: "*",
       powers: ["approve"],

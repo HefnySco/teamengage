@@ -141,6 +141,42 @@ async function withoutAgentSession<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+function seedLegacyMandate(
+  id: string,
+  input: {
+    request: string;
+    scope: string;
+    powers: string[];
+    state?: "proposed" | "active";
+    budget?: Record<string, number>;
+    stop?: Record<string, number>;
+    escalate?: string[];
+  },
+): void {
+  const state = input.state ?? "active";
+  mkdirSync(join(plans, "mandates"), { recursive: true });
+  writeFileSync(
+    join(plans, "mandates", `${id}.json`),
+    `${JSON.stringify(
+      {
+        id,
+        request: input.request,
+        scope: input.scope,
+        powers: input.powers,
+        ...(input.budget ? { budget: input.budget } : {}),
+        ...(input.stop ? { stop: input.stop } : {}),
+        ...(input.escalate ? { escalate: input.escalate } : {}),
+        state,
+        created_by: { session: "test", machine: "test" },
+        created_at: "2026-12-01T00:00:00.000Z",
+        ...(state === "active" ? { confirmed_at: "2026-12-01T00:00:00.000Z" } : {}),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
 async function fixedMandateId(slot: string): Promise<string> {
   const body = (await (await get("/api/mandates")).json()) as {
     mandates: Array<{ id: string; fixed?: string }>;
@@ -151,29 +187,29 @@ async function fixedMandateId(slot: string): Promise<string> {
 }
 
 describe("mandates (TE-0593)", () => {
-  it("refuses drop/delete/rollback/push as powers at propose", async () => {
-    for (const power of ["drop", "delete", "rollback", "push"]) {
+  it("refuses a new one-off mandate with the fixed-steward message", async () => {
+    for (const powers of [["approve"], ["drop"]]) {
       const res = await post("/api/mandates", {
         request: "try",
         scope: "*",
-        powers: [power],
+        powers,
       });
       expect(res.status).toBe(400);
-      expect(await errText(res)).toContain("never grantable");
+      const err = await errText(res);
+      expect(err).toContain("one-off mandates are legacy");
+      expect(err).toContain("light, full or custom");
     }
   });
 
   it("a proposed mandate is unusable until the human confirms; confirm is human-only", async () => {
-    const proposed = await post("/api/mandates", {
+    seedLegacyMandate("M-0004", {
       request: "approve the flux drafts",
       scope: "WS-0701 WS-0703",
       powers: ["approve", "hold"],
+      state: "proposed",
       budget: { max_runs: 2 },
     });
-    expect(proposed.status).toBe(200);
-    const { mandate } = (await proposed.json()) as { mandate: { id: string; state: string } };
-    expect(mandate.id).toBe("M-0004");
-    expect(mandate.state).toBe("proposed");
+    const mandate = { id: "M-0004" };
 
     // an agent session header cannot confirm — the human's lever only
     const agentConfirm = await post(`/api/mandates/${mandate.id}/confirm`, {}, {
@@ -266,15 +302,14 @@ describe("mandates (TE-0593)", () => {
   });
 
   it("a max_hours cap crossed before the action refuses it, ends the mandate and posts the inbox line", async () => {
-    const proposed = await post("/api/mandates", {
+    seedLegacyMandate("M-0005", {
       request: "approve the last draft within the hour",
       scope: "WS-0702",
       powers: ["approve"],
+      state: "proposed",
       budget: { max_hours: 1 },
     });
-    expect(proposed.status).toBe(200);
-    const { mandate } = (await proposed.json()) as { mandate: { id: string } };
-    expect(mandate.id).toBe("M-0005");
+    const mandate = { id: "M-0005" };
     expect((await post(`/api/mandates/${mandate.id}/confirm`, {})).status).toBe(200);
 
     // age the mandate past its cap — the record file is the truth the
@@ -314,15 +349,14 @@ describe("mandates (TE-0593)", () => {
   });
 
   it("a use's reported cost feeds max_cost — the cap ends the mandate and the next use is refused", async () => {
-    const proposed = await post("/api/mandates", {
+    seedLegacyMandate("M-0006", {
       request: "hold things while the budget lasts",
       scope: "WS-0701 WS-0702",
       powers: ["hold"],
+      state: "proposed",
       budget: { max_cost: 5 },
     });
-    expect(proposed.status).toBe(200);
-    const { mandate } = (await proposed.json()) as { mandate: { id: string } };
-    expect(mandate.id).toBe("M-0006");
+    const mandate = { id: "M-0006" };
     expect((await post(`/api/mandates/${mandate.id}/confirm`, {})).status).toBe(200);
 
     // a use under the cap keeps the mandate active and banks its cost
@@ -368,7 +402,7 @@ describe("mandates (TE-0593)", () => {
   });
 
   it("te mandate show lists escalate, max_hours and no_progress in its text output", async () => {
-    const proposed = await post("/api/mandates", {
+    seedLegacyMandate("M-0007", {
       request: "show every limit it carries",
       scope: "*",
       powers: ["approve", "hold"],
@@ -376,9 +410,7 @@ describe("mandates (TE-0593)", () => {
       stop: { no_progress: 2 },
       escalate: ["hold"],
     });
-    expect(proposed.status).toBe(200);
-    const { mandate } = (await proposed.json()) as { mandate: { id: string } };
-    expect(mandate.id).toBe("M-0007");
+    const mandate = { id: "M-0007" };
 
     const { code, text } = await captureStdout(() => mandateShowCmd([mandate.id], home));
     expect(code).toBe(0);
@@ -386,6 +418,37 @@ describe("mandates (TE-0593)", () => {
     expect(text).toContain("escalate: hold");
     expect(text).toContain("hours≤3");
     expect(text).toContain("no_progress≤2");
+  });
+
+  it("an existing one-off mandate loads as legacy and the human can end it", async () => {
+    seedLegacyMandate("M-0008", {
+      request: "a legacy mandate that predates the fixed stewards",
+      scope: "WS-0701",
+      powers: ["approve"],
+    });
+    const file = join(plans, "mandates", "M-0008.json");
+    const before = readFileSync(file, "utf8");
+
+    const list = (await (await get("/api/mandates")).json()) as {
+      mandates: Array<{ id: string; fixed?: string; legacy?: boolean }>;
+    };
+    const row = list.mandates.find((m) => m.id === "M-0008");
+    expect(row?.legacy).toBe(true);
+    for (const fixed of list.mandates.filter((m) => m.fixed !== undefined)) {
+      expect(fixed.legacy).toBe(false);
+    }
+
+    const show = (await (await get("/api/mandates/M-0008")).json()) as {
+      state: string;
+      legacy?: boolean;
+    };
+    expect(show.state).toBe("active");
+    expect(show.legacy).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(before);
+
+    const ended = await post("/api/mandates/M-0008/end", { reason: "retired" });
+    expect(ended.status).toBe(200);
+    expect(((await ended.json()) as { mandate: { state: string } }).mandate.state).toBe("ended");
   });
 
   it("te mandate list marks the fixed stewards with their slots", async () => {

@@ -87,6 +87,7 @@ describe("app:/group: selector grammar (TE-0800)", () => {
 // ---- daemon half: mandate scope, preview, steward refusal, te validate --
 
 let home: string;
+let plans: string;
 let daemon: DaemonHandle;
 
 const taskText = (id: string, touches: string) => `---
@@ -129,10 +130,31 @@ const post = (path: string, body: unknown) =>
 const get = (path: string) =>
   fetch(`${daemon.url}${path}`, { headers: { authorization: `Bearer ${daemon.token}` } });
 
+function seedLegacyMandate(id: string, scope: string, powers: string[]): void {
+  mkdirSync(join(plans, "mandates"), { recursive: true });
+  writeFileSync(
+    join(plans, "mandates", `${id}.json`),
+    `${JSON.stringify(
+      {
+        id,
+        request: "legacy mandate",
+        scope,
+        powers,
+        state: "active",
+        created_by: { session: "test", machine: "test" },
+        created_at: "2026-12-01T00:00:00.000Z",
+        confirmed_at: "2026-12-01T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "te-app-selector-"));
   const root = join(home, "ws");
-  const plans = join(root, ".teamengage");
+  plans = join(root, ".teamengage");
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   mkdirSync(join(root, "apps"), { recursive: true });
   writeFileSync(
@@ -200,14 +222,8 @@ describe("app: mandate scope end to end (TE-0800)", () => {
   });
 
   it("a steward mandate scoped app:droneengage_studio refuses another App's item with the scope reason", async () => {
-    const created = await post("/api/mandates", {
-      request: "watch the studio only",
-      scope: "app:droneengage_studio",
-      powers: ["hold"],
-    });
-    expect(created.status).toBe(200);
-    const m = ((await created.json()) as { mandate: { id: string } }).mandate;
-    expect((await post(`/api/mandates/${m.id}/confirm`, {})).status).toBe(200);
+    seedLegacyMandate("M-0004", "app:droneengage_studio", ["hold"]);
+    const m = { id: "M-0004" };
 
     // an item on another App is out of scope — the refusal names the mandate and its scope
     const out = await post("/api/items/WS-0001/hold", { mandate: m.id });
@@ -222,12 +238,7 @@ describe("app: mandate scope end to end (TE-0800)", () => {
   });
 
   it("te validate flags an app: entry that names no App", async () => {
-    const created = await post("/api/mandates", {
-      request: "watch a missing app",
-      scope: "app:nosuchapp",
-      powers: ["accept"],
-    });
-    expect(created.status).toBe(200);
+    seedLegacyMandate("M-0005", "app:nosuchapp", ["accept"]);
     const res = await get("/api/findings?ws=ws");
     expect(res.status).toBe(200);
     const findings = (await res.json()) as Array<{

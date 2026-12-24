@@ -14,7 +14,10 @@ import { WorkspaceOps } from "./ops.js";
 import { deskFor } from "./recommend.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
-import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
+import {
+  MANDATE_POWERS,
+  refuseOneOffMandateProposal,
+} from "../../core/mandate/mandate.js";
 import { BATCH_STATE_CLOSED, type Batch } from "../../core/batch/batch.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter, resolveSource } from "../../core/files/source.js";
 import { liveBody, liveRecords } from "../../core/files/records.js";
@@ -2708,8 +2711,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
-  // ---- mandates (TE-0593 / DC4): propose is open, the lifecycle levers
-  // are the human's — an agent session header is refused on them --------
+  // ---- mandates (TE-0593 / DC4): a new one-off mandate is refused;
+  // the lifecycle levers are the human's — an agent session header is refused on them --------
   app.get("/api/mandates", async (req, reply) => {
     try {
       const ops = opsFor(ctx, wsOf(req.query));
@@ -2719,6 +2722,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return {
         mandates: ops.mandates.list().map((m) => ({
           ...m,
+          legacy: m.fixed === undefined,
           held: d?.seatHeld(m.id) ?? [],
         })),
       };
@@ -2745,65 +2749,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const { id } = IdParam.parse(req.params);
       const ops = opsFor(ctx, wsOf(req.query));
-      return ops.mandates.require(id);
+      const m = ops.mandates.require(id);
+      return { ...m, legacy: m.fixed === undefined };
     } catch (e) {
       return sendErr(reply, e);
     }
   });
-  app.post("/api/mandates", async (req, reply) => {
+  app.post("/api/mandates", async (_req, reply) => {
     try {
-      const body = (req.body ?? {}) as {
-        request?: unknown;
-        scope?: unknown;
-        powers?: unknown;
-        budget?: unknown;
-        stop?: unknown;
-        escalate?: unknown;
-      };
-      const str = (v: unknown): string => {
-        if (typeof v !== "string" || !v.trim()) {
-          throw new ValidationError("mandate needs request, scope and powers");
-        }
-        return v.trim();
-      };
-      const list = (v: unknown, field: string): string[] | undefined => {
-        if (v === undefined) return undefined;
-        const arr = Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : null;
-        if (!arr) throw new ValidationError(`mandate.${field} must be a list`);
-        return arr.map((x) => String(x).trim()).filter(Boolean);
-      };
-      const obj = (v: unknown, field: string): Record<string, unknown> | undefined => {
-        if (v === undefined) return undefined;
-        if (!v || typeof v !== "object" || Array.isArray(v)) {
-          throw new ValidationError(`mandate.${field} must be an object`);
-        }
-        return v as Record<string, unknown>;
-      };
-      const powers = list(body.powers, "powers");
-      if (!powers?.length) throw new ValidationError("mandate.powers must name at least one power");
-      const session = req.headers["x-te-session"];
-      const ops = opsFor(ctx, wsOf(req.query));
-      const m = ops.mandatePropose(
-        {
-          request: str(body.request),
-          scope: str(body.scope),
-          powers,
-          ...(obj(body.budget, "budget")
-            ? { budget: obj(body.budget, "budget") as MandateBudget }
-            : {}),
-          ...(obj(body.stop, "stop") ? { stop: obj(body.stop, "stop") as MandateStop } : {}),
-          ...(list(body.escalate, "escalate") ? { escalate: list(body.escalate, "escalate")! } : {}),
-        },
-        {
-          session: typeof session === "string" && session ? session : "human",
-          machine: ops.store.machine,
-        },
-      );
-      // TE-0709: the proposal succeeds even when its scope overlaps an
-      // active mandate — the reply warns with the other mandate's id so
-      // the human knows the seat dedupe owns the shared events
-      const warnings = ops.mandateScopeOverlap(m.scope).map((id) => ({ kind: "overlap", id }));
-      return { mandate: m, ...(warnings.length ? { warnings } : {}) };
+      refuseOneOffMandateProposal();
     } catch (e) {
       return sendErr(reply, e);
     }
