@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import {
   BATCH_MEMBER_GROWN,
   BATCH_MEMBER_SEED,
+  batchMembershipKey,
+  batchMembershipTracker,
   batchReportSections,
   matchesBatchSearchClauses,
   splitBatchSearchQuery,
@@ -100,6 +102,81 @@ describe("batch report sections (TEO-0021)", () => {
       "batchReportGrown",
       "batchReportHeld",
     ]);
+  });
+});
+
+describe("batch membership sync (TEO-0021 review fix)", () => {
+  const openNight = {
+    id: "B-0007",
+    state: "open",
+    members: [
+      { id: "TEO-0001", kind: BATCH_MEMBER_SEED, reason: "picked" },
+      { id: "TEO-0002", kind: BATCH_MEMBER_GROWN, source: "TEO-0009", depth: 1 },
+    ],
+  };
+  const listWith = (batch: object | undefined) => ({ batches: batch ? [batch] : [] });
+
+  it("is undefined while the batch list has not loaded, so a fetch in flight never moves the tracker", () => {
+    expect(batchMembershipKey(null)).toBe(undefined);
+    expect(batchMembershipKey(undefined)).toBe(undefined);
+    const tracker = batchMembershipTracker();
+    expect(tracker(batchMembershipKey(null))).toBe("wait");
+    expect(tracker(batchMembershipKey(undefined))).toBe("wait");
+  });
+
+  it("is the empty string once the list loads without an open batch — a closed night is record only", () => {
+    expect(batchMembershipKey({ batches: [] })).toBe("");
+    expect(batchMembershipKey(listWith({ ...openNight, state: "closed" }))).toBe("");
+    expect(batchMembershipKey(listWith({ ...openNight, state: "proposed" }))).toBe("");
+  });
+
+  it("is stable across identical polls and changes when a member joins, leaves or changes kind", () => {
+    const base = batchMembershipKey(listWith(openNight));
+    expect(batchMembershipKey(listWith({ ...openNight }))).toBe(base);
+    const joined = {
+      ...openNight,
+      members: [...openNight.members, { id: "TEO-0003", kind: BATCH_MEMBER_SEED, reason: "picked" }],
+    };
+    expect(batchMembershipKey(listWith(joined))).not.toBe(base);
+    const left = { ...openNight, members: openNight.members.slice(1) };
+    expect(batchMembershipKey(listWith(left))).not.toBe(base);
+    const rekindled = {
+      ...openNight,
+      members: [openNight.members[0], { ...openNight.members[1], kind: BATCH_MEMBER_SEED }],
+    };
+    expect(batchMembershipKey(listWith(rekindled))).not.toBe(base);
+  });
+
+  it("the review sequence: the batch closes while the board is away, and the store reloads on the next observation", () => {
+    // the must-finding's exact steps — a tracker that lives outside the board
+    // still remembers the open night when the board component mounts again
+    const tracker = batchMembershipTracker();
+    expect(tracker(batchMembershipKey(listWith(openNight)))).toBe("first");
+    expect(tracker(batchMembershipKey(listWith(openNight)))).toBe("same");
+    // the night closes — the floor poll or the board's next mount observes it
+    expect(tracker(batchMembershipKey({ batches: [] }))).toBe("reload");
+    // after the reload the closed state is the new normal — no reload loop
+    expect(tracker(batchMembershipKey({ batches: [] }))).toBe("same");
+  });
+
+  it("the next night opening is a change too — badges and batch: search must follow it", () => {
+    const tracker = batchMembershipTracker();
+    tracker(batchMembershipKey({ batches: [] }));
+    expect(tracker(batchMembershipKey(listWith(openNight)))).toBe("reload");
+    expect(tracker(batchMembershipKey(listWith(openNight)))).toBe("same");
+  });
+
+  it("seeding never reloads — the store a fresh page loads already carries the current night", () => {
+    const tracker = batchMembershipTracker();
+    expect(tracker(batchMembershipKey(listWith(openNight)))).toBe("first");
+    const empty = batchMembershipTracker();
+    expect(empty(batchMembershipKey({ batches: [] }))).toBe("first");
+  });
+
+  it("the app wires the sync at the root, outside the board component", () => {
+    expect(appSrc).toContain("const batchMembershipSync = batchMembershipTracker()");
+    expect(appSrc).toContain('if (batchMembershipSync(batchMembershipKey(batchList)) === "reload") void itemStore.reload()');
+    expect(appSrc).not.toContain("batchMembershipSeen");
   });
 });
 

@@ -827,6 +827,51 @@ export function batchBadgeModel(member, batch) {
   };
 }
 
+/**
+ * The membership key for the open batch in a `/api/batches` reply — one
+ * stable string of the batch id and every member record. Undefined while the
+ * reply has not loaded, so a fetch in flight never reads as a change; the
+ * empty string once the list is in and no batch is open. Item rows derive
+ * `batch_membership` from exactly this state at read time, so a key change is
+ * the signal that rows fetched earlier are stale.
+ * @param {{batches?:Array<object>}|null|undefined} batchList the /api/batches reply
+ * @returns {string|undefined}
+ */
+export function batchMembershipKey(batchList) {
+  if (!batchList) return undefined;
+  const batch = openBatch(batchList.batches);
+  if (!batch) return "";
+  return JSON.stringify([
+    batch.id,
+    (batch.members ?? []).map((member) => [member.id, member.kind, member.reason, member.source, member.depth]),
+  ]);
+}
+
+/**
+ * The batch-membership sync as a small state machine. One instance must live
+ * outside every page component — the item store is a module singleton too, so
+ * only a module-lived tracker can notice a close that happens while the board
+ * is not mounted. Feed it batchMembershipKey() on every batch observation:
+ * "wait" — the list has not loaded, nothing to do; "first" — the page's first
+ * observation, the fresh store already carries this state; "same" — no
+ * change; "reload" — the open batch or its membership changed, rows fetched
+ * earlier are stale and the item store needs one full reload.
+ * @returns {(key:string|undefined)=>string}
+ */
+export function batchMembershipTracker() {
+  let seen;
+  return (key) => {
+    if (key === undefined) return "wait";
+    if (seen === undefined) {
+      seen = key;
+      return "first";
+    }
+    if (seen === key) return "same";
+    seen = key;
+    return "reload";
+  };
+}
+
 const batchTargetSpec = (spec) => {
   const text = spec.trim().toLowerCase();
   if (!text) return { membership: "all" };

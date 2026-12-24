@@ -7,6 +7,7 @@ import {
   teamTab, deskRows, deskSort, DESK_SORTS, stewardRun, planDocSpots,
   fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals,
   openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel,
+  batchMembershipKey, batchMembershipTracker,
   BATCH_MEMBER_SEED, BATCH_MEMBER_GROWN,
   splitBatchSearchQuery, matchesBatchSearchClauses, batchReportSections,
 } from "./ops-floor.js";
@@ -562,6 +563,14 @@ const useBatches = () => {
   const data = useMemo(() => out.data, [fingerprint]);
   return { ...out, data };
 };
+
+// TEO-0021 — batch membership is derived onto item rows at read time, so the
+// item delta stream has no row change to carry it: a close or a membership
+// change leaves rows fetched earlier stale until one full reload. The tracker
+// instance lives at module scope, like the item store itself — a component's
+// useRef dies with it, and a close while the board is away would seed the next
+// mount with the closed state and never fire the reload (the review finding).
+const batchMembershipSync = batchMembershipTracker();
 
 // ---- shared /api/inbox store (TE-0551) --------------------------------------
 // The inbox reply used to be fetched once per caller per event — the floor
@@ -5089,27 +5098,6 @@ const Board = ({ onOpen }) => {
   const { data: batchList, reload: reloadBatches } = useBatches();
   const batch = useMemo(() => openBatch(batchList?.batches), [batchList]);
   const batchMembers = useMemo(() => batchMemberMap(batch), [batch]);
-  // batch membership is derived onto item rows at read time, so the item
-  // delta stream has no row change to carry it. When the open batch or its
-  // membership changes, take one full item reload — badges and batch: search
-  // never show the previous night's members.
-  const batchMembershipKey = useMemo(() => {
-    if (!batch) return "";
-    return JSON.stringify([
-      batch.id,
-      (batch.members ?? []).map((member) => [member.id, member.kind, member.reason, member.source, member.depth]),
-    ]);
-  }, [batch]);
-  const batchMembershipSeen = useRef(undefined);
-  useEffect(() => {
-    if (batchMembershipSeen.current === undefined) {
-      batchMembershipSeen.current = batchMembershipKey;
-      return;
-    }
-    if (batchMembershipSeen.current === batchMembershipKey) return;
-    batchMembershipSeen.current = batchMembershipKey;
-    void itemStore.reload();
-  }, [batchMembershipKey]);
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [q, setQ] = useState(() => loadSearch("te.board.q"));
   const [domain, setDomainState] = useState(() => loadSearch("te.board.domain"));
@@ -10549,6 +10537,14 @@ const App = () => {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("te.sidebar.collapsed") === "true");
   const packVersion = usePack(); // a pack refresh re-renders — the new vocabulary lands live
   useLang(); // a language switch re-renders every page in the new direction
+  // TEO-0021 — the batch-membership sync watches from the root because the
+  // item store outlives every page: whichever tab the human sits on, a close
+  // or membership change reloads the store within one poll, and the seed
+  // lands before any navigation can miss it
+  const { data: batchList } = useBatches();
+  useEffect(() => {
+    if (batchMembershipSync(batchMembershipKey(batchList)) === "reload") void itemStore.reload();
+  }, [batchList]);
   useEffect(() => {
     const f = () => setR(route());
     addEventListener("hashchange", f);
