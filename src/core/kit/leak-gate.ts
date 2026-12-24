@@ -40,11 +40,12 @@ interface ScanEntry {
   path: string;
   file: string;
   directory: boolean;
+  symlink: boolean;
 }
 
 const LINE_SPLIT = /\r\n|\r|\n|\u2028|\u2029/;
-const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
-const LOCAL_HOST = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+local\b/gi;
+const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)/g;
+const LOCAL_HOST = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+local\b(?!\.\w)/gi;
 const HOME_PATH = /\/(?:home|Users)\/[A-Za-z0-9._-]+/g;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const TOKEN_CHAR = "A-Za-z0-9._-";
@@ -152,11 +153,13 @@ function listEntries(root: string): ScanEntry[] {
       if (entry.name === ".git" && entry.isDirectory()) continue;
       const path = join(dir, entry.name);
       const file = relative(root, path).split(sep).join("/");
-      if (entry.isDirectory()) {
-        out.push({ path, file, directory: true });
+      if (entry.isSymbolicLink()) {
+        out.push({ path, file, directory: false, symlink: true });
+      } else if (entry.isDirectory()) {
+        out.push({ path, file, directory: true, symlink: false });
         walk(path);
       } else if (entry.isFile()) {
-        out.push({ path, file, directory: false });
+        out.push({ path, file, directory: false, symlink: false });
       }
     }
   };
@@ -315,6 +318,10 @@ export function scanLeakGate(folder: string, options: LeakGateOptions = {}): Lea
     if (referenceIsScanRoot && isReferenceInput(entry.file)) continue;
     addPathTokenHits(hits, seen, entry.file, reference);
     if (entry.directory) continue;
+    if (entry.symlink) {
+      addHit(hits, seen, { file: entry.file, line: 0, rule: "symlink" });
+      continue;
+    }
     const text = readTextFile(entry.path);
     if (text === undefined) continue;
     const lines = text.split(LINE_SPLIT);

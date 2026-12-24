@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { scanLeakGate } from "./leak-gate.js";
@@ -83,6 +83,36 @@ describe("scanLeakGate", () => {
     );
 
     expect(scanLeakGate(dir)).toEqual([]);
+  });
+
+  it("matches an IPv4 address before a sentence-final dot and refuses five-part numbers", () => {
+    const dir = fixture();
+    writeFileSync(
+      join(dir, "content.txt"),
+      ["The server is 15.235.101.105.", "The version is 1.2.3.4.5."].join("\n"),
+    );
+
+    expect(scanLeakGate(dir)).toEqual([{ file: "content.txt", line: 1, rule: "ipv4" }]);
+  });
+
+  it("reports symbolic links instead of skipping them", () => {
+    const dir = fixture();
+    symlinkSync("/home/someone/secret", join(dir, "link.txt"));
+
+    expect(scanLeakGate(dir)).toEqual([{ file: "link.txt", line: 0, rule: "symlink" }]);
+  });
+
+  it("does not treat a local file suffix as a local host", () => {
+    const dir = fixture();
+    writeFileSync(
+      join(dir, "content.txt"),
+      [".claude/settings.local.json", "Use rpi5.local.", "settings.local."].join("\n"),
+    );
+
+    expect(scanLeakGate(dir)).toEqual([
+      { file: "content.txt", line: 2, rule: "local_host" },
+      { file: "content.txt", line: 3, rule: "local_host" },
+    ]);
   });
 
   it("finds machine ids and hosts from the workspace machines folder", () => {
