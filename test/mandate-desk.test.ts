@@ -45,16 +45,29 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
     expect(app).not.toContain("delegate-start");
   });
 
-  it("keeps one-off mandates on My desk and filters the fixed slots out", () => {
+  it("shows the fixed-three summary as the steward card and keeps one-off mandates as legacy", () => {
+    expect(myDesk).toContain("stewardSummaryLine(stewardSummary)");
+    expect(myDesk).toContain('tk("legacyMandates")');
     expect(myDesk).toContain('m.fixed === undefined && (m.state === "active" || m.state === "paused")');
     expect(myDesk).toContain("<${StewardCard}");
     expect(myDesk).toContain("stewardRun(dispatch?.events, m.id, steward)");
+    expect(helpers).toContain('tk("legacyMandateName")');
     expect(helpers).toContain('mandateLever(m, "pause"');
     expect(helpers).toContain('mandateLever(m, "resume"');
     expect(helpers).toContain("mandateEnd");
     expect(helpers).toContain('mandateLever(m, "end"');
     expect(myDesk).toContain(".slice(0, 3)");
     expect(myDesk).toContain("d.mandate === m.id");
+    const stewardCard = helpers.slice(helpers.indexOf("const StewardCard"));
+    expect(stewardCard).not.toContain('tk("stewardName")');
+  });
+
+  it("uses the same fixed-steward summary for the header badge and the desk card", () => {
+    expect(team).toContain("const stewardSummary = fixedStewardSummary(");
+    expect(team).toContain("stewardSummaryLine(stewardSummary)");
+    expect(team).toContain("stewardSummary=${stewardSummary}");
+    expect(team).not.toContain("teamStewardActive");
+    expect(team).not.toContain("liveMandates[0].id");
   });
 
   it("mounts the fixed steward section on the floor with mandates, decisions and the shared reload", () => {
@@ -135,6 +148,12 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
       "stewardCoveredBy",
       "stewardPileCount",
       "stewardNoLog",
+      "stewardSummaryWorkOne",
+      "stewardSummaryWorkMany",
+      "stewardSummaryReviewOne",
+      "stewardSummaryReviewMany",
+      "legacyMandateName",
+      "legacyMandates",
     ]) {
       expect(i18n).toContain(`${key}:`);
     }

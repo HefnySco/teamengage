@@ -5,7 +5,7 @@ import { Discussions } from "./discussions.js";
 import {
   derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks,
   teamTab, deskRows, deskSort, DESK_SORTS, stewardRun, planDocSpots,
-  fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals,
+  fixedStewardRows, fixedStewardState, fixedStewardActiveCount, fixedStewardSummary, stewardPile, stewardApplyMessage, stewardAmendRefusals,
   openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel,
   batchMembershipKey, batchMembershipTracker,
   BATCH_MEMBER_SEED, BATCH_MEMBER_GROWN,
@@ -2302,6 +2302,26 @@ const PersonFigure = () => html`
 // tf() then substitutes — tf's own table reads literals, not keys
 const tkf = (key, vars) => tf(tk(key), vars);
 
+// TEO-0023 — one localized line for the fixed steward summary. The card and
+// the header badge both render this exact string, so neither can drift back
+// to a one-off mandate id.
+const stewardSummaryLine = (summary) =>
+  (summary ?? [])
+    .map((part) => {
+      const slotKey = "stewardSlot" + part.slot[0].toUpperCase() + part.slot.slice(1);
+      const label = tk(slotKey).toUpperCase();
+      if (part.state === "working" || part.state === "reviewing") {
+        const one = part.items === 1;
+        const key = part.state === "working"
+          ? one ? "stewardSummaryWorkOne" : "stewardSummaryWorkMany"
+          : one ? "stewardSummaryReviewOne" : "stewardSummaryReviewMany";
+        return `${label} ${tkf(key, { n: part.items })}`;
+      }
+      const key = part.state === "paused" ? "stewardPaused" : part.state === "off" ? "stewardOff" : "stewardStandby";
+      return `${label} ${tk(key)}`;
+    })
+    .join(" · ");
+
 // TE-0690 — one live mandate on the My desk tab: a small purple hologram,
 // the id/state/request/runs line, pause and end as icon buttons, the
 // powers line, the desk-coverage warning and the newest three steward
@@ -2333,7 +2353,7 @@ const StewardCard = ({ m, deskN, covered, missing, decisions, stewardSet, run, o
     <div class="of-stew-top">
       <div class="of-sholo"><${HoloFigure} /></div>
       <div class="of-stew-id">
-        <div><b>${tk("stewardName")}</b> <span class="of-qid">${m.id}</span> <span class=${"badge " + (m.state === "active" ? "text-bg-success" : "text-bg-secondary")}>${m.state}</span></div>
+        <div><b>${tk("legacyMandateName")}</b> <span class="of-qid">${m.id}</span> <span class=${"badge " + (m.state === "active" ? "text-bg-success" : "text-bg-secondary")}>${m.state}</span></div>
         <div class="of-kd">${m.request} · ${m.runs}${m.budget?.max_runs ? "/" + m.budget.max_runs : ""} ${tk("mandateRuns")}${hours !== null ? ` · ${hours.toFixed(1)}h ${tk("mandateHoursLeft")}` : ""}${stewardSet ? "" : ` · ${tk("mandateNoStewardIdle")}`}</div>
       </div>
       <div class="of-stew-acts">
@@ -2460,7 +2480,7 @@ const DeskRow = ({ r, open, onPop, onDone }) => {
 
 // the My desk tab: left the decision queue (figure, summary, sort, rows,
 // the batch accept), right the steward cards over the Delegate card
-const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
+const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, stewardSummary, onDone }) => {
   const [sort, setSort] = useState("impact");
   const [open, setOpen] = useState(null); // row id whose popover shows
   const [runLogId, setRunLogId] = useState(null); // TE-0691: the steward run whose log shows
@@ -2569,6 +2589,15 @@ const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
     <div class="of-side">
       <div class="of-deskctr">
         <h3>${tk("deskStewardRoom")}</h3>
+        <div class="of-stew of-stew-summary">
+          <div class="of-stew-top">
+            <div class="of-stew-id">
+              <div><b>${tk("stewardsTitle")}</b></div>
+              <div class="of-kd of-stewsumline">${stewardSummaryLine(stewardSummary)}</div>
+            </div>
+          </div>
+        </div>
+        ${live.length > 0 && html`<div class="of-sub">${tk("legacyMandates")}</div>`}
         ${live.map(
           (m) => html`<${StewardCard}
             key=${m.id}
@@ -3732,8 +3761,12 @@ const Team = () => {
   // TE-0778: the steward decision log left the inbox — the desk reads it
   // from its own endpoint (the inbox keeps only unanswered escalations)
   const { data: stewardData } = useApi("/api/steward/decisions?limit=100");
-  const liveMandates = (mandatesData?.mandates ?? []).filter((m) => m.fixed === undefined && (m.state === "active" || m.state === "paused"));
   const { you } = derive(fSessions, fDispatch, fInbox);
+  const stewardSummary = fixedStewardSummary(
+    fixedStewardRows(mandatesData?.mandates ?? [], dispatch?.fixed_stewards),
+    items,
+    (status) => pack.phaseIs(status, PH.in_review),
+  );
   const deskQueue = deskSort(deskRows(you, items, fInbox?.cards), "impact");
   const deskDone = () => {
     reloadFloor();
@@ -3775,9 +3808,7 @@ const Team = () => {
     <div class="of-tabs">
       <button type="button" class=${"of-tab of-tab-floor" + (tab === "floor" ? " on" : "")} onClick=${() => openTab("floor")}>${tk("teamTabFloor")}</button>
       <button type="button" class=${"of-tab of-tab-desk" + (tab === "desk" ? " on" : "")} onClick=${() => openTab("desk")}>${tk("teamTabMyDesk")}${deskQueue.length ? html`<span class="of-tab-n">${deskQueue.length}</span>` : ""}</button>
-      ${liveMandates.length
-        ? html`<span class="of-tab-mini"><span class="of-tab-steward">● ${tkf("teamStewardActive", { id: liveMandates[0].id })}</span></span>`
-        : ""}
+      <span class="of-tab-mini"><span class="of-tab-steward">● ${stewardSummaryLine(stewardSummary)}</span></span>
     </div>
     ${floorEmpty && html`<p class="text-secondary small">no agent or item matches “${q}”</p>`}
     ${tab === "desk"
@@ -3788,6 +3819,7 @@ const Team = () => {
           dispatch=${fDispatch}
           mandates=${mandatesData?.mandates ?? []}
           steward=${stewardData?.decisions ?? []}
+          stewardSummary=${stewardSummary}
           onDone=${deskDone}
         />`
       : html`<${OpsFloor}

@@ -600,6 +600,43 @@ export function fixedStewardActiveCount(rows) {
 }
 
 /**
+ * TEO-0023 — the compact fixed-steward state the My desk card and the team
+ * header badge share. The answer always covers the three fixed slots and
+ * never admits a one-off mandate row: a row without a fixed slot is dropped,
+ * and a missing slot reads off. A live run moves its slot to the front so
+ * the active steward leads the one-line summary; the other slots keep desk
+ * order. `items` is the live run's item count, not the scope's match count.
+ * @param {Array<object>|undefined} rows fixedStewardRows rows
+ * @param {Array<object>|undefined} items the board's item rows
+ * @param {(status:string|undefined)=>boolean} isReview pack-phase test supplied by the screen
+ * @returns {Array<{slot:string,state:'working'|'reviewing'|'standby'|'paused'|'off',items:number}>}
+ */
+export function fixedStewardSummary(rows, items, isReview) {
+  const bySlot = new Map();
+  for (const row of rows ?? []) {
+    if (FIXED_STEWARD_SLOTS.includes(row?.slot)) bySlot.set(row.slot, row);
+  }
+  const parts = FIXED_STEWARD_SLOTS.map((slot, order) => {
+    const row = bySlot.get(slot) ?? { id: "", slot, state: "", scope: "", off: true, run: null };
+    const visual = fixedStewardState(row, items, isReview);
+    const state = !row.id || row.off || !(row.scope ?? "").trim()
+      ? "off"
+      : row.state === "paused"
+        ? "paused"
+        : visual === "working" || visual === "reviewing"
+          ? visual
+          : "standby";
+    return { slot, state, items: row.run?.items?.length ?? 0, order };
+  });
+  return parts
+    .sort((a, b) => {
+      const active = (part) => part.state === "working" || part.state === "reviewing" ? 0 : 1;
+      return active(a) - active(b) || a.order - b.order;
+    })
+    .map(({ slot, state, items: count }) => ({ slot, state, items: count }));
+}
+
+/**
  * The human-readable result of an accepted amend. The daemon already writes
  * the exact move sentence ('moved TE-0890 from light to full'); keep it
  * verbatim. No moves means the steward's own scope or powers changed only.

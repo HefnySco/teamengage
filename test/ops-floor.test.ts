@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, fixedStewardSummary, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -895,6 +895,69 @@ describe("fixed steward desks (TEO-0011)", () => {
     const err = new Error(`400 ${JSON.stringify(body)}`);
     expect(stewardAmendRefusals(err).map((row) => row.item)).toEqual(["TE-0890", "TE-0891"]);
     expect(stewardAmendRefusals(new Error("400 plain failure"))).toEqual([]);
+  });
+});
+
+describe("fixedStewardSummary (TEO-0023)", () => {
+  const row = (slot: string, over: Record<string, unknown> = {}) => ({
+    id: `M-${slot}`,
+    slot,
+    state: "active",
+    scope: "WS-0001",
+    powers: [],
+    off: false,
+    run: null,
+    ...over,
+  });
+  const run = (items: string[]) => ({ id: `run-${items.length}`, items, pid: 1, started_at: "2026-12-24T10:00:00.000Z" });
+  const isReview = (status: string | undefined) => status === "in_review";
+
+  it("puts a working steward first and carries the example's three states", () => {
+    const summary = fixedStewardSummary(
+      [
+        row("light"),
+        row("full", { scope: "", off: true }),
+        row("custom", { run: run(["WS-0001", "WS-0002", "WS-0003"]) }),
+      ],
+      [],
+      isReview,
+    );
+    expect(summary).toEqual([
+      { slot: "custom", state: "working", items: 3 },
+      { slot: "light", state: "standby", items: 0 },
+      { slot: "full", state: "off", items: 0 },
+    ]);
+  });
+
+  it("keeps reviewing, paused and off as separate states", () => {
+    const items = [{ id: "WS-0002", status: "in_review" }];
+    const summary = fixedStewardSummary(
+      [
+        row("light", { state: "paused" }),
+        row("full", { scope: "WS-0002", run: run(["WS-0002"]) }),
+        row("custom", { scope: "", off: true, run: run(["WS-0001"]) }),
+      ],
+      items,
+      isReview,
+    );
+    expect(summary).toEqual([
+      { slot: "full", state: "reviewing", items: 1 },
+      { slot: "light", state: "paused", items: 0 },
+      { slot: "custom", state: "off", items: 1 },
+    ]);
+  });
+
+  it("never admits a one-off mandate row into the summary", () => {
+    const summary = fixedStewardSummary(
+      [
+        row("light"),
+        { id: "M-legacy", state: "active", scope: "*", powers: [], run: run(["WS-0001"]) },
+      ],
+      [],
+      isReview,
+    );
+    expect(summary.map((part) => part.slot)).toEqual(["light", "full", "custom"]);
+    expect(summary.some((part) => part.slot === undefined)).toBe(false);
   });
 });
 
