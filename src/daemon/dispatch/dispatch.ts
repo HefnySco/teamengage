@@ -30,10 +30,11 @@ import {
   WorkspaceOps,
 } from "../api/ops.js";
 import { loadMachineConfig, niceCommandAvailable, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
-import { compareIds, parseTargetRef } from "../../core/address/refs.js";
+import { compareIds, parseItemRef, parseTargetRef } from "../../core/address/refs.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, runCoderCommands, runReviewerCommands, type DispatchAgent } from "../../core/model/workspace.js";
 import type { ReviewerSelection, Tier } from "../../core/model/item.js";
+import type { IndexedItem } from "../../core/index/index.js";
 import {
   actorDomainRefusal,
   actorOfCommand,
@@ -2878,9 +2879,17 @@ export class Dispatcher {
   }
 
   private batchNightMemberCanStillRun(batch: Batch, member: BatchMember, ops: WorkspaceOps): boolean {
-    const item = ops.index.getInsensitive(member.id);
+    const members = new Map(batch.members.map((entry) => [entry.id.toUpperCase(), entry]));
+    return this.batchNightMemberChainCanStillRun(batch, member.id, ops, members, new Set());
+  }
+
+  private batchNightMemberStateCanStillRun(
+    batch: Batch,
+    member: BatchMember,
+    item: IndexedItem,
+    ops: WorkspaceOps,
+  ): boolean {
     if (
-      !item ||
       item.meta.archived === true ||
       isTerminal(item.meta.status) ||
       item.meta.status === DONE_STATUS ||
@@ -2901,6 +2910,52 @@ export class Dispatcher {
     }
     if (humanQuestion && !powers.includes("answer")) return false;
     return item.meta.status === READY_STATUS || item.meta.status === PROGRESS_STATUS;
+  }
+
+  private batchNightMemberChainCanStillRun(
+    batch: Batch,
+    itemId: string,
+    ops: WorkspaceOps,
+    members: Map<string, BatchMember>,
+    visiting: Set<string>,
+  ): boolean {
+    const item = ops.index.getInsensitive(itemId);
+    if (!item) return false;
+    const key = item.meta.id.toUpperCase();
+    const member = members.get(key);
+    if (!member || visiting.has(key)) return false;
+    visiting.add(key);
+    try {
+      if (!this.batchNightMemberStateCanStillRun(batch, member, item, ops)) return false;
+      for (const ref of item.meta.depends_on ?? []) {
+        if (!this.batchNightDependencyCanStillRun(batch, ref, ops, members, visiting)) return false;
+      }
+      return true;
+    } finally {
+      visiting.delete(key);
+    }
+  }
+
+  private batchNightDependencyCanStillRun(
+    batch: Batch,
+    ref: string,
+    ops: WorkspaceOps,
+    members: Map<string, BatchMember>,
+    visiting: Set<string>,
+  ): boolean {
+    if (ops.dependencySatisfied(ref)) return true;
+    let parsed: ReturnType<typeof parseItemRef>;
+    try {
+      parsed = parseItemRef(ref);
+    } catch {
+      return false;
+    }
+    if (parsed.workspace) return false;
+    const item = ops.index.getInsensitive(parsed.id);
+    if (!item) return false;
+    const key = item.meta.id.toUpperCase();
+    if (!members.has(key)) return false;
+    return this.batchNightMemberChainCanStillRun(batch, item.meta.id, ops, members, visiting);
   }
 
   /** The first end rule the open batch crosses, in the record's own reason vocabulary. */
@@ -2956,8 +3011,8 @@ export class Dispatcher {
       changes.push({ id: steward.id, scope: before.scope });
     }
     if (changes.length) ops.batchNightWriteMandates(changes, by);
-    const filterBack = saved.dispatch_filters?.[this.wsr.store.machine] ?? saved.dispatch_filter;
-    if (this.filter.raw !== filterBack) this.update({ filter: filterBack });
+    const filterBack = this.batchNightMachineFilterValue(batch, this.wsr.store.machine);
+    if (filterBack !== undefined && this.filter.raw !== filterBack) this.update({ filter: filterBack });
     this.batchNightMarkUnfinished(batch, ops);
     ops.batches.saveNight(
       batch.id,

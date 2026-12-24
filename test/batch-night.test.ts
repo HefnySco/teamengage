@@ -473,13 +473,13 @@ describe("TEO-0018 — grown drafts wait unless #bug or a member's dependency", 
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
     const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true }, ["answer", "approve"]);
-    d.tick();
-    await sleep(150);
     // the three items join as grown members of the batch, sourced on WS-0001
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     for (const id of ["WS-0004", "WS-0005", "WS-0006"]) {
       ops.batches.grow(batchId, { id, reason: "grew in the night", source: "WS-0001" }, { session: "test", machine: "test" });
     }
+    d.tick();
+    await sleep(150);
     return { wsr, d, batchId };
   }
 
@@ -645,6 +645,72 @@ describe("TEO-0018 — the end rules close the batch", () => {
     expect(batch.closed_reason).toBe("empty");
   }, 20_000);
 
+  it("on_empty closes when a ready member's dependency chain ends at a dispatch-blocked member", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", depends_on: ["WS-0002"], touches: ["testapp: src/**"] },
+        { id: "WS-0002", status: "ready", depends_on: ["WS-0003"], touches: ["testapp: src/**"] },
+        {
+          id: "WS-0003",
+          status: "ready",
+          dispatch_blocked: { reason: "two failed runs" },
+          touches: ["testapp: src/**"],
+        },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001", "WS-0002", "WS-0003"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty closes when a ready member depends on a held member", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", depends_on: ["WS-0002"], touches: ["testapp: src/**"] },
+        { id: "WS-0002", status: "hold", touches: ["testapp: src/**"] },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001", "WS-0002"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty closes when the members' dependency cycle cannot start", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", depends_on: ["WS-0002"], touches: ["testapp: src/**"] },
+        { id: "WS-0002", status: "ready", depends_on: ["WS-0001"], touches: ["testapp: src/**"] },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001", "WS-0002"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
   it("on_empty closes when the only open member is a grown draft held for the human", async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: true\n  filter: "*"\n`,
@@ -684,10 +750,10 @@ describe("TEO-0018 — the end rules close the batch", () => {
     ctx.dispatchers?.set("ws", d);
 
     const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true });
-    d.tick();
-    await sleep(150);
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     ops.batches.grow(batchId, { id: "WS-0005", reason: "dependency work", source: "WS-0001" }, { session: "test", machine: "test" });
+    d.tick();
+    await sleep(150);
     await setStatus(wsr, "WS-0001", "done");
 
     d.tick();
@@ -937,6 +1003,36 @@ describe("TEO-0018 — a machine down at the close still converges back", () => 
     late.tick();
     await sleep(150);
     expect((late as unknown as { filter: { raw: string } }).filter.raw).toBe("WS-0001");
+  }, 20_000);
+
+  it("close leaves the local filter unchanged when only another machine has a saved filter", async () => {
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "WS-0001"\n`, [
+      { id: "WS-0001", touches: ["testapp: src/**"] },
+    ]);
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: false });
+    d.tick();
+    await sleep(150);
+    expect(await dispatchFilter()).toBe("batch:");
+
+    // the shared record can name only the machine that joined the night —
+    // a machine that was not there must not inherit that machine's fallback
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const saved = (await batchState(batchId)).saved as Record<string, unknown>;
+    ops.batches.saveNight(batchId, {
+      ...saved,
+      dispatch_filter: "*",
+      dispatch_filters: { other: "*" },
+    });
+    expect((await post(`/api/batches/${batchId}/close?ws=ws`, {})).status).toBe(200);
+
+    d.update({ filter: "WS-0001" });
+    d.tick();
+    await sleep(150);
+    expect((d as unknown as { filter: { raw: string } }).filter.raw).toBe("WS-0001");
   }, 20_000);
 
   it("a closed batch restores before a newly confirmed open batch saves its values", async () => {

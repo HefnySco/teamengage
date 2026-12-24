@@ -1872,21 +1872,23 @@ export class WorkspaceOps {
     });
   }
 
+  dependencySatisfied(ref: string): boolean {
+    let parsed: ReturnType<typeof parseItemRef>;
+    try {
+      parsed = parseItemRef(ref);
+    } catch {
+      return false;
+    }
+    const local = parsed.workspace ? undefined : this.index.getInsensitive(parsed.id);
+    const status = local?.meta.status ?? this.links?.statusOf(ref);
+    return (
+      status !== undefined &&
+      depSatisfied(status, this.wsr.ws.config.review_unblocks, local?.meta.unblocks_on)
+    );
+  }
+
   depsDone(it: IndexedItem): boolean {
-    return (it.meta.depends_on ?? []).every((ref) => {
-      let parsed;
-      try {
-        parsed = parseItemRef(ref);
-      } catch {
-        return false;
-      }
-      const local = parsed.workspace ? undefined : this.index.get(parsed.id);
-      const status = local?.meta.status ?? this.links?.statusOf(ref);
-      return (
-        status !== undefined &&
-        depSatisfied(status, this.wsr.ws.config.review_unblocks, local?.meta.unblocks_on)
-      );
-    });
+    return (it.meta.depends_on ?? []).every((ref) => this.dependencySatisfied(ref));
   }
 
   /**
