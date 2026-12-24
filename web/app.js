@@ -5,7 +5,7 @@ import { Discussions } from "./discussions.js";
 import {
   derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks,
   teamTab, deskRows, deskSort, DESK_SORTS, stewardRun, planDocSpots,
-  fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals,
+  fixedStewardRows, fixedStewardActiveCount, fixedStewardSummary, fixedStewardStrip, stewardDeskModel, stewardPile, stewardApplyMessage, stewardAmendRefusals,
   openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel,
   batchMembershipKey, batchMembershipTracker,
   BATCH_MEMBER_SEED, BATCH_MEMBER_GROWN,
@@ -1914,16 +1914,30 @@ const FixedStewardHolo = ({ visual, pile, off }) => html`<div class=${"of-sholo-
   </div>
   ${visual === "working" &&
   html`<div class="of-sscreen"></div><span class="of-sspark of-ss1"></span><span class="of-sspark of-ss2"></span><span class="of-sspark of-ss3"></span>`}
-  ${visual === "idle" && html`<span class="of-sstandby">${tk("stewardStandby")}</span>`}
 </div>`;
 
-// one fixed steward desk: the seated hologram, current item, state, powers,
-// editable exclusive filter, Apply, pause/resume and the newest run log.
-const FixedStewardCard = ({ row, visual, pile, items, run, batch, onLog, onDone }) => {
+// the shared badge-state → UI_STRINGS key table; the desk badge and the
+// floor strip must never diverge on a state name
+const stewardStateKey = (state) => state === "working"
+  ? "stewardWorking"
+  : state === "reviewing"
+    ? "stewardReviewing"
+    : state === "paused"
+      ? "stewardPaused"
+      : state === "off"
+        ? "stewardOff"
+        : "stewardStandby";
+
+// one fixed steward desk: the seated hologram, current item, one state
+// badge, power chips, the editable exclusive filter, recent decisions and
+// the run history. The filter's Apply wakes only on a filter edit; custom
+// power edits carry their own small apply so they cannot keep it awake.
+const FixedStewardCard = ({ row, desk, pile, matchCount, items, itemsKey, batch, onLog, onDone }) => {
   const firstScope = splitFilter(row.scope ?? "");
   const [scopeChips, setScopeChips] = useState(firstScope.chips);
   const [scopeText, setScopeText] = useState(firstScope.text);
   const [powerSet, setPowerSet] = useState(() => new Set(row.powers ?? []));
+  const [draftCount, setDraftCount] = useState(undefined); // undefined = loading or not dirty, null = the preview refused
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
   const serverPowers = [...(row.powers ?? [])].sort().join(",");
@@ -1938,9 +1952,36 @@ const FixedStewardCard = ({ row, visual, pile, items, run, batch, onLog, onDone 
   const { tasks: sugTasks, plans: sugPlans } = sugPools(items);
   const scopeDraft = composeFilter(scopeChips, scopeText).trim();
   const scopeDirty = canonicalFilter(scopeDraft) !== canonicalFilter(row.scope ?? "");
+  useEffect(() => {
+    if (!scopeDirty) {
+      setDraftCount(undefined);
+      return undefined;
+    }
+    if (!scopeDraft) {
+      setDraftCount(0);
+      return undefined;
+    }
+    let live = true;
+    setDraftCount(undefined);
+    const timer = setTimeout(() => {
+      api(`/api/mandates/preview?scope=${encodeURIComponent(scopeDraft)}`).then(
+        (preview) => {
+          if (live) setDraftCount(Math.max(0, preview?.count ?? 0));
+        },
+        () => {
+          if (live) setDraftCount(null);
+        },
+      );
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [scopeDraft, scopeDirty, itemsKey]);
   const chosenPowers = [...powerSet].sort();
   const powersDirty = row.slot === "custom" && chosenPowers.join(",") !== serverPowers;
-  const canApply = row.id && !busy && (scopeDirty || powersDirty) && (row.slot !== "custom" || chosenPowers.length > 0);
+  const canApply = Boolean(row.id && !busy && scopeDirty);
+  const canApplyPowers = Boolean(row.id && !busy && powersDirty && chosenPowers.length > 0);
   const pickScope = (insert, tok, item) =>
     pickFilterToken(
       insert,
@@ -1959,16 +2000,12 @@ const FixedStewardCard = ({ row, visual, pile, items, run, batch, onLog, onDone 
       else next.add(power);
       return next;
     });
-  const apply = async () => {
-    if (!canApply) return;
+  const amend = async (body, fallbackKey) => {
     setBusy(true);
     setMessage(null);
     try {
-      const body = {};
-      if (scopeDirty) body.scope = scopeDraft;
-      if (row.slot === "custom" && powersDirty) body.powers = chosenPowers;
       const result = await post(`/api/mandates/${row.id}/amend`, body);
-      setMessage({ kind: "ok", text: stewardApplyMessage(result, tk("stewardApplyDone")) });
+      setMessage({ kind: "ok", text: stewardApplyMessage(result, tk(fallbackKey)) });
       onDone?.();
     } catch (e) {
       const refusals = stewardAmendRefusals(e);
@@ -1986,39 +2023,57 @@ const FixedStewardCard = ({ row, visual, pile, items, run, batch, onLog, onDone 
       setBusy(false);
     }
   };
-  const current = row.run?.items?.[0];
+  const apply = () => {
+    if (canApply) void amend({ scope: scopeDraft }, "stewardApplyDone");
+  };
+  const applyPowers = () => {
+    if (canApplyPowers) void amend({ powers: chosenPowers }, "stewardPowersApplyDone");
+  };
+  const slotKey = "stewardSlot" + row.slot[0].toUpperCase() + row.slot.slice(1);
+  const trustKey = "stewardTrust" + row.slot[0].toUpperCase() + row.slot.slice(1);
+  const stateKey = stewardStateKey(desk.state);
+  const shownCount = scopeDirty ? draftCount : matchCount;
+  const scopeEmpty = !scopeDraft;
   const activeCard = row.state === "active" && !row.off && (row.scope ?? "").trim() !== "";
-  const stateText = row.state === "paused"
-    ? tk("stewardPaused")
-    : visual === "working"
-      ? tk("stewardWorking")
-      : visual === "reviewing"
-        ? tk("stewardReviewing")
-        : row.off
-          ? tk("stewardOff")
-          : tk("stewardStandby");
   // TEO-0021 — during the night run the custom desk's scope text is the
   // batch selector itself; mark it so the steward's mandate reads as such.
   const batchScoped = row.slot === "custom" && Boolean(batch) && /(^|[\s,])batch:/i.test(row.scope ?? "");
-  return html`<article class=${"of-stewardcard of-slot-" + row.slot + (activeCard ? " of-card-active" : "") + (visual === "idle" ? " of-card-idle" : "") }>
+  const powerChip = (chip) => {
+    const granted = row.slot === "custom" ? powerSet.has(chip.power) : chip.granted;
+    const cls = "of-spowchip" + (granted ? " of-spow-on" : " of-spow-off") + (chip.locked ? " of-spow-locked" : " of-spow-open");
+    const title = chip.locked
+      ? tkf("stewardPowerLocked", { slot: tk(slotKey) })
+      : tk("stewardPowerEditable");
+    return chip.locked
+      ? html`<span key=${chip.power} class=${cls} title=${title}>${chip.power}</span>`
+      : html`<button type="button" key=${chip.power} class=${cls} title=${title} aria-pressed=${granted} disabled=${busy || !row.id} onClick=${() => togglePower(chip.power)}>${chip.power}</button>`;
+  };
+  const runLine = (run) => run.state === "live"
+    ? tkf("stewardRunLiveShort", { age: ago(run.started_at) })
+    : tkf("stewardRunExitShort", { age: ago(run.ended_at), n: run.decisions });
+  return html`<article class=${"of-stewardcard of-slot-" + row.slot + (activeCard ? " of-card-active" : "") + (desk.visual === "idle" ? " of-card-idle" : "") }>
     <div class="of-scard-top">
-      <${FixedStewardHolo} visual=${visual} pile=${pile} off=${row.off} />
+      <${FixedStewardHolo} visual=${desk.visual} pile=${pile} off=${row.off} />
       <div class="of-scard-id">
-        <div class="of-sname"><b>${tk("stewardSlot" + row.slot[0].toUpperCase() + row.slot.slice(1))}</b> <span class="of-qid">${row.id || "—"}</span></div>
+        <div class="of-sname">
+          <b>${tk(slotKey)}</b>
+          <span class="of-qid">${row.id || "—"}</span>
+          <span class=${"of-sstatebadge of-sstate-" + desk.state}>${tk(stateKey)}</span>
+        </div>
+        <div class="of-strust"><span>${tk("delegateTrust")}</span> ${tk(trustKey)}</div>
         <div class="of-scurrent">
           <span>${tk("stewardCurrent")}</span>
-          ${current ? html`<a href=${"#/item/" + current} target="_blank" rel="noopener">${current}</a>` : html`<b>—</b>`}
+          ${desk.current ? html`<a href=${"#/item/" + desk.current} target="_blank" rel="noopener">${desk.current}</a>` : html`<b>${tk("stewardNoItem")}</b>`}
         </div>
-        <div class="of-sstate"><i class=${"of-sdot of-sdot-" + visual}></i>${stateText}${row.off ? html` <span class="of-soff">${tk("stewardOffShort")}</span>` : ""}${batchScoped ? html` <span class="of-sbatch" title=${tk("batchScopeTip")}>${tk("batchNightScope")}</span>` : ""}</div>
       </div>
     </div>
-    <div class="of-spowers">
-      ${row.slot === "custom"
-        ? MANDATE_POWERS_UI.map(
-            (power) => html`<label key=${power} class="of-spowcheck"><input type="checkbox" checked=${powerSet.has(power)} onChange=${() => togglePower(power)} /> ${power}</label>`,
-          )
-        : (row.powers ?? []).map((power) => html`<span class="of-spowchip" key=${power}>${power}</span>`)}
+    <div class="of-spowers" aria-label=${tk("mandatePowers")}>
+      ${desk.powers.map(powerChip)}
     </div>
+    ${row.slot === "custom" && powersDirty &&
+    html`<div class="of-spowapplyrow">
+      <button type="button" class="btn btn-sm btn-outline-primary steward-powers-apply" disabled=${!canApplyPowers} onClick=${applyPowers}>${tk("stewardApplyPowers")}</button>
+    </div>`}
     <div class="of-sfilter">
       <${FilterEditor}
         chips=${scopeChips}
@@ -2034,30 +2089,68 @@ const FixedStewardCard = ({ row, visual, pile, items, run, batch, onLog, onDone 
       />
       <button type="button" class="btn btn-sm btn-primary steward-apply" disabled=${!canApply} onClick=${apply}>${busy ? tk("stewardApplying") : tk("apply")}</button>
     </div>
+    <div class="of-sfiltermeta">
+      ${scopeEmpty
+        ? html`<span class="of-snoscope">${tk("stewardNoScope")}</span>`
+        : shownCount === undefined
+          ? html`<span>${tk("stewardMatching")}</span>`
+          : shownCount === null
+            ? html`<span class="of-snoscope">${tk("stewardMatchUnknown")}</span>`
+            : html`<span class="of-smatchcount">${tkf("stewardMatchCount", { n: shownCount })}</span>`}
+      ${batchScoped ? html`<span class="of-sbatchnote" title=${tk("batchScopeTip")}>${tk("batchNightScope")}</span>` : ""}
+    </div>
     ${message &&
     html`<div class=${"of-sapplymsg of-sapply-" + message.kind} role=${message.kind === "refused" ? "alert" : "status"}>
       ${message.text}
       ${message.items?.length ? html`<div class="of-srefitems">${message.items.map((id) => html`<span key=${id}>${id}</span>`)}</div>` : ""}
     </div>`}
+    <section class="of-srecent" aria-label=${tk("stewardRecentActions")}>
+      <div class="of-ssubhead">${tk("stewardRecentActions")}</div>
+      ${desk.actions.length
+        ? desk.actions.map((action, index) => html`<div class="of-saction" key=${index}>
+            ${action.item ? html`<a href=${"#/item/" + action.item} target="_blank" rel="noopener">${action.item}</a>` : html`<b>${action.event ?? "—"}</b>`}
+            <span>${action.decision ?? ""}${action.recommendation ? ` — ${action.recommendation}` : ""}</span>
+            <span class="of-kd">${ago(action.at)} ${tk("ago")}</span>
+          </div>`)
+        : html`<div class="of-snolog">${tk("stewardNoActions")}</div>`}
+    </section>
+    <section class="of-sruns" aria-label=${tk("stewardRunHistory")}>
+      <div class="of-ssubhead">${tk("stewardRunHistory")}</div>
+      ${desk.runs.length
+        ? desk.runs.map((run) => html`<div class="of-srun" key=${run.run}>
+            <span class="of-srunid" title=${run.run}>${run.run}</span>
+            <span class="of-srunline">${runLine(run)}</span>
+            ${run.log
+              ? html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-log" title=${tk("stewardRunLog")} onClick=${() => onLog?.(run.run)}>${tk("stewardRunLog")}</button>`
+              : ""}
+          </div>`)
+        : html`<div class="of-snolog">${tk("stewardNoLog")}</div>`}
+    </section>
     <div class="of-scard-actions">
       ${row.id && row.state === "active" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-pause" title=${t("pause")} onClick=${() => mandateLever(row, "pause", undefined, onDone)}>❚❚ ${tk("pause")}</button>`}
       ${row.id && row.state === "paused" && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-resume" title=${t("resume")} onClick=${() => mandateLever(row, "resume", undefined, onDone)}>▶ ${tk("resume")}</button>`}
-      ${run?.log
-        ? html`<button type="button" class="btn btn-sm btn-outline-secondary py-0 steward-log" title=${tk("stewardRunLog")} onClick=${() => onLog?.(run.run)}>${tk("stewardRunLog")}</button>`
-        : html`<span class="of-snolog">${tk("stewardNoLog")}</span>`}
     </div>
   </article>`;
 };
 
-// the STEWARDS section on the floor: always three desks, even when a slot
-// is off. One preview call per non-empty scope feeds the pile; the preview
-// reload key follows both scope edits and item status/id changes.
-const FixedStewards = ({ dispatch, mandates, items, steward, batch, onLog, onDone }) => {
-  const rows = fixedStewardRows(mandates, dispatch?.fixed_stewards);
+// the stewards tab's full desks: always three desks, even when a slot is
+// off. One preview call per non-empty scope feeds the pile and the live
+// match count; the preview reload key follows both scope edits and item
+// status/id changes.
+const FixedStewards = ({ rows, dispatch, items, steward, batch, onLog, onDone }) => {
   const [previews, setPreviews] = useState({});
   const scopeKey = rows.map((row) => `${row.id}:${row.scope}`).join("|");
   const itemsKey = (items ?? [])
-    .map((item) => [item.id, item.status ?? item.meta?.status ?? "", item.updated ?? "", item.parent ?? "", item.type ?? "", (item.domains ?? []).join(".")].join(":"))
+    .map((item) => [
+      item.id,
+      item.status ?? item.meta?.status ?? "",
+      item.updated ?? "",
+      item.parent ?? "",
+      item.type ?? "",
+      (item.domains ?? []).join("."),
+      item.batch_membership?.open_kind ?? "",
+      (item.batch_membership?.batches ?? []).join("."),
+    ].join(":"))
     .join("|");
   useEffect(() => {
     let live = true;
@@ -2086,14 +2179,18 @@ const FixedStewards = ({ dispatch, mandates, items, steward, batch, onLog, onDon
     </div>
     <div class="of-stewards-grid">
       ${rows.map((row) => {
-        const visual = fixedStewardState(row, items, (status) => pack.phaseIs(status, PH.in_review));
+        const reviewPhase = (status) => pack.phaseIs(status, PH.in_review);
+        const desk = stewardDeskModel(row, items, reviewPhase, dispatch?.events, steward, MANDATE_POWERS_UI);
+        const pile = stewardPile(previews[row.slot]);
+        const hasPreview = Object.prototype.hasOwnProperty.call(previews, row.slot);
         return html`<${FixedStewardCard}
           key=${row.slot}
           row=${row}
-          visual=${visual}
-          pile=${stewardPile(previews[row.slot])}
+          desk=${desk}
+          pile=${pile}
+          matchCount=${hasPreview ? (previews[row.slot] ? pile.count : null) : undefined}
           items=${items}
-          run=${row.id ? stewardRun(dispatch?.events, row.id, steward) : undefined}
+          itemsKey=${itemsKey}
           batch=${batch}
           onLog=${onLog}
           onDone=${onDone}
@@ -2101,6 +2198,46 @@ const FixedStewards = ({ dispatch, mandates, items, steward, batch, onLog, onDon
       })}
     </div>
   </section>`;
+};
+
+// TEO-0024 — the floor's compact steward strip. It is a state readout and
+// one large navigation control: no filters, no levers, no item ids — those
+// stay on the stewards tab it opens.
+const StewardStateStrip = ({ rows, items, onOpen }) => {
+  const strip = fixedStewardStrip(rows, items, (status) => pack.phaseIs(status, PH.in_review));
+  return html`<button type="button" class="of-stewardstrip" title=${tk("stewardStripOpen")} aria-label=${tk("stewardStripOpen")} onClick=${onOpen}>
+    <span class="of-striplabel">${tk("stewardsTitle")}</span>
+    ${strip.map((part) => html`<span key=${part.slot} class=${"of-stripunit of-strip-" + part.slot + " of-stripstate-" + part.state}>
+      <b>${tk("stewardSlot" + part.slot[0].toUpperCase() + part.slot.slice(1))}</b>
+      <i></i>
+      <span>${tk(stewardStateKey(part.state))}</span>
+    </span>`)}
+  </button>`;
+};
+
+// TEO-0024 — the stewards tab: the full three desks plus their own batch
+// read and run-log modal, so the floor never mounts the heavy desk editor.
+const StewardsPage = ({ rows, dispatch, items, steward, onDone }) => {
+  const [runLogId, setRunLogId] = useState(null);
+  const { data: batchList, reload: reloadBatches } = useBatches();
+  const batch = useMemo(() => openBatch(batchList?.batches), [batchList]);
+  const done = () => Promise.all([reloadBatches(), onDone?.()]);
+  return html`<div class="of-stewardspage">
+    <${FixedStewards}
+      rows=${rows}
+      dispatch=${dispatch}
+      items=${items}
+      steward=${steward}
+      batch=${batch}
+      onLog=${setRunLogId}
+      onDone=${done}
+    />
+    ${runLogId && html`<${RunLogModal}
+      id=${runLogId}
+      chat=${false}
+      onClose=${() => setRunLogId(null)}
+    />`}
+  </div>`;
 };
 
 // TE-0232 — the "+N more" popover on the front desk: the queued cards past
@@ -2395,6 +2532,26 @@ const PersonFigure = () => html`
 // tf() then substitutes — tf's own table reads literals, not keys
 const tkf = (key, vars) => tf(tk(key), vars);
 
+// TEO-0023 — one localized line for the fixed steward summary. The card and
+// the header badge both render this exact string, so neither can drift back
+// to a one-off mandate id.
+const stewardSummaryLine = (summary) =>
+  (summary ?? [])
+    .map((part) => {
+      const slotKey = "stewardSlot" + part.slot[0].toUpperCase() + part.slot.slice(1);
+      const label = tk(slotKey).toUpperCase();
+      if (part.state === "working" || part.state === "reviewing") {
+        const one = part.items === 1;
+        const key = part.state === "working"
+          ? one ? "stewardSummaryWorkOne" : "stewardSummaryWorkMany"
+          : one ? "stewardSummaryReviewOne" : "stewardSummaryReviewMany";
+        return `${label} ${tkf(key, { n: part.items })}`;
+      }
+      const key = part.state === "paused" ? "stewardPaused" : part.state === "off" ? "stewardOff" : "stewardStandby";
+      return `${label} ${tk(key)}`;
+    })
+    .join(" · ");
+
 // TE-0690 — one live mandate on the My desk tab: a small purple hologram,
 // the id/state/request/runs line, pause and end as icon buttons, the
 // powers line, the desk-coverage warning and the newest three steward
@@ -2426,7 +2583,7 @@ const StewardCard = ({ m, deskN, covered, missing, decisions, stewardSet, run, o
     <div class="of-stew-top">
       <div class="of-sholo"><${HoloFigure} /></div>
       <div class="of-stew-id">
-        <div><b>${tk("stewardName")}</b> <span class="of-qid">${m.id}</span> <span class=${"badge " + (m.state === "active" ? "text-bg-success" : "text-bg-secondary")}>${m.state}</span></div>
+        <div><b>${tk("legacyMandateName")}</b> <span class="of-qid">${m.id}</span> <span class=${"badge " + (m.state === "active" ? "text-bg-success" : "text-bg-secondary")}>${m.state}</span></div>
         <div class="of-kd">${m.request} · ${m.runs}${m.budget?.max_runs ? "/" + m.budget.max_runs : ""} ${tk("mandateRuns")}${hours !== null ? ` · ${hours.toFixed(1)}h ${tk("mandateHoursLeft")}` : ""}${stewardSet ? "" : ` · ${tk("mandateNoStewardIdle")}`}</div>
       </div>
       <div class="of-stew-acts">
@@ -2553,7 +2710,7 @@ const DeskRow = ({ r, open, onPop, onDone }) => {
 
 // the My desk tab: left the decision queue (figure, summary, sort, rows,
 // the batch accept), right the steward cards over the Delegate card
-const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
+const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, stewardSummary, onDone }) => {
   const [sort, setSort] = useState("impact");
   const [open, setOpen] = useState(null); // row id whose popover shows
   const [runLogId, setRunLogId] = useState(null); // TE-0691: the steward run whose log shows
@@ -2662,6 +2819,15 @@ const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
     <div class="of-side">
       <div class="of-deskctr">
         <h3>${tk("deskStewardRoom")}</h3>
+        <div class="of-stew of-stew-summary">
+          <div class="of-stew-top">
+            <div class="of-stew-id">
+              <div><b>${tk("stewardsTitle")}</b></div>
+              <div class="of-kd of-stewsumline">${stewardSummaryLine(stewardSummary)}</div>
+            </div>
+          </div>
+        </div>
+        ${live.length > 0 && html`<div class="of-sub">${tk("legacyMandates")}</div>`}
         ${live.map(
           (m) => html`<${StewardCard}
             key=${m.id}
@@ -2930,7 +3096,7 @@ const BatchStrip = ({ batch, onDone }) => {
     </section>`;
 };
 
-const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, mandates, steward, onOpenDesk, onDispatch, onDone, onStop, onQueue, onFocus }) => {
+const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, stewardRows, onOpenDesk, onOpenStewards, onDispatch, onDone, onStop, onQueue, onFocus }) => {
   const known = useRef(new Map()); // session id → {s, gone, fading, keep} — empty chairs (client memory)
   const rootRef = useRef(null);
   const spots = useRef(new Map()); // doc id → {x, y, loc} from the previous render
@@ -3125,14 +3291,10 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, mandates,
         />
       </div>
       <${BatchStrip} batch=${batch} onDone=${batchDone} />
-      <${FixedStewards}
-        dispatch=${dsp}
-        mandates=${mandates}
+      <${StewardStateStrip}
+        rows=${stewardRows}
         items=${items}
-        steward=${steward}
-        batch=${batch}
-        onLog=${setLogId}
-        onDone=${onDone}
+        onOpen=${onOpenStewards}
       />
       <div class="of-ticker">
         ${ticker
@@ -3805,9 +3967,9 @@ const Team = () => {
   const floorEmpty = q && !fSessions.length && !(fDispatch?.matched?.length ?? 0) && !(fDispatch?.running?.length ?? 0);
   const onlineIssues = dispatch?.online_issues ?? 0;
 
-  // TE-0690 — the Floor / My desk tabs: the tab rides the hash
-  // (#/team?tab=desk) so a reload keeps it; the badge counts what derive()
-  // seats on the human's desk and a purple mark names a live mandate
+  // TE-0690 / TEO-0024 — the Floor / Stewards / My desk tabs: the tab rides
+  // the hash (#/team?tab=stewards) so a reload keeps it; the badge counts
+  // what derive() seats on the human's desk
   const [tab, setTab] = useState(() => teamTab(hashParams().get("tab")));
   useEffect(() => {
     const f = () => setTab(teamTab(hashParams().get("tab")));
@@ -3816,7 +3978,7 @@ const Team = () => {
   }, []);
   const openTab = (name) => {
     const p = hashParams();
-    if (name === "desk") p.set("tab", "desk");
+    if (name === "desk" || name === "stewards") p.set("tab", name);
     else p.delete("tab");
     const s = p.toString();
     location.hash = "#/team" + (s ? `?${s}` : "");
@@ -3825,8 +3987,13 @@ const Team = () => {
   // TE-0778: the steward decision log left the inbox — the desk reads it
   // from its own endpoint (the inbox keeps only unanswered escalations)
   const { data: stewardData } = useApi("/api/steward/decisions?limit=100");
-  const liveMandates = (mandatesData?.mandates ?? []).filter((m) => m.fixed === undefined && (m.state === "active" || m.state === "paused"));
   const { you } = derive(fSessions, fDispatch, fInbox);
+  const stewardRows = fixedStewardRows(mandatesData?.mandates ?? [], dispatch?.fixed_stewards);
+  const stewardSummary = fixedStewardSummary(
+    stewardRows,
+    items,
+    (status) => pack.phaseIs(status, PH.in_review),
+  );
   const deskQueue = deskSort(deskRows(you, items, fInbox?.cards), "impact");
   const deskDone = () => {
     reloadFloor();
@@ -3867,10 +4034,9 @@ const Team = () => {
     </div>
     <div class="of-tabs">
       <button type="button" class=${"of-tab of-tab-floor" + (tab === "floor" ? " on" : "")} onClick=${() => openTab("floor")}>${tk("teamTabFloor")}</button>
+      <button type="button" class=${"of-tab of-tab-stewards" + (tab === "stewards" ? " on" : "")} onClick=${() => openTab("stewards")}>${tk("teamTabStewards")}</button>
       <button type="button" class=${"of-tab of-tab-desk" + (tab === "desk" ? " on" : "")} onClick=${() => openTab("desk")}>${tk("teamTabMyDesk")}${deskQueue.length ? html`<span class="of-tab-n">${deskQueue.length}</span>` : ""}</button>
-      ${liveMandates.length
-        ? html`<span class="of-tab-mini"><span class="of-tab-steward">● ${tkf("teamStewardActive", { id: liveMandates[0].id })}</span></span>`
-        : ""}
+      <span class="of-tab-mini"><span class="of-tab-steward">● ${stewardSummaryLine(stewardSummary)}</span></span>
     </div>
     ${floorEmpty && html`<p class="text-secondary small">no agent or item matches “${q}”</p>`}
     ${tab === "desk"
@@ -3881,30 +4047,39 @@ const Team = () => {
           dispatch=${fDispatch}
           mandates=${mandatesData?.mandates ?? []}
           steward=${stewardData?.decisions ?? []}
+          stewardSummary=${stewardSummary}
           onDone=${deskDone}
         />`
-      : html`<${OpsFloor}
-          sessions=${fSessions}
-          dispatch=${fDispatch}
-          inbox=${fInbox}
-          tiers=${itemTiers}
-          items=${items}
-          deskRows=${deskQueue}
-          mandates=${mandatesData?.mandates ?? []}
-          steward=${stewardData?.decisions ?? []}
-          onOpenDesk=${() => openTab("desk")}
-          onDispatch=${(payload) => (payload && payload.enabled !== undefined ? toggleEnabled(payload.enabled) : sendDispatch(payload))}
-          onDone=${deskDone}
-          onStop=${stopItem}
-          onQueue=${queueAct}
-          onFocus=${async (s, body) => {
-            const r = await post(`/api/sessions/${encodeURIComponent(s.id)}/focus`, body).catch((e) => {
-              toast(e.message);
-              return null;
-            });
-            if (r) reloadFloor();
-          }}
-        />`}
+      : tab === "stewards"
+        ? html`<${StewardsPage}
+            rows=${stewardRows}
+            dispatch=${fDispatch}
+            items=${items}
+            steward=${stewardData?.decisions ?? []}
+            onDone=${deskDone}
+          />`
+        : html`<${OpsFloor}
+            sessions=${fSessions}
+            dispatch=${fDispatch}
+            inbox=${fInbox}
+            tiers=${itemTiers}
+            items=${items}
+            deskRows=${deskQueue}
+            stewardRows=${stewardRows}
+            onOpenDesk=${() => openTab("desk")}
+            onOpenStewards=${() => openTab("stewards")}
+            onDispatch=${(payload) => (payload && payload.enabled !== undefined ? toggleEnabled(payload.enabled) : sendDispatch(payload))}
+            onDone=${deskDone}
+            onStop=${stopItem}
+            onQueue=${queueAct}
+            onFocus=${async (s, body) => {
+              const r = await post(`/api/sessions/${encodeURIComponent(s.id)}/focus`, body).catch((e) => {
+                toast(e.message);
+                return null;
+              });
+              if (r) reloadFloor();
+            }}
+          />`}
     ${dispatch
       ? html`
         <div class="of-console">

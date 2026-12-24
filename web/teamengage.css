@@ -2633,6 +2633,59 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--of-stew-light) 45%, transparent), color-mix(in srgb, var(--of-stew-full) 45%, transparent), color-mix(in srgb, var(--of-stew-custom) 45%, transparent), transparent);
 }
 .of-stewards .of-rhead { padding-bottom: 8px; }
+/* TEO-0024 — the floor's compact state strip: one flat 2.5D glass row,
+   clickable as a whole, with no controls inside it */
+.of-stewardstrip {
+  margin-top: 10px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px 12px;
+  flex-wrap: wrap;
+  border: 1px solid var(--of-line);
+  border-radius: 12px;
+  padding: 7px 12px;
+  background: var(--of-glass);
+  box-shadow: var(--of-shadow);
+  color: var(--bs-body-color);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.of-stewardstrip:hover { border-color: color-mix(in srgb, var(--of-stew-light) 42%, var(--of-line)); }
+.of-stewardstrip:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--of-stew-light) 70%, transparent);
+  outline-offset: 2px;
+}
+.of-striplabel {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--of-dim);
+}
+.of-stripunit {
+  --ac: var(--of-faint);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--ac) 38%, var(--of-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bs-body-bg) 68%, transparent);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.of-strip-light { --ac: var(--of-stew-light); }
+.of-strip-full { --ac: var(--of-stew-full); }
+.of-strip-custom { --ac: var(--of-stew-custom); }
+.of-stripunit b { color: var(--ac); text-transform: uppercase; letter-spacing: .06em; font-size: 9.5px; }
+.of-stripunit i { width: 6px; height: 6px; border-radius: 50%; background: var(--of-faint); flex: none; }
+.of-stripstate-working i, .of-stripstate-reviewing i { background: var(--ac); box-shadow: 0 0 6px var(--ac); }
+.of-stripstate-paused i { background: var(--bs-warning); }
+.of-stripstate-standby i { background: var(--of-dim); }
+.of-stripstate-off { opacity: .68; }
 .of-stewards-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(240px, 1fr));
@@ -2849,26 +2902,58 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-scurrent { margin-top: 5px; padding: 5px 7px; border: 1px solid var(--of-line); border-radius: 7px; background: var(--of-glass2); font-size: 11px; display: flex; gap: 6px; align-items: baseline; }
 .of-scurrent span { color: var(--of-dim); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; }
 .of-scurrent a, .of-scurrent b { font-family: var(--bs-font-monospace); }
-.of-sstate { margin-top: 5px; font-size: 11px; color: var(--of-dim); display: flex; align-items: center; gap: 5px; }
-.of-sdot { width: 7px; height: 7px; border-radius: 50%; background: var(--of-faint); flex: none; }
-.of-sdot-working { background: var(--ac); box-shadow: 0 0 7px var(--ac); }
-.of-sdot-reviewing { background: var(--ac); box-shadow: 0 0 7px var(--ac); }
-.of-sdot-idle { background: var(--of-faint); }
-.of-soff { padding: 0 4px; border: 1px solid var(--of-line); border-radius: 999px; font-size: 9px; color: var(--of-faint); }
-.of-spowers { display: flex; flex-wrap: wrap; gap: 4px 8px; min-height: 20px; align-items: center; }
+/* TEO-0024 — one state badge and one visible trust line on every desk */
+.of-sstatebadge {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--ac) 52%, var(--of-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ac) 10%, transparent);
+  color: color-mix(in srgb, var(--ac) 82%, var(--bs-body-color));
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.of-sstate-paused { border-color: color-mix(in srgb, var(--bs-warning) 55%, var(--of-line)); background: var(--bs-warning-bg-subtle); color: var(--bs-warning); }
+.of-sstate-standby { border-color: var(--of-line); background: transparent; color: var(--of-dim); }
+.of-sstate-off { border-color: var(--of-line); background: transparent; color: var(--of-faint); }
+.of-strust { margin-top: 4px; font-size: 10.5px; color: var(--of-dim); }
+.of-strust span { font-size: 9px; text-transform: uppercase; letter-spacing: .08em; color: var(--of-faint); }
+.of-spowers { display: flex; flex-wrap: wrap; gap: 4px 5px; min-height: 20px; align-items: center; }
 .of-spowchip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   padding: 1px 6px;
   border: 1px solid color-mix(in srgb, var(--ac) 55%, var(--of-line));
   border-radius: 999px;
+  background: transparent;
   color: color-mix(in srgb, var(--ac) 82%, var(--bs-body-color));
-  font-size: 10px;
+  font: 600 10px/1.5 var(--bs-font-monospace);
 }
-.of-spowcheck { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; cursor: pointer; }
+button.of-spowchip { cursor: pointer; }
+button.of-spowchip:disabled { cursor: default; }
+.of-spow-off { border-style: dashed; border-color: var(--of-line); color: var(--of-dim); }
+.of-spow-locked { opacity: .58; }
+.of-spow-open.of-spow-off { opacity: .48; }
+.of-spow-open:hover { border-color: var(--ac); }
+.of-spowapplyrow { display: flex; justify-content: flex-end; margin-top: -3px; }
 .of-sfilter { display: flex; align-items: flex-start; gap: 6px; }
 .of-sfilter .of-fbar { flex: 1; min-width: 0; }
 .of-sfilter .of-ftext { font-size: 11px; }
 .of-sfilter .steward-apply { flex: none; }
+.of-sfiltermeta { min-height: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 10.5px; color: var(--of-dim); }
+.of-smatchcount { color: color-mix(in srgb, var(--ac) 78%, var(--bs-body-color)); font-weight: 600; }
+.of-snoscope { color: var(--of-faint); font-style: italic; }
+.of-sbatchnote { padding: 0 5px; border: 1px solid color-mix(in srgb, var(--of-stew-custom) 45%, var(--of-line)); border-radius: 999px; color: color-mix(in srgb, var(--of-stew-custom) 82%, var(--bs-body-color)); font-size: 9.5px; }
+.of-ssubhead { font-size: 9px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--of-faint); margin-bottom: 3px; }
+.of-srecent, .of-sruns { border-top: 1px solid color-mix(in srgb, var(--of-line) 62%, transparent); padding-top: 6px; }
+.of-saction, .of-srun { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 10.5px; line-height: 1.65; }
+.of-saction a, .of-saction b { font-family: var(--bs-font-monospace); font-size: 10px; flex: none; }
+.of-saction span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.of-saction .of-kd { margin-left: auto; color: var(--of-faint); font-size: 9.5px; white-space: nowrap; }
+.of-srunid { max-width: 9.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 9.5px/1.5 var(--bs-font-monospace); color: var(--of-dim); flex: none; }
+.of-srunline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bs-body-color); }
+.of-srun .steward-log { margin-left: auto; font-size: 9.5px; line-height: 1.2; }
 .of-sapplymsg { font-size: 11px; padding: 5px 7px; border-radius: 7px; overflow-wrap: anywhere; }
 .of-sapply-ok { border: 1px solid color-mix(in srgb, var(--bs-success) 45%, transparent); background: var(--bs-success-bg-subtle); }
 .of-sapply-refused { border: 1px solid color-mix(in srgb, var(--bs-danger) 45%, transparent); background: var(--bs-danger-bg-subtle); }

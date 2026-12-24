@@ -43,6 +43,7 @@ import { scheduleCmd } from "./commands/schedule.js";
 import { demoCmd } from "./commands/demo.js";
 import { foldersCmd } from "./commands/folders.js";
 import { setupCmd } from "./commands/setup.js";
+import { kitCmd } from "./commands/kit.js";
 
 // the schedule command word is the pack type's spelling — pack data,
 // so it rides an object key like every other pack-flavoured wire word
@@ -185,6 +186,9 @@ const USAGE_ALL = `te — every command
   glossary [word] [--json]   one sentence per tool word the UI shows
   validate [--json]
   verify <ID> [--ws w] [--json]               run the item's ## Checks and print pass/fail per check
+  kit check <dir> [--workspace <dir>]   scan a folder for secrets and private names; exit 1 on a hit;
+                         pass --workspace <same dir> for a workspace self-scan
+  kit export --ws <workspace> --out <dir>   write the public Contributor Kit copy; exit 1 on a leak hit
   status [--json]
   metrics [--plan <ID>] [--json]  scorecards derived from the event log
   digest [--since 24h]            finished / stuck / waits-for-you since your last action
@@ -419,6 +423,8 @@ async function main(argv: string[]): Promise<number> {
       return policyCmd(rest, home);
     case "verify":
       return verifyCmd(rest, home);
+    case "kit":
+      return kitCmd(rest, home);
     case "machines":
       return machinesCmd(rest, home);
     case "superglobal":

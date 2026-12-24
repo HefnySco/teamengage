@@ -49,7 +49,7 @@ describe("the apps pack (TE-0329)", () => {
     expect(app.claimable).toBe(false);
     expect(app.files).toBe("apps/*.app.md");
     expect(app.keys).toEqual(["id", "repo", "aliases"]);
-    expect(app.statuses).toEqual(["active"]);
+    expect(app.statuses).toEqual(["active", "stub"]);
     expect(app.initial).toBe("active");
   });
 

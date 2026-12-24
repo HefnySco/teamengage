@@ -13,9 +13,9 @@ import type { DaemonCtx } from "../server/context.js";
 
 /**
  * TE-0709 — overlapping mandates warn instead of silently sharing item
- * events: POST /api/mandates succeeds but its reply names the active
- * mandate it overlaps, and the confirm preview warns the same way so the
- * Delegate card shows it before the human confirms.
+ * events: a new one-off mandate is refused, while legacy mandate records
+ * still feed the confirm preview so the Delegate card shows the overlap
+ * before the human confirms.
  */
 
 let home: string;
@@ -48,6 +48,30 @@ const post = (path: string, body: unknown) =>
   });
 const get = (path: string) =>
   fetch(`${daemon.url}${path}`, { headers: { authorization: `Bearer ${daemon.token}` } });
+
+function seedLegacyMandate(
+  id: string,
+  input: { request: string; scope: string; powers: string[]; state: "proposed" | "active" },
+): void {
+  mkdirSync(join(plans, "mandates"), { recursive: true });
+  writeFileSync(
+    join(plans, "mandates", `${id}.json`),
+    `${JSON.stringify(
+      {
+        id,
+        request: input.request,
+        scope: input.scope,
+        powers: input.powers,
+        state: input.state,
+        created_by: { session: "test", machine: "test" },
+        created_at: "2026-12-01T00:00:00.000Z",
+        ...(input.state === "active" ? { confirmed_at: "2026-12-01T00:00:00.000Z" } : {}),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "te-mandate-overlap-"));
@@ -89,31 +113,29 @@ afterAll(async () => {
 });
 
 describe("mandate scope overlap warnings (TE-0709)", () => {
-  it("POST of a mandate whose scope overlaps an active one succeeds and warns with the other mandate id", async () => {
-    const first = await post("/api/mandates", {
+  it("POST of a one-off mandate is refused, even when its scope overlaps an active one", async () => {
+    seedLegacyMandate("M-0004", {
       request: "watch everything",
       scope: "*",
       powers: ["accept"],
+      state: "active",
     });
-    expect(first.status).toBe(200);
-    const m1 = ((await first.json()) as { mandate: { id: string } }).mandate;
-    expect(m1.id).toBe("M-0004");
-    expect((await post(`/api/mandates/${m1.id}/confirm`, {})).status).toBe(200);
+    seedLegacyMandate("M-0005", {
+      request: "watch the one item",
+      scope: "WS-0001",
+      powers: ["accept"],
+      state: "proposed",
+    });
 
     const res = await post("/api/mandates", {
       request: "watch the one item",
       scope: "WS-0001",
       powers: ["accept"],
     });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      mandate: { id: string; state: string };
-      warnings?: Array<{ kind: string; id?: string }>;
-    };
-    // the proposal lands — the human can still create the mandate
-    expect(body.mandate.id).toBe("M-0005");
-    expect(body.mandate.state).toBe("proposed");
-    expect(body.warnings).toContainEqual({ kind: "overlap", id: "M-0004" });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { message?: string };
+    expect(body.message).toContain("one-off mandates are legacy");
+    expect(body.message).toContain("light, full or custom");
   });
 
   it("the preview warns before confirm only about active mandates — a proposed one does not warn", async () => {
@@ -138,14 +160,6 @@ describe("mandate scope overlap warnings (TE-0709)", () => {
 
   it("a scope no active mandate shares an item with warns about nothing", async () => {
     // WS-9999 is not an item — no mandate's covered set can share it
-    const res = await post("/api/mandates", {
-      request: "watch nothing real",
-      scope: "WS-9999",
-      powers: ["accept"],
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { warnings?: unknown[] };
-    expect(body.warnings ?? []).toEqual([]);
     const pv = (await (
       await get(`/api/mandates/preview?scope=${encodeURIComponent("WS-9999")}`)
     ).json()) as { warnings: Array<{ kind: string }> };

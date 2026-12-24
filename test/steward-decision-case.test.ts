@@ -96,26 +96,27 @@ async function setup(): Promise<{ wsr: WorkspaceRuntime; runId: string }> {
   const d = new Dispatcher(wsr, sessions, home);
   activeDispatchers.push(d);
   ctx.dispatchers?.set("ws", d);
-  const res = await api("/api/mandates?ws=ws", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      request: "seat over the skills",
-      scope: "*",
-      powers: ["approve", "answer", "accept", "reject", "hold"],
-    }),
-  });
-  expect(res.status).toBe(200);
-  const { mandate } = (await res.json()) as { mandate: { id: string } };
-  const confirm = await api(`/api/mandates/${mandate.id}/confirm?ws=ws`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
-  expect(confirm.status).toBe(200);
+  mkdirSync(join(wsr.ws.plansDir, "mandates"), { recursive: true });
+  writeFileSync(
+    join(wsr.ws.plansDir, "mandates", "M-0001.json"),
+    `${JSON.stringify(
+      {
+        id: "M-0001",
+        request: "seat over the skills",
+        scope: "*",
+        powers: ["approve", "answer", "accept", "reject", "hold"],
+        state: "active",
+        created_by: { session: "test", machine: "test" },
+        created_at: "2026-12-01T00:00:00.000Z",
+        confirmed_at: "2026-12-01T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
   // the dispatcher stores scope ids uppercased — the seat run sees them so
   const runId = "steward-M-0001-seat-1";
-  seatRun(d, runId, mandate.id, ["DRAFT-SKILL", "REVIEW-RULE"]);
+  seatRun(d, runId, "M-0001", ["DRAFT-SKILL", "REVIEW-RULE"]);
   return { wsr, runId };
 }
 

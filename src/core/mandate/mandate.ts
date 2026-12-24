@@ -31,6 +31,13 @@ export type MandatePower = (typeof MANDATE_POWERS)[number];
  */
 export const MANDATE_NEVER_POWERS = ["drop", "delete", "rollback", "push"] as const;
 
+export const MANDATE_ONE_OFF_REFUSAL =
+  "one-off mandates are legacy — use the fixed stewards light, full or custom";
+
+export function refuseOneOffMandateProposal(): never {
+  throw new ValidationError(MANDATE_ONE_OFF_REFUSAL);
+}
+
 /** The fixed steward slots every workspace carries — one permanent mandate each. */
 export const MANDATE_FIXED_SLOTS = ["light", "full", "custom"] as const;
 export type MandateFixedSlot = (typeof MANDATE_FIXED_SLOTS)[number];
@@ -189,7 +196,7 @@ export function mandatePowerList(
 }
 
 /**
- * Validate a propose payload into stored fields. Refuses unknown powers,
+ * Validate propose-shaped fields on a legacy record. Refuses unknown powers,
  * the never-grantable ones (drop/delete/rollback/push) and escalate entries
  * that name no power — a mandate that cannot say what it allows is not a
  * mandate.

@@ -70,21 +70,28 @@ function seatRun(d: Dispatcher, runId: string, mandate: string, items: string[])
   });
 }
 
-async function proposeMandate(body: Record<string, unknown>): Promise<string> {
-  const res = await api("/api/mandates?ws=ws", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  expect(res.status).toBe(200);
-  const { mandate } = (await res.json()) as { mandate: { id: string } };
-  const confirm = await api(`/api/mandates/${mandate.id}/confirm?ws=ws`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
-  expect(confirm.status).toBe(200);
-  return mandate.id;
+function seedLegacyMandate(input: { request: string; scope: string; powers: string[] }): string {
+  const wsr = ctx.workspaces.get("ws");
+  if (!wsr) throw new Error("workspace ws missing");
+  mkdirSync(join(wsr.ws.plansDir, "mandates"), { recursive: true });
+  writeFileSync(
+    join(wsr.ws.plansDir, "mandates", "M-0001.json"),
+    `${JSON.stringify(
+      {
+        id: "M-0001",
+        request: input.request,
+        scope: input.scope,
+        powers: input.powers,
+        state: "active",
+        created_by: { session: "test", machine: "test" },
+        created_at: "2026-12-01T00:00:00.000Z",
+        confirmed_at: "2026-12-01T00:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return "M-0001";
 }
 
 beforeAll(async () => {
@@ -127,7 +134,7 @@ describe("steward answer provenance (TE-0710)", () => {
     const d = new Dispatcher(wsr, sessions, home);
     activeDispatchers.push(d);
     ctx.dispatchers?.set("ws", d);
-    const mandateId = await proposeMandate({
+    const mandateId = seedLegacyMandate({
       request: "answer the waiting item",
       scope: "WS-0001",
       powers: ["answer"],
@@ -168,7 +175,7 @@ describe("steward answer provenance (TE-0710)", () => {
     const d = new Dispatcher(wsr, sessions, home);
     activeDispatchers.push(d);
     ctx.dispatchers?.set("ws", d);
-    const mandateId = await proposeMandate({
+    const mandateId = seedLegacyMandate({
       request: "answer the waiting item",
       scope: "WS-0001",
       powers: ["answer"],

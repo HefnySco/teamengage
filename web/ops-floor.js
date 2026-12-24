@@ -504,12 +504,14 @@ export function feed(dispatchEvents, historyEvents, sessions) {
 
 /**
  * Which team-page tab the hash names. `raw` is hashParams().get("tab") —
- * only "desk" opens the desk; anything else is the floor.
+ * only "desk" and "stewards" open their tabs; anything else is the floor.
  * @param {string|null|undefined} raw
- * @returns {'floor'|'desk'}
+ * @returns {'floor'|'desk'|'stewards'}
  */
 export function teamTab(raw) {
-  return raw === "desk" ? "desk" : "floor";
+  if (raw === "desk") return "desk";
+  if (raw === "stewards") return "stewards";
+  return "floor";
 }
 
 /** The two desk sort modes — 'impact' groups by decision weight, 'oldest' by age. */
@@ -537,6 +539,7 @@ export function fixedStewardRows(mandates, dispatchRows) {
   for (const m of mandates ?? []) {
     if (!FIXED_STEWARD_SLOTS.includes(m?.fixed)) continue;
     bySlot.set(m.fixed, {
+      ...m,
       id: m.id,
       slot: m.fixed,
       state: m.state,
@@ -548,7 +551,8 @@ export function fixedStewardRows(mandates, dispatchRows) {
   }
   for (const row of dispatchRows ?? []) {
     if (!FIXED_STEWARD_SLOTS.includes(row?.slot)) continue;
-    bySlot.set(row.slot, { ...row, powers: row.powers ?? [] });
+    const base = bySlot.get(row.slot) ?? {};
+    bySlot.set(row.slot, { ...base, ...row, powers: row.powers ?? base.powers ?? [] });
   }
   return FIXED_STEWARD_SLOTS.map((slot) =>
     bySlot.get(slot) ?? { id: "", slot, state: "", scope: "", powers: [], off: true, run: null, missing: true },
@@ -597,6 +601,91 @@ export function fixedStewardState(row, items, isReview) {
  */
 export function fixedStewardActiveCount(rows) {
   return (rows ?? []).filter((row) => row?.id && row.state !== "paused" && !row.off && (row.scope ?? "").trim() !== "").length;
+}
+
+/**
+ * TEO-0024 — the one badge state a fixed steward desk may show. Off wins
+ * before pause, pause wins before the figure's work motion, and an active
+ * scope with no live run reads standby.
+ * @param {object|undefined} row one fixedStewardRows row
+ * @param {Array<object>|undefined} items the board's item rows
+ * @param {(status:string|undefined)=>boolean} isReview pack-phase test supplied by the screen
+ * @returns {'working'|'reviewing'|'standby'|'paused'|'off'}
+ */
+export function fixedStewardBadgeState(row, items, isReview) {
+  if (!row?.id || row.off || !(row.scope ?? "").trim()) return "off";
+  if (row.state === "paused") return "paused";
+  const visual = fixedStewardState(row, items, isReview);
+  return visual === "working" || visual === "reviewing" ? visual : "standby";
+}
+
+/**
+ * TEO-0024 — the compact strip state, always in desk order. The strip is a
+ * state readout only; `items` rides along for the header summary but is not
+ * a second state. Rows without a fixed slot never enter it.
+ * @param {Array<object>|undefined} rows fixedStewardRows rows
+ * @param {Array<object>|undefined} items the board's item rows
+ * @param {(status:string|undefined)=>boolean} isReview pack-phase test supplied by the screen
+ * @returns {Array<{slot:string,state:'working'|'reviewing'|'standby'|'paused'|'off',items:number}>}
+ */
+export function fixedStewardStrip(rows, items, isReview) {
+  const bySlot = new Map();
+  for (const row of rows ?? []) {
+    if (FIXED_STEWARD_SLOTS.includes(row?.slot)) bySlot.set(row.slot, row);
+  }
+  return FIXED_STEWARD_SLOTS.map((slot) => {
+    const row = bySlot.get(slot) ?? { id: "", slot, state: "", scope: "", off: true, run: null };
+    return { slot, state: fixedStewardBadgeState(row, items, isReview), items: row.run?.items?.length ?? 0 };
+  });
+}
+
+/**
+ * TEO-0023 — the compact fixed-steward state the My desk card and the team
+ * header badge share. The answer always covers the three fixed slots and
+ * never admits a one-off mandate row: a row without a fixed slot is dropped,
+ * and a missing slot reads off. A live run moves its slot to the front so
+ * the active steward leads the one-line summary; the other slots keep desk
+ * order. `items` is the live run's item count, not the scope's match count.
+ * @param {Array<object>|undefined} rows fixedStewardRows rows
+ * @param {Array<object>|undefined} items the board's item rows
+ * @param {(status:string|undefined)=>boolean} isReview pack-phase test supplied by the screen
+ * @returns {Array<{slot:string,state:'working'|'reviewing'|'standby'|'paused'|'off',items:number}>}
+ */
+export function fixedStewardSummary(rows, items, isReview) {
+  return fixedStewardStrip(rows, items, isReview)
+    .map((part, order) => ({ ...part, order }))
+    .sort((a, b) => {
+      const active = (part) => part.state === "working" || part.state === "reviewing" ? 0 : 1;
+      return active(a) - active(b) || a.order - b.order;
+    })
+    .map(({ slot, state, items: count }) => ({ slot, state, items: count }));
+}
+
+/**
+ * TEO-0024 — one chip per grantable power. Light and full lock their trust
+ * level, so every chip is read-only there; custom leaves the chips editable.
+ * `granted` names what the mandate holds now, independent of the lock.
+ * @param {object|undefined} row one fixedStewardRows row
+ * @param {Array<string>|undefined} powers the grantable power names the screen offers
+ * @returns {Array<{power:string,granted:boolean,locked:boolean}>}
+ */
+export function stewardPowerChips(row, powers) {
+  const granted = new Set(row?.powers ?? []);
+  const locked = row?.slot !== "custom";
+  return (powers ?? []).map((power) => ({ power, granted: granted.has(power), locked }));
+}
+
+/**
+ * TEO-0024 — the newest steward decisions that belong to one mandate. The
+ * endpoint already serves newest first; this helper only filters and caps.
+ * @param {Array<{mandate?:string}>|undefined} decisions /api/steward/decisions rows
+ * @param {string|undefined} mandateId the desk's mandate id
+ * @param {number} limit maximum rows
+ * @returns {Array<object>}
+ */
+export function stewardRecentActions(decisions, mandateId, limit = 3) {
+  if (!mandateId || limit <= 0) return [];
+  return (decisions ?? []).filter((row) => row?.mandate === mandateId).slice(0, limit);
 }
 
 /**
@@ -712,28 +801,81 @@ export function deskSort(rows, mode) {
  * @returns {{run:string,state:'live'|'exited',started_at:string,ended_at?:string,code?:number|null,decisions:number,log?:string}|undefined}
  */
 export function stewardRun(dispatchEvents, mandateId, decisions) {
-  let start;
+  return stewardRunHistory(dispatchEvents, mandateId, decisions, 1)[0];
+}
+
+/**
+ * TEO-0024 — the steward runs a mandate's dispatch events show, newest
+ * first. Each row uses the same live/exited shape stewardRun() has always
+ * returned; the retained event slice bounds how far back the history can
+ * reach. `limit` keeps the desk compact.
+ * @param {Array<{kind:string,at:string,data?:object}>|undefined} dispatchEvents dispatch.status().events
+ * @param {string} mandateId the card's mandate id
+ * @param {Array<{run?:string}>|undefined} decisions /api/steward/decisions rows
+ * @param {number} limit maximum rows
+ * @returns {Array<{run:string,state:'live'|'exited',started_at:string,ended_at?:string,code?:number|null,decisions:number,log?:string}>}
+ */
+export function stewardRunHistory(dispatchEvents, mandateId, decisions, limit = 5) {
+  if (!mandateId || limit <= 0) return [];
+  const starts = new Map();
   for (const e of dispatchEvents ?? []) {
     if (e?.kind !== "steward_start" || e.data?.mandate !== mandateId) continue;
-    if (!start || e.at >= start.at) start = e;
+    const run = e.data?.run;
+    if (!run) continue;
+    if (!starts.has(run) || e.at >= starts.get(run).at) starts.set(run, e);
   }
-  if (!start) return undefined;
-  const run = start.data?.run;
-  let exit;
-  for (const e of dispatchEvents ?? []) {
-    if (e?.kind !== "steward_exit" || e.data?.run !== run) continue;
-    if (!exit || e.at >= exit.at) exit = e;
-  }
-  const n = (decisions ?? []).filter((d) => d?.run === run).length;
-  const base = {
-    run,
-    started_at: start.at,
-    decisions: n,
-    ...(typeof start.data?.log === "string" ? { log: start.data.log } : {}),
+  return [...starts.values()]
+    .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))
+    .slice(0, limit)
+    .map((start) => {
+      const run = start.data?.run;
+      let end;
+      for (const e of dispatchEvents ?? []) {
+        if ((e?.kind !== "steward_exit" && e?.kind !== "steward_fail") || e.data?.run !== run) continue;
+        if (!end || e.at >= end.at) end = e;
+      }
+      const n = (decisions ?? []).filter((d) => d?.run === run).length;
+      const base = {
+        run,
+        started_at: start.at,
+        decisions: n,
+        ...(typeof start.data?.log === "string" ? { log: start.data.log } : {}),
+      };
+      return end
+        ? {
+            ...base,
+            state: "exited",
+            ended_at: end.at,
+            code: end.kind === "steward_exit" ? end.data?.code ?? null : null,
+            ...(typeof end.data?.error === "string" ? { error: end.data.error } : {}),
+          }
+        : { ...base, state: "live" };
+    });
+}
+
+/**
+ * TEO-0024 — all fixed-steward desk data in one pure shape. `current` is
+ * null for the localized 'no item' case, `scopeEmpty` marks the 'no scope'
+ * case, and the power chips, recent actions and run history use the shared
+ * helpers above so tests and the screen read the same facts.
+ * @param {object|undefined} row one fixedStewardRows row
+ * @param {Array<object>|undefined} items the board's item rows
+ * @param {(status:string|undefined)=>boolean} isReview pack-phase test supplied by the screen
+ * @param {Array<{kind:string,at:string,data?:object}>|undefined} dispatchEvents dispatch.status().events
+ * @param {Array<object>|undefined} decisions /api/steward/decisions rows
+ * @param {Array<string>|undefined} powers the grantable power names the screen offers
+ * @returns {{visual:'working'|'reviewing'|'idle',state:'working'|'reviewing'|'standby'|'paused'|'off',current:string|null,scopeEmpty:boolean,powers:Array<object>,actions:Array<object>,runs:Array<object>}}
+ */
+export function stewardDeskModel(row, items, isReview, dispatchEvents, decisions, powers) {
+  return {
+    visual: fixedStewardState(row, items, isReview),
+    state: fixedStewardBadgeState(row, items, isReview),
+    current: row?.run?.items?.[0] ?? null,
+    scopeEmpty: !(row?.scope ?? "").trim(),
+    powers: stewardPowerChips(row, powers),
+    actions: stewardRecentActions(decisions, row?.id, 3),
+    runs: stewardRunHistory(dispatchEvents, row?.id ?? "", decisions, 4),
   };
-  return exit
-    ? { ...base, state: "exited", ended_at: exit.at, code: exit.data?.code ?? null }
-    : { ...base, state: "live" };
 }
 
 // ---- TEO-0021 — the batch model the board and floor share -------------------

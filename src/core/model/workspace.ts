@@ -161,6 +161,40 @@ export function workspacePrivacy(value: unknown): WorkspacePrivacy {
   return { closed: true, malformed: true };
 }
 
+/**
+ * TEO-0028: one `url_map` pair in `<workspace root>/kit.yaml` — the private
+ * URL prefix the workspace stores and the public URL prefix the Contributor
+ * Kit prints in its place.
+ */
+export const KitUrlMapEntry = z
+  .object({
+    private: z.string().trim().min(1),
+    public: z.string().trim().min(1),
+  })
+  .passthrough();
+export type KitUrlMapEntry = z.infer<typeof KitUrlMapEntry>;
+
+/**
+ * TEO-0028: the optional Contributor Kit declaration at the workspace root.
+ * Every key is optional so a workspace can grow the file one line at a time;
+ * validation reports a present key with the wrong shape. Unknown keys pass
+ * through, the same rule workspace.yaml follows. `private_markers` is the
+ * leak gate's list of private-name prefixes (TEO-0029).
+ */
+export const KitConfig = z
+  .object({
+    title: z.string().min(1).optional(),
+    author: z.string().min(1).optional(),
+    author_url: z.string().min(1).optional(),
+    license: z.string().min(1).optional(),
+    badge: z.boolean().default(false),
+    url_map: z.array(KitUrlMapEntry).default([]),
+    include_lessons: z.boolean().default(false),
+    private_markers: z.array(z.string().trim().min(1)).default([]),
+  })
+  .passthrough();
+export type KitConfig = z.infer<typeof KitConfig>;
+
 /** `<plans>/workspace.yaml` (DESIGN §4). */
 /**
  * Daemon-side agent launcher (GL-0328). Unlike `run:` (a `te run` on the

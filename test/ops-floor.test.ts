@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, stewardRunHistory, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, fixedStewardSummary, fixedStewardStrip, stewardDeskModel, stewardPowerChips, stewardRecentActions, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
 import { filterHasId, filterWithId, filterWithoutId, sendTeamModel, sendTeamUndo, sendTeamVisible } from "../web/item-actions.js";
 import { UI_STRINGS } from "../web/i18n.js";
 
@@ -805,13 +805,15 @@ describe("sessionKind (TE-0233)", () => {
 });
 
 // TE-0690 — the My desk tab's pure row/tab/scope logic
-describe("teamTab (TE-0690)", () => {
-  it("opens the desk only on tab=desk", () => {
+describe("teamTab (TE-0690 / TEO-0024)", () => {
+  it("opens the desk and the stewards tab only on their exact names", () => {
     expect(teamTab("desk")).toBe("desk");
+    expect(teamTab("stewards")).toBe("stewards");
     expect(teamTab("floor")).toBe("floor");
     expect(teamTab(null)).toBe("floor");
     expect(teamTab(undefined)).toBe("floor");
     expect(teamTab("Desk")).toBe("floor");
+    expect(teamTab("Stewards")).toBe("floor");
   });
 });
 
@@ -897,6 +899,177 @@ describe("fixed steward desks (TEO-0011)", () => {
     const err = new Error(`400 ${JSON.stringify(body)}`);
     expect(stewardAmendRefusals(err).map((row) => row.item)).toEqual(["TE-0890", "TE-0891"]);
     expect(stewardAmendRefusals(new Error("400 plain failure"))).toEqual([]);
+  });
+
+  it("keeps the mandate audit fields when the live dispatch row wins", () => {
+    const history = [{ field: "scope", old_value: "", new_value: "WS-0001", actor: { session: "human", machine: "test" }, at: "2026-12-24T09:00:00.000Z" }];
+    const rows = fixedStewardRows(
+      [mandateRow("light", { history })],
+      [dispatchRow("light", { id: "M-live" })],
+    );
+    expect(rows[0].id).toBe("M-live");
+    expect(rows[0].history).toEqual(history);
+  });
+
+  it("derives the floor strip states in desk order", () => {
+    const items = [{ id: "WS-0002", status: "in_review" }];
+    const isReview = (status: string | undefined) => status === "in_review";
+    const run = (items: string[]) => ({ id: "run-1", items, pid: 1, started_at: "2026-12-24T10:00:00.000Z" });
+    const strip = fixedStewardStrip(
+      [
+        dispatchRow("custom", { scope: "", off: true }),
+        dispatchRow("light", { state: "paused" }),
+        dispatchRow("full", { scope: "WS-0002", run: run(["WS-0002"]) }),
+      ],
+      items,
+      isReview,
+    );
+    expect(strip).toEqual([
+      { slot: "light", state: "paused", items: 0 },
+      { slot: "full", state: "reviewing", items: 1 },
+      { slot: "custom", state: "off", items: 0 },
+    ]);
+  });
+
+  it("gives off and pause precedence over a live run and reads no run as standby", () => {
+    const run = { id: "run-1", items: ["WS-0001"], pid: 1, started_at: "2026-12-24T10:00:00.000Z" };
+    const precedence = fixedStewardStrip(
+      [
+        dispatchRow("light", { state: "paused", scope: "WS-0001", run }),
+        dispatchRow("full", { scope: "", off: true, run }),
+        dispatchRow("custom", { scope: "WS-0001", run }),
+      ],
+      [],
+      () => false,
+    );
+    expect(precedence.map((part) => part.state)).toEqual(["paused", "off", "working"]);
+    const standby = fixedStewardStrip([dispatchRow("light", { scope: "WS-0001", run: null })], [], () => false);
+    expect(standby[0].state).toBe("standby");
+  });
+
+  it("marks every light and full power chip locked and leaves the custom chips editable", () => {
+    const powers = ["approve", "answer", "accept"];
+    const light = stewardPowerChips(dispatchRow("light", { powers: ["answer", "approve"] }), powers);
+    expect(light).toEqual([
+      { power: "approve", granted: true, locked: true },
+      { power: "answer", granted: true, locked: true },
+      { power: "accept", granted: false, locked: true },
+    ]);
+    const custom = stewardPowerChips(dispatchRow("custom", { powers: ["answer"] }), powers);
+    expect(custom.every((chip) => !chip.locked)).toBe(true);
+    expect(custom.map((chip) => chip.granted)).toEqual([false, true, false]);
+  });
+
+  it("builds the desk data: current, empty scope, powers, recent actions and run history", () => {
+    const row = dispatchRow("custom", {
+      id: "M-custom",
+      scope: "",
+      off: true,
+      powers: ["answer"],
+      run: null,
+    });
+    const events = [
+      { kind: "steward_start", at: "2026-12-24T10:00:00.000Z", data: { mandate: "M-custom", run: "steward-M-custom-seat-1", log: "/runs/test/steward-1.log" } },
+      { kind: "steward_exit", at: "2026-12-24T10:01:00.000Z", data: { run: "steward-M-custom-seat-1", code: 0 } },
+      { kind: "steward_start", at: "2026-12-24T11:00:00.000Z", data: { mandate: "M-custom", run: "steward-M-custom-seat-2", log: "/runs/test/steward-2.log" } },
+    ];
+    const decisions = [
+      { at: "2026-12-24T11:02:00.000Z", item: "WS-0002", mandate: "M-custom", decision: "answer", run: "steward-M-custom-seat-2" },
+      { at: "2026-12-24T10:02:00.000Z", item: "WS-0001", mandate: "M-custom", decision: "approve", run: "steward-M-custom-seat-1" },
+      { at: "2026-12-24T10:03:00.000Z", item: "WS-0003", mandate: "M-light", decision: "answer", run: "steward-M-light-seat-1" },
+    ];
+    const desk = stewardDeskModel(row, [], () => false, events, decisions, ["answer", "approve"]);
+    expect(desk.current).toBeNull();
+    expect(desk.scopeEmpty).toBe(true);
+    expect(desk.state).toBe("off");
+    expect(desk.powers.map((chip) => chip.power)).toEqual(["answer", "approve"]);
+    expect(desk.actions.map((action) => action.item)).toEqual(["WS-0002", "WS-0001"]);
+    expect(desk.runs.map((run) => run.run)).toEqual(["steward-M-custom-seat-2", "steward-M-custom-seat-1"]);
+    expect(desk.runs[0].state).toBe("live");
+    expect(desk.runs[1].state).toBe("exited");
+    expect(desk.runs[1].decisions).toBe(1);
+  });
+
+  it("keeps the newest steward run first and caps the run history", () => {
+    const events = [
+      { kind: "steward_start", at: "2026-12-24T09:00:00.000Z", data: { mandate: "M-light", run: "run-1" } },
+      { kind: "steward_exit", at: "2026-12-24T09:05:00.000Z", data: { run: "run-1", code: 0 } },
+      { kind: "steward_start", at: "2026-12-24T10:00:00.000Z", data: { mandate: "M-light", run: "run-2" } },
+      { kind: "steward_start", at: "2026-12-24T11:00:00.000Z", data: { mandate: "M-light", run: "run-3" } },
+    ];
+    const history = stewardRunHistory(events, "M-light", [], 2);
+    expect(history.map((run) => run.run)).toEqual(["run-3", "run-2"]);
+    expect(stewardRun(events, "M-light", [])?.run).toBe("run-3");
+    expect(stewardRunHistory(events, "M-other", [], 2)).toEqual([]);
+  });
+
+  it("filters recent actions to their mandate and caps them", () => {
+    const decisions = [1, 2, 3, 4].map((n) => ({ item: `WS-000${n}`, mandate: n === 3 ? "M-other" : "M-custom" }));
+    expect(stewardRecentActions(decisions, "M-custom", 2).map((row) => row.item)).toEqual(["WS-0001", "WS-0002"]);
+    expect(stewardRecentActions(decisions, "M-custom", 0)).toEqual([]);
+  });
+});
+
+describe("fixedStewardSummary (TEO-0023)", () => {
+  const row = (slot: string, over: Record<string, unknown> = {}) => ({
+    id: `M-${slot}`,
+    slot,
+    state: "active",
+    scope: "WS-0001",
+    powers: [],
+    off: false,
+    run: null,
+    ...over,
+  });
+  const run = (items: string[]) => ({ id: `run-${items.length}`, items, pid: 1, started_at: "2026-12-24T10:00:00.000Z" });
+  const isReview = (status: string | undefined) => status === "in_review";
+
+  it("puts a working steward first and carries the example's three states", () => {
+    const summary = fixedStewardSummary(
+      [
+        row("light"),
+        row("full", { scope: "", off: true }),
+        row("custom", { run: run(["WS-0001", "WS-0002", "WS-0003"]) }),
+      ],
+      [],
+      isReview,
+    );
+    expect(summary).toEqual([
+      { slot: "custom", state: "working", items: 3 },
+      { slot: "light", state: "standby", items: 0 },
+      { slot: "full", state: "off", items: 0 },
+    ]);
+  });
+
+  it("keeps reviewing, paused and off as separate states", () => {
+    const items = [{ id: "WS-0002", status: "in_review" }];
+    const summary = fixedStewardSummary(
+      [
+        row("light", { state: "paused" }),
+        row("full", { scope: "WS-0002", run: run(["WS-0002"]) }),
+        row("custom", { scope: "", off: true, run: run(["WS-0001"]) }),
+      ],
+      items,
+      isReview,
+    );
+    expect(summary).toEqual([
+      { slot: "full", state: "reviewing", items: 1 },
+      { slot: "light", state: "paused", items: 0 },
+      { slot: "custom", state: "off", items: 1 },
+    ]);
+  });
+
+  it("never admits a one-off mandate row into the summary", () => {
+    const summary = fixedStewardSummary(
+      [
+        row("light"),
+        { id: "M-legacy", state: "active", scope: "*", powers: [], run: run(["WS-0001"]) },
+      ],
+      [],
+      isReview,
+    );
+    expect(summary.map((part) => part.slot)).toEqual(["light", "full", "custom"]);
+    expect(summary.some((part) => part.slot === undefined)).toBe(false);
   });
 });
 
@@ -995,6 +1168,17 @@ describe("stewardRun (TE-0691)", () => {
     const run = stewardRun(events, "M-0001", []);
     expect(run.state).toBe("exited");
     expect(run.decisions).toBe(0);
+  });
+
+  it("a spawn failure closes the run instead of leaving it live", () => {
+    const events = [
+      start("M-0001", "steward-M-0001-seat-1", "2026-12-10T10:00:00.000Z"),
+      { kind: "steward_fail", at: "2026-12-10T10:00:02.000Z", data: { run: "steward-M-0001-seat-1", error: "spawn missing" } },
+    ];
+    const run = stewardRun(events, "M-0001", []);
+    expect(run.state).toBe("exited");
+    expect(run.code).toBeNull();
+    expect(run.error).toBe("spawn missing");
   });
 
   it("the newest start wins; an older run's exit does not close it", () => {

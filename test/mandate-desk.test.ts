@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { MANDATE_POWERS, MANDATE_NEVER_POWERS } from "../src/core/mandate/mandate.js";
 
 // TE-0636 — the 'act as me' mandate controls on the your-desk panel.
-// TEO-0011 moved the three fixed stewards to the floor: the My desk tab now
+// TEO-0024 gives the three fixed stewards their own tab: the My desk tab
 // keeps the inbox queue and one-off mandates only; the Delegate card is gone.
 // web/app.js renders at module load, so like the other app.js features this
 // suite asserts on its source and on the pure logic exercised in
@@ -26,14 +26,20 @@ const myDeskStart = app.indexOf("const MyDesk");
 const myDeskEnd = app.indexOf("const SendIcon", myDeskStart);
 const myDesk = app.slice(myDeskStart, myDeskEnd);
 const fixedCardStart = app.indexOf("const FixedStewardCard");
-const fixedCardEnd = app.indexOf("// the STEWARDS section", fixedCardStart);
+const fixedCardEnd = app.indexOf("// the stewards tab's full desks", fixedCardStart);
 const fixedCard = app.slice(fixedCardStart, fixedCardEnd);
 const stewardsStart = app.indexOf("const FixedStewards");
 const stewardsEnd = app.indexOf("const OpsFloor", stewardsStart);
 const stewards = app.slice(stewardsStart, stewardsEnd);
+const stripStart = app.indexOf("const StewardStateStrip");
+const stripEnd = app.indexOf("const StewardsPage", stripStart);
+const strip = app.slice(stripStart, stripEnd);
+const stewardsPageStart = app.indexOf("const StewardsPage");
+const stewardsPageEnd = app.indexOf("// TE-0232", stewardsPageStart);
+const stewardsPage = app.slice(stewardsPageStart, stewardsPageEnd);
 const team = app.slice(app.indexOf("const Team = ()"));
 
-describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
+describe("mandate desk after the fixed-steward tab move (TEO-0024)", () => {
   it("keeps the inbox on My desk and removes the Delegate card", () => {
     expect(myDeskStart).toBeGreaterThan(-1);
     expect(myDeskEnd).toBeGreaterThan(myDeskStart);
@@ -45,33 +51,56 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
     expect(app).not.toContain("delegate-start");
   });
 
-  it("keeps one-off mandates on My desk and filters the fixed slots out", () => {
+  it("shows the fixed-three summary as the steward card and keeps one-off mandates as legacy", () => {
+    expect(myDesk).toContain("stewardSummaryLine(stewardSummary)");
+    expect(myDesk).toContain('tk("legacyMandates")');
     expect(myDesk).toContain('m.fixed === undefined && (m.state === "active" || m.state === "paused")');
     expect(myDesk).toContain("<${StewardCard}");
     expect(myDesk).toContain("stewardRun(dispatch?.events, m.id, steward)");
+    expect(helpers).toContain('tk("legacyMandateName")');
     expect(helpers).toContain('mandateLever(m, "pause"');
     expect(helpers).toContain('mandateLever(m, "resume"');
     expect(helpers).toContain("mandateEnd");
     expect(helpers).toContain('mandateLever(m, "end"');
     expect(myDesk).toContain(".slice(0, 3)");
     expect(myDesk).toContain("d.mandate === m.id");
+    const stewardCard = helpers.slice(helpers.indexOf("const StewardCard"));
+    expect(stewardCard).not.toContain('tk("stewardName")');
   });
 
-  it("mounts the fixed steward section on the floor with mandates, decisions and the shared reload", () => {
-    expect(team).toContain("mandates=${mandatesData?.mandates ?? []}");
-    expect(team).toContain("steward=${stewardData?.decisions ?? []}");
-    expect(team).toContain("onDone=${deskDone}");
+  it("uses the same fixed-steward summary for the header badge and the desk card", () => {
+    expect(team).toContain("const stewardSummary = fixedStewardSummary(");
+    expect(team).toContain("stewardSummaryLine(stewardSummary)");
+    expect(team).toContain("stewardSummary=${stewardSummary}");
+    expect(team).not.toContain("teamStewardActive");
+    expect(team).not.toContain("liveMandates[0].id");
+  });
+
+  it("puts the full desks on the stewards tab and leaves only the state strip on the floor", () => {
+    expect(team).toContain("const stewardRows = fixedStewardRows(mandatesData?.mandates ?? [], dispatch?.fixed_stewards)");
+    expect(team).toContain("of-tab-stewards");
+    expect(team).toContain('openTab("stewards")');
+    expect(team).toContain("<${StewardsPage}");
+    expect(team).toContain("rows=${stewardRows}");
+    expect(team).toContain("stewardRows=${stewardRows}");
+    expect(team).toContain("onOpenStewards=${() => openTab(\"stewards\")}");
     const floor = app.slice(app.indexOf("const OpsFloor"), app.indexOf("// ---- dispatch filter editor"));
-    expect(floor).toContain("<${FixedStewards}");
-    expect(floor).toContain("dispatch=${dsp}");
-    expect(floor).toContain("mandates=${mandates}");
-    expect(floor).toContain("steward=${steward}");
-    expect(stewards).toContain("fixedStewardRows(mandates, dispatch?.fixed_stewards)");
+    expect(floor).toContain("<${StewardStateStrip}");
+    expect(floor).not.toContain("<${FixedStewards}");
+    expect(strip).toContain("fixedStewardStrip(rows, items");
+    expect(strip).not.toContain("FilterEditor");
+    expect(strip).not.toContain("steward-apply");
+    expect(stewardsPage).toContain("<${FixedStewards}");
+    expect(stewardsPage).toContain("useBatches()");
+    expect(stewardsPage).toContain("<${RunLogModal}");
     expect(stewards).toContain("fixedStewardActiveCount(rows)");
     expect(stewards).toContain('tkf("stewardsCount"');
   });
 
-  it("Apply calls the fixed steward amend route and renders moves or the refusal item list", () => {
+  it("Apply calls the fixed steward amend route only for a changed filter and renders moves or the refusal item list", () => {
+    expect(fixedCard).toContain("const canApply = Boolean(row.id && !busy && scopeDirty);");
+    expect(fixedCard).toContain('if (canApply) void amend({ scope: scopeDraft }, "stewardApplyDone");');
+    expect(fixedCard).toContain('if (canApplyPowers) void amend({ powers: chosenPowers }, "stewardPowersApplyDone");');
     expect(fixedCard).toContain("/api/mandates/${row.id}/amend");
     expect(fixedCard).toContain("stewardApplyMessage(result");
     expect(fixedCard).toContain("stewardAmendRefusals(e)");
@@ -81,7 +110,7 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
     expect(fixedCard).toContain('"of-sapplymsg of-sapply-" + message.kind');
   });
 
-  it("shows fixed power chips on light and full, checkboxes on custom, and never the forbidden powers", () => {
+  it("shows power chips on every desk, dims the locked ones and never offers the forbidden powers", () => {
     const listMatch = /MANDATE_POWERS_UI = \[([^\]]+)\]/.exec(helpers);
     expect(listMatch).not.toBeNull();
     const uiPowers = [...listMatch![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
@@ -90,9 +119,41 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
       expect(uiPowers).not.toContain(never);
       expect(helpers).not.toContain(`"${never}"`);
     }
-    expect(fixedCard).toContain('row.slot === "custom"');
-    expect(fixedCard).toContain("of-spowcheck");
+    expect(fixedCard).toContain("desk.powers.map(powerChip)");
     expect(fixedCard).toContain("of-spowchip");
+    expect(fixedCard).toContain("of-spow-locked");
+    expect(fixedCard).toContain('row.slot === "custom"');
+    expect(fixedCard).toContain("aria-pressed");
+    expect(fixedCard).toContain("steward-powers-apply");
+    expect(fixedCard).not.toContain("of-spowcheck");
+    expect(css).toContain(".of-spow-locked");
+  });
+
+  it("shows trust, one state badge, no-item/no-scope text, the match count, recent actions and run history", () => {
+    for (const text of [
+      'tk("delegateTrust")',
+      'tk(trustKey)',
+      '"of-sstatebadge of-sstate-" + desk.state',
+      'tk("stewardNoItem")',
+      'tk("stewardNoScope")',
+      'tkf("stewardMatchCount"',
+      'tk("stewardRecentActions")',
+      'tk("stewardRunHistory")',
+      "desk.actions",
+      "desk.runs",
+    ]) {
+      expect(fixedCard).toContain(text);
+    }
+    expect(stewards).toContain("stewardDeskModel(row, items, reviewPhase, dispatch?.events, steward, MANDATE_POWERS_UI)");
+    expect(stewards).toContain("matchCount=${hasPreview ? (previews[row.slot] ? pile.count : null) : undefined}");
+    expect(stewards).toContain("itemsKey=${itemsKey}");
+    expect(fixedCard).toContain("/api/mandates/preview?scope=${encodeURIComponent(scopeDraft)}");
+    expect(fixedCard).toContain("}, 350);");
+    expect(fixedCard.match(/of-sstatebadge/g)?.length).toBe(1);
+    expect(css).toContain(".of-sstatebadge");
+    expect(css).toContain(".of-sfiltermeta");
+    expect(css).toContain(".of-srecent");
+    expect(css).toContain(".of-sruns");
   });
 
   it("gives each fixed steward pause or resume plus the run-log lever", () => {
@@ -108,10 +169,10 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
   it("draws the seated desks, the pile, the slot colors and the reduced-motion stop", () => {
     expect(app).toContain("const SeatedStewardFigure");
     expect(app).toContain("of-sdeskfront");
-    expect(stewards).toContain("fixedStewardState(row, items");
+    expect(stewards).toContain("stewardDeskModel(row, items");
     expect(stewards).toContain("stewardPile(previews[row.slot])");
     expect(fixedCard).toContain('" of-card-active"');
-    for (const cls of [".of-stewards", ".of-stewardcard", ".of-card-active", ".of-slot-light", ".of-slot-full", ".of-slot-custom", ".of-sfig", ".of-sdeskfront", ".of-slab", ".of-sspark", ".of-sscreen", ".of-sreview-prop"]) {
+    for (const cls of [".of-stewards", ".of-stewardstrip", ".of-stripunit", ".of-stewardcard", ".of-card-active", ".of-slot-light", ".of-slot-full", ".of-slot-custom", ".of-sfig", ".of-sdeskfront", ".of-slab", ".of-sspark", ".of-sscreen", ".of-sreview-prop"]) {
       expect(css).toContain(cls);
     }
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.of-sholo-stage \.of-sfig[\s\S]*?animation:\s*none !important/);
@@ -129,15 +190,41 @@ describe("mandate desk after the fixed-steward move (TEO-0011)", () => {
       "stewardReviewing",
       "stewardStandby",
       "stewardOff",
+      "stewardNoItem",
+      "stewardNoScope",
       "stewardFilterPlaceholder",
       "stewardApplying",
       "stewardApplyDone",
+      "stewardApplyPowers",
+      "stewardPowersApplyDone",
+      "stewardMatching",
+      "stewardMatchCount",
+      "stewardMatchUnknown",
+      "stewardTrustLight",
+      "stewardTrustFull",
+      "stewardTrustCustom",
+      "stewardPowerLocked",
+      "stewardPowerEditable",
+      "stewardRecentActions",
+      "stewardNoActions",
+      "stewardRunHistory",
+      "stewardRunLiveShort",
+      "stewardRunExitShort",
+      "stewardStripOpen",
+      "teamTabStewards",
       "stewardCoveredBy",
       "stewardPileCount",
       "stewardNoLog",
+      "stewardSummaryWorkOne",
+      "stewardSummaryWorkMany",
+      "stewardSummaryReviewOne",
+      "stewardSummaryReviewMany",
+      "legacyMandateName",
+      "legacyMandates",
     ]) {
       expect(i18n).toContain(`${key}:`);
     }
+    expect(i18n).toContain('stewardFilterPlaceholder: { en: "filter…"');
   });
 });
 

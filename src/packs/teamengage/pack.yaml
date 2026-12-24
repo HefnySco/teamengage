@@ -186,7 +186,7 @@ types:
       done: {label: {en: active, ar: نشط}}
     files: 'skills/*/SKILL.md'
     document: {id: name, id_case: kebab, status_line: true}
-    fields: [id, type, title, status, name, description, allowed-tools, triggers, argument-hint, model, remind_at, remind_note]
+    fields: [id, type, title, status, name, description, allowed-tools, triggers, argument-hint, model, public, remind_at, remind_note]
     required: [id, name, description]
     note: "a workspace skill — a SKILL.md document agents load; draft/hold/done (active), human-only"
   # TE-0460: a recurring-work node — never claimed. The daemon sweep spawns
@@ -601,6 +601,8 @@ node_fields:
   triggers:        {kind: array, items: string, optional: true}
   argument-hint:   {kind: string, optional: true}
   model:           {kind: string, optional: true}
+  # TEO-0028: the Contributor Kit may export this skill
+  public:          {kind: boolean, optional: true}
   # TE-0768: the `apps` relation's stored strings — the Apps an idea or
   # discussion is about, resolved against the App type's keys (K-b).
   # Written through `fields:` at propose/capture like the other
