@@ -11,7 +11,9 @@ import {
   BATCH_MEMBER_SEED, BATCH_MEMBER_GROWN,
   splitBatchSearchQuery, matchesBatchSearchClauses, batchReportSections,
 } from "./ops-floor.js";
-import { actionControls } from "./item-actions.js";
+import {
+  actionControls, filterWithId, filterWithoutId, sendTeamModel, sendTeamUndo, sendTeamVisible,
+} from "./item-actions.js";
 import { taskSheet, TaskSheet, ReviewActions, documentBodyText } from "./task-sheet.js";
 import { CanvasGraph } from "./graph-canvas.js";
 import * as pack from "./pack.js";
@@ -43,7 +45,7 @@ import {
   SmartSearch, matchItem, searchSug, loadSearch, saveSearch, countPanel,
   FilterEditor, pickFilterToken, splitFilter, composeFilter, canonicalFilter, FILTER_SEP,
   parseDurMs, STALE_MS,
-  ArchiveIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon,
+  ArchiveIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon, UndoIcon,
   uiActionIcon, actionLabel, fireItemAction,
   FieldCell, fieldDraftValue, fieldPatchValue,
   PackHeaderChips, PackStrip, PackSections,
@@ -386,62 +388,153 @@ const GraphIcon = () => html`
 // TrashIcon, StarIcon/STAR_TEXT/StarBtn and the star cycle live in the kit
 // (web/kit/icons.js, web/kit/star.js) — the rows below read them through
 // the kit import above
-// ---- dispatch filter toggle (board cards) -----------------------------------
-// a funnel next to the star on ready/in_review cards: click adds the item id
-// to the dispatch filter (the selector the dispatcher matches against), click
-// again removes it. Membership reads the raw selector text — a non-negated
-// token whose id part (before any :status suffix) equals the item id counts;
-// #-domain, -exclusion and plan:/in: tokens never do. FILTER_SEP is declared
-// with the filter editor below — module init order puts it in place before
-// any render.
-const funnelPaths = {
-  outline:
-    "M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.351.468l-2.5 1a.5.5 0 0 1-.649-.468V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5v-2zm1 .5v1.308l4.372 4.968A.5.5 0 0 1 7 8.61v5.287l2 1V8.61a.5.5 0 0 1 .128-.334L13.5 3.308V2h-11z",
-  filled:
-    "M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.351.468l-2.5 1a.5.5 0 0 1-.649-.468V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5v-2z",
-};
-const FunnelIcon = ({ filled }) => html`
+const SendTeamIcon = () => html`
   <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-    <path d=${filled ? funnelPaths.filled : funnelPaths.outline} />
+    <path d="M15.854.146a.5.5 0 0 1 .11.54l-5 10a.5.5 0 0 1-.874-.19L7.5 8.5l-2.59-2a.5.5 0 0 1-.19-.874l10-5a.5.5 0 0 1 .594.11zM5.657 5.343 7.72 7.72l6.32-5.76zm5.28 5.28 2.064 2.377-3.783-6.32z"/>
+    <path d="M8.533 13.5a.5.5 0 0 1-.5-.5v-2a.5.5 0 0 1 1 0v2a.5.5 0 0 1-.5.5m-3 0a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 1 0v1a.5.5 0 0 1-.5.5m6 0a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 1 0v1a.5.5 0 0 1-.5.5"/>
   </svg>`;
-const filterIdMatch = (t, id) =>
-  !t.startsWith("-") &&
-  !t.startsWith("#") &&
-  !/^(plan|in):/i.test(t) &&
-  t.split(":")[0].toUpperCase() === id.toUpperCase();
-const filterHasId = (raw, id) => (raw ?? "").split(FILTER_SEP).filter(Boolean).some((t) => filterIdMatch(t, id));
-const filterWithoutId = (raw, id) =>
-  (raw ?? "")
-    .split(FILTER_SEP)
-    .filter(Boolean)
-    .filter((t) => !filterIdMatch(t, id))
-    .join(", ");
-const toggleDispatchFilter = async (i, dispatch, reload) => {
-  const raw = dispatch?.filter ?? "";
-  const next = filterHasId(raw, i.id)
-    ? filterWithoutId(raw, i.id)
-    : [raw.replace(/[\s,]+$/, ""), i.id].filter(Boolean).join(", ");
-  try {
-    await post("/api/dispatch", { filter: next });
-    toast(filterHasId(raw, i.id) ? `${i.id} removed from the dispatch filter` : `${i.id} added to the dispatch filter`, "warning");
-  } catch (e) {
-    toast(tt`${i.id}: ${e.message}`);
+
+const sendTeamStateLabel = (state) => {
+  if (state.kind === "once") return tk("sendTeamStateOnce");
+  if (state.kind === "scope") {
+    const text = tk("sendTeamStateScope");
+    return state.cleanup ? `${text} · ${tk("sendTeamCleanup")}` : text;
   }
-  reload?.();
+  if (state.kind === "batch") return tfk("sendTeamStateBatch", { batch: state.batchId });
+  return tk("sendTeamNone");
 };
-// rendered on ready/in_review cards only — anything else is outside the
-// states the dispatcher can pick from the board
-const DispatchFilterBtn = ({ i, dispatch, reload }) => {
-  if (![PH.ready, PH.in_review].includes(pack.phaseOf(i.status))) return null;
-  const on = dispatch ? filterHasId(dispatch.filter ?? "", i.id) : false;
-  return html`<button class="icon-btn ${on ? "on text-primary" : ""}"
-    title=${on
-      ? `in the dispatch filter — click to remove ${i.id}`
-      : `add ${i.id} to the dispatch filter — dispatch picks it whenever it matches`}
-    onClick=${(e) => {
-      e.stopPropagation(); // don't open the item
-      toggleDispatchFilter(i, dispatch, reload);
-    }}><${FunnelIcon} filled=${on} /></button>`;
+
+const sendTeamChoiceLabel = (kind) =>
+  tk(kind === "once" ? "sendTeamChoiceOnce" : kind === "scope" ? "sendTeamChoiceScope" : "sendTeamChoiceBatch");
+
+const sendTeamChoiceHint = (choice, batch) => {
+  if (choice.active) return tk("sendTeamActive");
+  if (choice.reason === "terminal") return tk("sendTeamTerminal");
+  if (choice.reason === "unavailable") return tk("sendTeamUnavailable");
+  if (choice.kind === "batch" && choice.reason === "missing") return tk("sendTeamNoBatch");
+  if (choice.kind === "once") return tk("sendTeamChoiceOnceHint");
+  if (choice.kind === "scope") return tk("sendTeamChoiceScopeHint");
+  return tfk("sendTeamChoiceBatchHint", { batch: batch?.id ?? "" });
+};
+
+const SendTeamControl = ({
+  meta,
+  dispatch,
+  batch,
+  canSend,
+  terminal,
+  reloadDispatch,
+  reloadBatches,
+  reloadItem,
+  onceBlocked = false,
+  compact = false,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    addEventListener("click", close);
+    return () => removeEventListener("click", close);
+  }, [open]);
+  const model = sendTeamModel({
+    id: meta.id,
+    dispatchPush: meta.dispatch_push,
+    filter: dispatch?.filter ?? "",
+    batch,
+    terminal,
+    canSend,
+    onceBlocked,
+  });
+  if (!sendTeamVisible(model)) return null;
+  const stateLabel = sendTeamStateLabel(model.state);
+  const undo = sendTeamUndo(model.state);
+  const refresh = async () => {
+    await Promise.allSettled([reloadDispatch?.(), reloadBatches?.(), reloadItem?.()]);
+  };
+  const run = async (write, doneText) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const reply = await write();
+      itemStore.applyWrite(reply);
+      if (doneText) toast(doneText, "success");
+    } catch (e) {
+      toast(tt`${meta.id}: ${e.message}`);
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  };
+  const choose = (choice) => {
+    setOpen(false);
+    if (choice.disabled || busy) return;
+    if (choice.kind === "once") {
+      return run(
+        () => post(`/api/items/${encodeURIComponent(meta.id)}/dispatch_push`, { now: true }),
+        tfk("sendTeamQueued", { id: meta.id }),
+      );
+    }
+    if (choice.kind === "scope") {
+      return run(
+        () => post("/api/dispatch", { filter: filterWithId(dispatch?.filter ?? "", meta.id) }),
+        tfk("sendTeamScoped", { id: meta.id }),
+      );
+    }
+    return run(
+      () => post(`/api/batches/${encodeURIComponent(batch.id)}/members`, {
+        op: "add",
+        id: meta.id,
+        reason: tk("sendTeamBatchReason"),
+      }),
+      tfk("sendTeamBatched", { id: meta.id, batch: batch.id }),
+    );
+  };
+  const undoSend = () => {
+    setOpen(false);
+    if (!undo || busy) return;
+    if (undo.action === "unpush") {
+      return run(
+        () => post(`/api/items/${encodeURIComponent(meta.id)}/dispatch_unpush`),
+        tfk("sendTeamUndone", { id: meta.id }),
+      );
+    }
+    if (undo.action === "remove_scope") {
+      return run(
+        () => post("/api/dispatch", { filter: filterWithoutId(dispatch?.filter ?? "", meta.id) }),
+        tfk("sendTeamUndone", { id: meta.id }),
+      );
+    }
+    return run(
+      () => post(`/api/batches/${encodeURIComponent(undo.batch)}/members`, {
+        op: "remove",
+        id: meta.id,
+        reason: tk("sendTeamUndoBatchReason"),
+      }),
+      tfk("sendTeamUndone", { id: meta.id }),
+    );
+  };
+  const undoTitle = tfk("sendTeamUndoTitle", { state: sendTeamStateLabel({ ...model.state, cleanup: false }) });
+  const buttonLabel = model.state.kind === "none" ? tk("sendTeam") : stateLabel;
+  return html`<span class=${`sendteam${model.state.kind !== "none" ? " on" : ""}${model.state.cleanup ? " stale" : ""}${compact ? " compact" : ""}`}
+    onClick=${(e) => e.stopPropagation()}>
+    <button type="button" class="sendteam-main" disabled=${busy}
+      title=${tk("sendTeamTitle")} aria-label=${tk("sendTeam")} aria-haspopup="menu" aria-expanded=${open}
+      onClick=${() => setOpen(!open)}>
+      <${SendTeamIcon} /><span class="sendteam-label">${buttonLabel}</span><span class="sendteam-caret" aria-hidden="true">▾</span>
+    </button>
+    ${undo && html`<button type="button" class="sendteam-undo" disabled=${busy}
+      title=${undoTitle} aria-label=${undoTitle} onClick=${undoSend}><${UndoIcon} /></button>`}
+    ${open && html`<div class="sendteam-menu" role="menu">
+      <div class="sendteam-current">${tfk("sendTeamCurrent", { state: stateLabel })}</div>
+      ${model.choices.map((choice) => html`<button type="button" role="menuitem" key=${choice.kind}
+          class=${`sendteam-choice${choice.active ? " active" : ""}`} disabled=${choice.disabled || busy}
+          onClick=${() => choose(choice)}>
+          <span>${choice.active ? "✓ " : ""}${sendTeamChoiceLabel(choice.kind)}</span>
+          <small>${sendTeamChoiceHint(choice, batch)}</small>
+        </button>`)}
+    </div>`}
+  </span>`;
 };
 
 const PartOfIcon = () => glyph([
@@ -5041,7 +5134,17 @@ const BoardCard = memo(({ i, s, ctx, mref }) => {
               e.stopPropagation(); // don't open the item
               archive([i.id]);
             }}><${ArchiveIcon} /></button>`}
-          <${DispatchFilterBtn} i=${i} dispatch=${dispatch} reload=${reloadDispatch} />
+          <${SendTeamControl}
+            meta=${i}
+            dispatch=${dispatch}
+            batch=${batch}
+            canSend=${pack.typeClass(i.type) === "work" && [PH.ready, PH.in_review].includes(pack.phaseOf(s))}
+            terminal=${pack.isTerminal(s)}
+            reloadDispatch=${reloadDispatch}
+            reloadBatches=${reloadBatches}
+            onceBlocked=${Boolean(i.claim) || Boolean(dispatch?.running?.some((r) => r.id === i.id && r.mode === T.review)) || (pack.phaseIs(s, PH.in_review) && Boolean(i.ai_review))}
+            compact
+          />
           <${StarBtn} i=${i} reload=${reload} />
           ${badge && batch?.id && html`<span class="bcard-menuwrap">
             <button type="button" class="icon-btn bcard-menubtn" title=${tk("batchActions")} aria-label=${tk("batchActions")}
@@ -5061,7 +5164,6 @@ const BoardCard = memo(({ i, s, ctx, mref }) => {
         <div class="bcard-meta d-flex align-items-center gap-1 flex-wrap">
           <${DomainTags} ds=${i.domains} onClick=${setDomain} active=${domain} />
           ${i.blocked && html`<span>blocked</span>`}
-          ${i.dispatch_push && html`<span title=${`queued for dispatch — ${pack.phaseIs(i.status, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
           ${i.paused && html`<span title=${i.paused_reason ?? `paused — plan ${i.paused_by} is on hold`}>paused</span>`}
           ${i.status === S.hold && i.ready_at && html`<span class="badge text-bg-secondary" title=${`delayed until ${new Date(i.ready_at).toLocaleString()} — the daemon resumes it then`}>until ${new Date(i.ready_at).toLocaleString()}</span>`}
           ${(i.overlap ?? []).length > 0 && html`<span class="badge text-bg-warning"
@@ -6883,11 +6985,26 @@ const ActBtn = ({ variant = "outline-secondary", title, disabled, onClick, child
 // onDeleted is where to nav after delete (default: the board).
 // The icons and UI_ICONS hint map moved to the kit (web/kit/icons.js) — the
 // rows and this bar share them (TE-0659).
-export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, reviewRunning = false }) => {
+export const ItemActions = ({
+  mode,
+  it,
+  act,
+  actions,
+  filePath,
+  onDeleted,
+  reviewRunning = false,
+  dispatch,
+  batch,
+  reloadDispatch,
+  reloadBatches,
+  reloadItem,
+}) => {
   const id = it.meta.id;
   const claimed = Boolean(it.claim);
   const work = mode !== "discuss";
   const fileLabel = mode === "discuss" ? "DISC file" : "task file";
+  const sendable = pack.typeClass(it.meta.type) === "work" && [PH.ready, PH.in_review].includes(pack.phaseOf(it.meta.status));
+  const terminal = pack.isTerminal(it.meta.status);
   // the click runs the shared flow (web/kit/item-fire.js): confirm, prompt
   // for the body field, then `act` — the page's post + store fold + reload
   const fire = (a, h) => fireItemAction({ id, a, h, claim: it.claim, send: act });
@@ -6922,8 +7039,22 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
   // pack's transition table. The slot draws when either call is admitted, so
   // a type the pack scopes away from star loses the slot with no UI change.
   const starable = (actions ?? []).some((a) => (a.action === "star" || a.action === "unstar") && a.ok);
+  const controls = actionControls(actions, reviewRunning, pack.actionGroups())
+    .filter(({ a }) => a.action !== "dispatch_push" && a.action !== "dispatch_unpush");
+  const pushAction = (actions ?? []).find((a) => a.action === "dispatch_push");
   return html`<div class="d-flex gap-2 ms-auto flex-nowrap flex-shrink-0">
-    ${actionControls(actions, reviewRunning, pack.actionGroups()).map(({ a, h }, i) => {
+    <${SendTeamControl}
+      meta=${it.meta}
+      dispatch=${dispatch}
+      batch=${batch}
+      canSend=${sendable}
+      terminal=${terminal}
+      reloadDispatch=${reloadDispatch}
+      reloadBatches=${reloadBatches}
+      reloadItem=${reloadItem}
+      onceBlocked=${claimed || reviewRunning || pushAction?.ok === false}
+    />
+    ${controls.map(({ a, h }, i) => {
       const Icon = uiActionIcon(h.icon);
       const label = actionLabel(a, h);
       return html`<${ActBtn} key=${i} variant=${h.variant ?? "outline-secondary"} disabled=${!a.ok}
@@ -7301,6 +7432,8 @@ const ItemView = ({ id }) => {
   // TE-0277: the dispatcher reports running review picks — one live for
   // this item hides the Dispatch review button
   const { data: dispatch, reload: reloadDispatch } = useApi("/api/dispatch");
+  const { data: batchList, reload: reloadBatches } = useBatches();
+  const batch = openBatch(batchList?.batches);
   const [viewing, setViewing] = useState(null); // artifact index being viewed
   const [picked, setTab] = useState(null);
   const [followUp, setFollowUp] = useState(false);
@@ -7717,7 +7850,6 @@ const ItemView = ({ id }) => {
     <div class="sec-bd"><${Thoughts} text=${thoughtsText} /></div></details>`;
   const historyNode = html`<details class="sec"><summary><span class="caret"></span><b>History</b><span class="text-secondary small">${history.length} — newest first, notes and reasons</span></summary>
     <div class="sec-bd"><${History} entries=${history} /></div></details>`;
-  const dispatchBadgeNode = it.meta.dispatch_push ? html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${pack.phaseIs(st, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>` : null;
   const questionNode = it.meta.question ? html`<div class="alert alert-info py-2 px-2 small mb-2">
       <b>question</b>${it.meta.question.asked_by ? html` <span class="text-secondary">from <b class=${whoCls(it.meta.question.asked_by)}>${it.meta.question.asked_by}</b></span>` : ""}
       <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.question.text) }} />
@@ -7731,7 +7863,6 @@ const ItemView = ({ id }) => {
     switch (name) {
       case REVIEW_BLOCK: return reviewFlagNode || reviewBannersNode ? html`${reviewFlagNode}${reviewBannersNode}` : null;
       case "claim": return claimNode;
-      case "dispatch_badge": return dispatchBadgeNode;
       case "deps": return depsNode;
       case "body": return bodyNode;
       case "notes": return notesNode;
@@ -7841,14 +7972,25 @@ const ItemView = ({ id }) => {
       <a class="small text-nowrap" onClick=${toggleWhy} title="who set this value, when, and on what basis">why</a>
       ${pack.kindIs(it.meta.type, T.idea) && html`<span class="badge badge-idea" title=${pack.typeOf(T.idea)?.note}>${pack.typeLabel(it.meta.type)}</span>`}
       ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
-      ${anchorOk("dispatch_badge") && !folded("dispatch_badge") ? dispatchBadgeNode : ""}
       <span class="text-truncate text-secondary" title=${it.meta.title}>${it.meta.title}</span>
       ${foldEnabled && html`<span class="view-sw small text-nowrap ms-auto" title="simple — the human layer first, agent detail folded · full — everything expanded">
         <a class=${viewMode === "simple" ? "on" : ""} onClick=${() => setItemView("simple")}>${t("simple")}</a>
         <span class="text-secondary"> | </span>
         <a class=${viewMode === "full" ? "on" : ""} onClick=${() => setItemView("full")}>${t("full")}</a>
       </span>`}
-      <${ItemActions} mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))} />
+      <${ItemActions}
+        mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)}
+        it=${it}
+        act=${act}
+        actions=${b.actions}
+        filePath=${b.source?.path}
+        reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))}
+        dispatch=${dispatch}
+        batch=${batch}
+        reloadDispatch=${reloadDispatch}
+        reloadBatches=${reloadBatches}
+        reloadItem=${reload}
+      />
     </div>
     <${PackStrip} entries=${lay.strip} st=${st} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} renderBlock=${renderChromeBlock} />
     ${why !== null && html`<pre class="small border rounded p-2 mb-2" style=${{ whiteSpace: "pre-wrap" }}>${why === "loading" ? "…" : why.join("\n")}</pre>`}

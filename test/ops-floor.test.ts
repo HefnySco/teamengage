@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
 import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
+import { filterHasId, filterWithId, filterWithoutId, sendTeamModel, sendTeamUndo, sendTeamVisible } from "../web/item-actions.js";
+import { UI_STRINGS } from "../web/i18n.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -1067,5 +1069,97 @@ describe("batch strip model (TEO-0021)", () => {
       depth: 1,
     });
     expect(batchBadgeModel(undefined, batch)).toBeUndefined();
+  });
+});
+
+describe("send to team model (TEO-0025)", () => {
+  const batch = {
+    id: "B-0009",
+    state: "open",
+    members: [{ id: "TEO-0100", kind: "seed", reason: "the night proof", depth: 0 }],
+  };
+
+  it("reads only positive id tokens as dispatch-filter membership", () => {
+    expect(filterHasId("TEO-0100, TEO-0101:ready", "TEO-0100")).toBe(true);
+    expect(filterHasId("teo-0100:ready", "TEO-0100")).toBe(true);
+    expect(filterHasId("-TEO-0100 #ops plan: TEO-0100", "TEO-0100")).toBe(false);
+    expect(filterWithId("#ops", "TEO-0100")).toBe("#ops, TEO-0100");
+    expect(filterWithoutId("#ops, TEO-0100:ready, TEO-0101", "TEO-0100")).toBe("#ops, TEO-0101");
+  });
+
+  it("shows queued once and its undo for a pushed item", () => {
+    const model = sendTeamModel({
+      id: "TEO-0100",
+      dispatchPush: { at: "2026-03-04T10:00:00.000Z" },
+      filter: "",
+      batch: undefined,
+    });
+    expect(model.state.kind).toBe("once");
+    expect(model.state.text).toBe("queued once");
+    expect(UI_STRINGS.sendTeamStateOnce.en).toBe(model.state.text);
+    expect(sendTeamUndo(model.state)).toEqual({ kind: "once", action: "unpush" });
+    expect(model.choices.find((choice) => choice.kind === "once")).toMatchObject({ active: true, disabled: true });
+  });
+
+  it("shows in scope and its undo for a filter member", () => {
+    const model = sendTeamModel({
+      id: "TEO-0100",
+      dispatchPush: undefined,
+      filter: "#ops, TEO-0100:ready",
+      batch: undefined,
+    });
+    expect(model.state.kind).toBe("scope");
+    expect(model.state.text).toBe("in scope");
+    expect(UI_STRINGS.sendTeamStateScope.en).toBe(model.state.text);
+    expect(sendTeamUndo(model.state)).toEqual({ kind: "scope", action: "remove_scope" });
+    expect(model.choices.find((choice) => choice.kind === "scope")).toMatchObject({ active: true, disabled: true });
+  });
+
+  it("shows the batch id and its undo for an open-batch member", () => {
+    const model = sendTeamModel({
+      id: "TEO-0100",
+      dispatchPush: undefined,
+      filter: "",
+      batch,
+    });
+    expect(model.state.kind).toBe("batch");
+    expect(model.state.text).toBe("in batch B-0009");
+    expect(UI_STRINGS.sendTeamStateBatch.en.replace("{batch}", "B-0009")).toBe(model.state.text);
+    expect(sendTeamUndo(model.state)).toEqual({ kind: "batch", action: "remove_batch", batch: "B-0009" });
+    expect(model.choices.find((choice) => choice.kind === "batch")).toMatchObject({ active: true, disabled: true });
+  });
+
+  it("prefers the one-shot state, then the batch, when more than one fact is present", () => {
+    const pushed = sendTeamModel({ id: "TEO-0100", dispatchPush: { at: "now" }, filter: "TEO-0100", batch });
+    expect(pushed.state.kind).toBe("once");
+    const batched = sendTeamModel({ id: "TEO-0100", filter: "TEO-0100", batch });
+    expect(batched.state.kind).toBe("batch");
+  });
+
+  it("marks a finished filter member for one-click cleanup and disables new choices", () => {
+    const model = sendTeamModel({
+      id: "TEO-0100",
+      filter: "TEO-0100",
+      batch: undefined,
+      terminal: true,
+      canSend: false,
+    });
+    expect(model.state.kind).toBe("scope");
+    expect(model.state.cleanup).toBe(true);
+    expect(sendTeamUndo(model.state)).toEqual({ kind: "scope", action: "remove_scope" });
+    expect(model.choices.every((choice) => choice.disabled)).toBe(true);
+    expect(sendTeamVisible(model)).toBe(true);
+    expect(filterHasId(filterWithoutId("TEO-0100", "TEO-0100"), "TEO-0100")).toBe(false);
+  });
+
+  it("hides an unsent item whose phase cannot send, and disables the batch choice without an open batch", () => {
+    const model = sendTeamModel({ id: "TEO-0100", filter: "", batch: undefined, canSend: false });
+    expect(model.state.kind).toBe("none");
+    expect(sendTeamVisible(model)).toBe(false);
+    expect(model.choices.find((choice) => choice.kind === "batch")).toMatchObject({ disabled: true, reason: "unavailable" });
+    const sendable = sendTeamModel({ id: "TEO-0100", filter: "", batch: undefined, canSend: true });
+    expect(sendable.choices.find((choice) => choice.kind === "batch")).toMatchObject({ disabled: true, reason: "missing" });
+    const blocked = sendTeamModel({ id: "TEO-0100", filter: "", batch: undefined, canSend: true, onceBlocked: true });
+    expect(blocked.choices.find((choice) => choice.kind === "once")).toMatchObject({ disabled: true, reason: "unavailable" });
   });
 });

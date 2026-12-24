@@ -3520,11 +3520,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   });
   // TE-0278: the actions list names the dispatch levers by kernel action —
   // the item bar posts them verbatim; human-only like the dispatch body above
-  for (const [path, lever] of [
-    ["dispatch_push", "push"],
-    ["dispatch_unpush", "unpush"],
-  ] as const) {
-    app.post(`/api/items/:id/${path}`, async (req, reply) => {
+  const dispatchLeverHandler = (lever: "push" | "unpush") =>
+    async (req: FastifyRequest, reply: FastifyReply) => {
       try {
         if (req.headers["x-te-session"]) {
           throw new ForbiddenError("dispatch levers are human-only");
@@ -3537,16 +3534,24 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           // TE-0814: same stored-id resolution as the act() wrapper —
           // the dispatcher's lookup is case-sensitive
           const storedId = ops.item(id).meta.id;
-          if (lever === "push") await d.pushItem(storedId);
-          else await d.unpushItem(storedId);
+          if (lever === "push") {
+            const body = (req.body ?? {}) as { now?: unknown };
+            if (body.now !== undefined && typeof body.now !== "boolean") {
+              throw new ValidationError("now must be a boolean");
+            }
+            await d.pushItem(storedId, { now: body.now === true });
+          } else {
+            await d.unpushItem(storedId);
+          }
           if (d.isEnabled()) d.tick();
           return d.status();
         });
       } catch (e) {
         return sendErr(reply, e);
       }
-    });
-  }
+    };
+  app.post("/api/items/:id/dispatch_push", dispatchLeverHandler("push"));
+  app.post("/api/items/:id/dispatch_unpush", dispatchLeverHandler("unpush"));
   // TE-0229: the tail of an item's newest dispatch run log — the desk's
   // log drawer reads it. Human-only like the other dispatch levers.
   app.get("/api/dispatch/log", async (req, reply) => {
