@@ -3866,3 +3866,206 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-delegate .of-dwhat { display: flex; font-size: 11px; }
 .of-stopline { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; color: var(--of-dim); }
 .of-stopline .of-mruns { width: 54px; }
+
+/* TEO-0021 — batch badges and the member card menu */
+.batch-badge {
+  --batchc: var(--bs-info);
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--batchc) 42%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--batchc) 14%, transparent);
+  color: var(--batchc);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.45;
+  text-transform: uppercase;
+  cursor: help;
+}
+.batch-badge-seed { --batchc: var(--bs-info); }
+.batch-badge-grown { --batchc: #8f5bd6; }
+.item.id .batch-badge { margin-inline-start: 4px; }
+.bcard-menuwrap { position: relative; display: inline-flex; }
+.bcard-menubtn { line-height: 1; }
+.bcard-menu {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 3px);
+  z-index: 1050;
+  min-width: 10rem;
+  padding: 4px;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 8px;
+  background: var(--bs-body-bg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+.bcard-menu button {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--bs-body-color);
+  font-size: 0.75rem;
+  text-align: start;
+}
+.bcard-menu button:hover,
+.bcard-menu button:focus-visible {
+  background: var(--bs-secondary-bg);
+  outline: none;
+}
+
+/* TEO-0021 — the open batch strip beside the stewards */
+.of-batchstrip {
+  --ac: var(--of-stew-custom);
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  border: 1px solid color-mix(in srgb, var(--ac) 38%, var(--of-line));
+  border-radius: 14px;
+  padding: 9px 12px;
+  background: var(--of-glass);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--of-shadow);
+  position: relative;
+  overflow: hidden;
+}
+.of-batchstrip::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ac) 58%, transparent), transparent);
+}
+.of-batchstrip + .of-stewards { margin-top: 8px; }
+.of-batchhead { display: flex; align-items: baseline; gap: 8px; flex: none; }
+.of-batchlabel { color: var(--of-dim); font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.of-batchid { color: var(--bs-body-color); font-family: var(--bs-font-monospace); font-size: 12px; }
+.of-batchcounts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.of-batchcount {
+  border: 1px solid var(--of-line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--of-glass2);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.batch-count-seed { color: var(--bs-info-text-emphasis); }
+.batch-count-grown { color: #9a6ee2; }
+.batch-count-held { color: var(--bs-warning-text-emphasis); }
+.of-batchend {
+  flex: 1 1 15rem;
+  min-width: 12rem;
+  color: var(--of-dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.of-batchclose {
+  flex: none;
+  margin-inline-start: auto;
+  border: 1px solid color-mix(in srgb, var(--bs-danger) 48%, var(--of-line));
+  border-radius: 8px;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--bs-danger) 10%, transparent);
+  color: var(--bs-danger-text-emphasis);
+  font-size: 11px;
+  font-weight: 700;
+}
+.of-batchclose:hover:not(:disabled) { border-color: var(--bs-danger); }
+.of-batchclose:disabled { opacity: 0.55; cursor: wait; }
+.of-sbatch {
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--ac) 55%, transparent);
+  border-radius: 999px;
+  color: var(--ac);
+  font-family: var(--bs-font-monospace);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+/* TEO-0021 — the batch report page */
+.batch-report { max-width: 1220px; }
+.batch-report-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+.batch-report-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.batch-section {
+  min-width: 0;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 10px;
+  background: var(--bs-body-bg);
+  overflow: hidden;
+}
+.batch-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--bs-border-color);
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-secondary-color);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.batch-section-title .n {
+  margin-inline-start: auto;
+  border-radius: 999px;
+  padding: 0 6px;
+  background: var(--bs-secondary-bg);
+  color: var(--bs-body-color);
+  font-size: 0.68rem;
+}
+.batch-entry { padding: 7px 9px; border-top: 1px solid var(--bs-border-color-subtle); }
+.batch-entry:first-of-type { border-top: 0; }
+.batch-entry-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.batch-entry-main .item.id { flex: none; cursor: pointer; }
+.batch-entry-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.78rem;
+}
+.batch-entry-state {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--bs-secondary-color);
+  font-size: 0.65rem;
+  font-family: var(--bs-font-monospace);
+}
+.batch-entry-detail {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.batch-empty { padding: 10px; }
+.batch-report-link { cursor: pointer; }
+@media (max-width: 575.98px) {
+  .of-batchclose { flex-basis: 100%; margin-inline-start: 0; }
+  .batch-report-grid { grid-template-columns: 1fr; }
+}

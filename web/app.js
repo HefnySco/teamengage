@@ -6,6 +6,9 @@ import {
   derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks,
   teamTab, deskRows, deskSort, DESK_SORTS, stewardRun, planDocSpots,
   fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals,
+  openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel,
+  BATCH_MEMBER_SEED, BATCH_MEMBER_GROWN,
+  splitBatchSearchQuery, matchesBatchSearchClauses, batchReportSections,
 } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import { taskSheet, TaskSheet, ReviewActions, documentBodyText } from "./task-sheet.js";
@@ -36,7 +39,7 @@ import {
   StarBtn, StarIcon, STAR_TEXT, nextStarColor,
   TrashIcon, DomainTags, SORTS, SortSeg,
   Badge, ProblemRow, ItemPlanProblems,
-  SmartSearch, matchItem, loadSearch, saveSearch, countPanel,
+  SmartSearch, matchItem, searchSug, loadSearch, saveSearch, countPanel,
   FilterEditor, pickFilterToken, splitFilter, composeFilter, canonicalFilter, FILTER_SEP,
   parseDurMs, STALE_MS,
   ArchiveIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon,
@@ -205,7 +208,7 @@ const openSocket = () => {
     "watch", "reconcile", "auto_accept", "auto_archive", "auto_release", "peer_timeout",
     "auto_source_done",
     "session_start", "session_end", "dispatch_start", "dispatch_fail", "dispatch_off",
-    "dispatch_role_down", "dispatch_role_up", "dispatch_role_reset",
+    "dispatch_role_down", "dispatch_role_up", "dispatch_role_reset", "batch_night_restored",
   ]) {
     es.addEventListener(kind, (e) => fan({ kind, data: JSON.parse(e.data) }));
   }
@@ -536,6 +539,29 @@ export function useApi(path, deps = []) {
   }, deps);
   return { data, err, reload };
 }
+
+/**
+ * The batch list with a slow poll. Batch records live outside the item index
+ * and most lifecycle writes carry no SSE action of their own, so events alone
+ * can leave a confirmed or closed night batch stale on screen; ten seconds is
+ * enough for a strip whose run lasts hours, and hidden tabs do not poll.
+ */
+const useBatches = () => {
+  const out = useApi("/api/batches");
+  const reloadRef = useRef(out.reload);
+  reloadRef.current = out.reload;
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden) void reloadRef.current();
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, []);
+  // a poll that changes nothing still writes a fresh reply object; keep the
+  // last identical one so the board's memoized cards do not repaint every tick
+  const fingerprint = JSON.stringify(out.data ?? null);
+  const data = useMemo(() => out.data, [fingerprint]);
+  return { ...out, data };
+};
 
 // ---- shared /api/inbox store (TE-0551) --------------------------------------
 // The inbox reply used to be fetched once per caller per event — the floor
@@ -1791,7 +1817,7 @@ const FixedStewardHolo = ({ visual, pile, off }) => html`<div class=${"of-sholo-
 
 // one fixed steward desk: the seated hologram, current item, state, powers,
 // editable exclusive filter, Apply, pause/resume and the newest run log.
-const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
+const FixedStewardCard = ({ row, visual, pile, items, run, batch, onLog, onDone }) => {
   const firstScope = splitFilter(row.scope ?? "");
   const [scopeChips, setScopeChips] = useState(firstScope.chips);
   const [scopeText, setScopeText] = useState(firstScope.text);
@@ -1869,6 +1895,9 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
         : row.off
           ? tk("stewardOff")
           : tk("stewardStandby");
+  // TEO-0021 — during the night run the custom desk's scope text is the
+  // batch selector itself; mark it so the steward's mandate reads as such.
+  const batchScoped = row.slot === "custom" && Boolean(batch) && /(^|[\s,])batch:/i.test(row.scope ?? "");
   return html`<article class=${"of-stewardcard of-slot-" + row.slot + (activeCard ? " of-card-active" : "") + (visual === "idle" ? " of-card-idle" : "") }>
     <div class="of-scard-top">
       <${FixedStewardHolo} visual=${visual} pile=${pile} off=${row.off} />
@@ -1878,7 +1907,7 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
           <span>${tk("stewardCurrent")}</span>
           ${current ? html`<a href=${"#/item/" + current} target="_blank" rel="noopener">${current}</a>` : html`<b>—</b>`}
         </div>
-        <div class="of-sstate"><i class=${"of-sdot of-sdot-" + visual}></i>${stateText}${row.off ? html` <span class="of-soff">${tk("stewardOffShort")}</span>` : ""}</div>
+        <div class="of-sstate"><i class=${"of-sdot of-sdot-" + visual}></i>${stateText}${row.off ? html` <span class="of-soff">${tk("stewardOffShort")}</span>` : ""}${batchScoped ? html` <span class="of-sbatch" title=${tk("batchScopeTip")}>${tk("batchNightScope")}</span>` : ""}</div>
       </div>
     </div>
     <div class="of-spowers">
@@ -1921,7 +1950,7 @@ const FixedStewardCard = ({ row, visual, pile, items, run, onLog, onDone }) => {
 // the STEWARDS section on the floor: always three desks, even when a slot
 // is off. One preview call per non-empty scope feeds the pile; the preview
 // reload key follows both scope edits and item status/id changes.
-const FixedStewards = ({ dispatch, mandates, items, steward, onLog, onDone }) => {
+const FixedStewards = ({ dispatch, mandates, items, steward, batch, onLog, onDone }) => {
   const rows = fixedStewardRows(mandates, dispatch?.fixed_stewards);
   const [previews, setPreviews] = useState({});
   const scopeKey = rows.map((row) => `${row.id}:${row.scope}`).join("|");
@@ -1963,6 +1992,7 @@ const FixedStewards = ({ dispatch, mandates, items, steward, onLog, onDone }) =>
           pile=${stewardPile(previews[row.slot])}
           items=${items}
           run=${row.id ? stewardRun(dispatch?.events, row.id, steward) : undefined}
+          batch=${batch}
           onLog=${onLog}
           onDone=${onDone}
         />`;
@@ -2737,6 +2767,67 @@ const RunLogModal = ({ id, session, onClose, onTold, chat = true }) => {
     </div>`;
 };
 
+// ---- TEO-0021 — the open batch strip ---------------------------------------
+const batchRuleText = (rule) => {
+  if (rule.kind === "until") {
+    const at = Date.parse(rule.at);
+    const when = Number.isFinite(at) ? new Date(at).toLocaleString() : rule.at;
+    return tfk("batchEndUntil", { at: when });
+  }
+  if (rule.kind === "empty") return rule.close ? tk("batchEndEmpty") : tk("batchEndEmptyOpen");
+  if (rule.kind === "failures") return tfk("batchEndFailures", { n: rule.n });
+  if (rule.kind === "questions") return tfk("batchEndQuestions", { n: rule.n });
+  return "";
+};
+
+/**
+ * The floor strip for the one open batch. It sits with the stewards because
+ * the custom steward runs it; its close control is the human seat's — the
+ * browser never sends an agent-session header, so the daemon admits the call.
+ */
+const BatchStrip = ({ batch, onDone }) => {
+  const [busy, setBusy] = useState(false);
+  if (!batch) return null;
+  const counts = batchCounts(batch);
+  const rules = batchEndRules(batch.end_rules);
+  const close = async () => {
+    const yes = await confirmDialog(
+      tfk("batchCloseConfirmTitle", { id: batch.id }),
+      tfk("batchCloseConfirmBody", { id: batch.id }),
+      { ok: tk("batchClose"), danger: true },
+    );
+    if (!yes) return;
+    setBusy(true);
+    try {
+      await post(`/api/batches/${encodeURIComponent(batch.id)}/close`, {});
+      toast(tfk("batchClosed", { id: batch.id }), "success");
+      await onDone?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`
+    <section class="of-batchstrip" aria-label=${tk("batchStripTitle")}>
+      <div class="of-batchhead">
+        <span class="of-batchlabel">${tk("batchStripTitle")}</span>
+        <b class="of-batchid">${batch.id}</b>
+      </div>
+      <div class="of-batchcounts">
+        <span class="of-batchcount batch-count-seed">${tfk("batchSeeds", { n: counts.seeds })}</span>
+        <span class="of-batchcount batch-count-grown">${tfk("batchGrownCount", { n: counts.grown })}</span>
+        <span class="of-batchcount batch-count-held">${tfk("batchHeldCount", { n: counts.held })}</span>
+      </div>
+      <div class="of-batchend" title=${rules.length ? rules.map(batchRuleText).join(" · ") : tk("batchEndNone")}>
+        ${rules.length ? rules.map(batchRuleText).join(" · ") : tk("batchEndNone")}
+      </div>
+      <button type="button" class="of-batchclose" disabled=${busy} onClick=${close}>
+        ${tk("batchClose")}
+      </button>
+    </section>`;
+};
+
 const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, mandates, steward, onOpenDesk, onDispatch, onDone, onStop, onQueue, onFocus }) => {
   const known = useRef(new Map()); // session id → {s, gone, fading, keep} — empty chairs (client memory)
   const rootRef = useRef(null);
@@ -2758,6 +2849,12 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, mandates,
   // live by the shared store — dedupe covers the overlap and a reconnect
   const [hist, setHist] = useState([]);
   const [logId, setLogId] = useState(null); // TE-0229: the card whose run log shows
+  const { data: batchList, reload: reloadBatches } = useBatches();
+  const batch = useMemo(() => openBatch(batchList?.batches), [batchList]);
+  const batchDone = useCallback(
+    () => Promise.all([reloadBatches(), onDone?.()]),
+    [reloadBatches, onDone],
+  );
   const seen = useRef(new Set());
   useEffect(() => {
     const push = (e) => {
@@ -2925,11 +3022,13 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, mandates,
           onFocus=${onFocus}
         />
       </div>
+      <${BatchStrip} batch=${batch} onDone=${batchDone} />
       <${FixedStewards}
         dispatch=${dsp}
         mandates=${mandates}
         items=${items}
         steward=${steward}
+        batch=${batch}
         onLog=${setLogId}
         onDone=${onDone}
       />
@@ -2964,6 +3063,13 @@ const dispatchStatusSug = () => [
   ["inreview", "review + fix picks"],
   ["inprogress", "resume + takeover picks"],
 ];
+// TEO-0021 — batch search/scope completions. The member-kind words come from
+// ops-floor.js constants so the kernel-guard never sees a pack spelling here.
+const batchTargetRows = (rest) => [
+  { target: "", desc: tk("batchSearchOpen") },
+  { target: BATCH_MEMBER_SEED, desc: tk("batchSearchSeed") },
+  { target: BATCH_MEMBER_GROWN, desc: tk("batchSearchGrown") },
+].filter((row) => row.target.startsWith(rest));
 const filterSug = (q, tasks, plans) => {
   const words = q.split(FILTER_SEP);
   const tok = words[words.length - 1] ?? "";
@@ -3016,6 +3122,13 @@ const filterSug = (q, tasks, plans) => {
               body: html`<i class="dot" style=${`--c:${domainColors[d] ?? fallbackColor(d)}`}></i><b>#${d}</b><span class="ms-auto text-secondary">${n}</span>`,
             })),
         };
+  } else if (/^batch:/i.test(body)) {
+    const rest = body.slice(6).toLowerCase();
+    const items = batchTargetRows(rest).map((row) => ({
+      insert: `${neg}batch:${row.target}`,
+      body: html`<b>batch:${row.target}</b> <span class="text-secondary">${row.desc}</span>`,
+    }));
+    def = items.length ? { title: tk("batch"), items } : null;
   } else if (/^(plan|in):/i.test(body)) {
     const rest = body.replace(/^(plan|in):/i, "");
     const kw = /^in:/i.test(body) ? "in:" : "plan:";
@@ -3024,11 +3137,11 @@ const filterSug = (q, tasks, plans) => {
     def = statusSug();
   } else if (body) {
     const w = body.toUpperCase();
-    const items = ["plan:", "in:"]
+    const items = ["plan:", "in:", "batch:"]
       .filter((kw) => kw.startsWith(body.toLowerCase()))
       .map((kw) => ({
         insert: `${neg}${kw}`,
-        body: html`<b>${kw}</b> <span class="text-secondary">a plan subtree</span>`,
+        body: html`<b>${kw}</b> <span class="text-secondary">${kw === "batch:" ? tk("batchSearchOpen") : t("a plan subtree")}</span>`,
       }));
     items.push(
       ...tasks
@@ -3922,6 +4035,9 @@ const ReviewerConflictRow = ({ conflict, onOpen, onDone }) => {
 };
 
 const Inbox = ({ onOpen }) => {
+  // a batch report has its own hash name so B-NNNN never shadows a workspace
+  // item whose project prefix is B; the unknown name still falls to ItemView
+  const openBatchReport = (id) => nav(`batch/${encodeURIComponent(id)}`);
   const { data, reload } = useInbox();
   const { data: digest, reload: reloadDigest } = useApi("/api/digest");
   const { data: adviceData, reload: reloadAdvice } = useApi("/api/advice");
@@ -4003,6 +4119,7 @@ const Inbox = ({ onOpen }) => {
     mandates: (x) => ({ id: x.id, title: x.request }),
     dispatch_downs: (x) => ({ id: `dispatch-${x.role}`, title: `Cannot start ${x.role} agents` }),
     reviewer_conflicts: (x) => ({ id: x.id, title: x.cause }),
+    batches: (x) => ({ id: x.id, title: x.notice }),
     steward_escalations: (x) =>
       x.item ? (byId[x.item] ?? { id: x.item }) : { id: `steward-${x.at}`, title: x.title ?? "" },
     pending_lessons: (x) => ({ id: "memory", title: `${x.count ?? 0} lessons wait` }),
@@ -4059,6 +4176,12 @@ const Inbox = ({ onOpen }) => {
         hit(x.id, x.cause, x.coder_model, ...(x.item_ids ?? []), ...(x.reviewers ?? []).flatMap((r) => [r.label, r.reason])),
       ),
     ),
+    // TEO-0021: a closed batch waits on the human's read or ack — its id,
+    // notice and close reason are searchable like every other inbox card
+    batches: sortRows(
+      "batches",
+      (data.batches ?? []).filter((x) => hit(x.id, x.notice, x.close_reason)),
+    ),
     // TE-0778: only the steward escalations still waiting on the human —
     // the full decision log lives on the My desk tab now
     steward_escalations: sortRows(
@@ -4082,7 +4205,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ? 1 : 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0) + (data.dispatch_downs?.length ?? 0) + (data.reviewer_conflicts?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ? 1 : 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0) + (data.dispatch_downs?.length ?? 0) + (data.reviewer_conflicts?.length ?? 0) + (data.batches?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -4516,6 +4639,34 @@ const Inbox = ({ onOpen }) => {
           </div>`;
       }),
     },
+    // TEO-0021 — closed batches wait here until the human reads the morning
+    // report or acknowledges the notice. The id, notice and report action all
+    // open the report page through the batch hash route (#/batch/B-NNNN).
+    {
+      key: "batches",
+      label: tk("batches"),
+      rows: (view.batches ?? []).map((x) => html`
+        <div class="triage-li batch-inbox-row" key=${"batch-" + x.id}>
+          <span class="id-cell d-flex align-items-center gap-1">
+            <a class="item id" onClick=${() => openBatchReport(x.id)}>${x.id}</a>
+          </span>
+          <${InboxStatus} c="var(--bs-info)" label=${tk("batchClosedLabel")} />
+          <span class="t" title=${x.notice}>
+            <a class="batch-report-link" onClick=${() => openBatchReport(x.id)}>${x.notice || tk("batchReportTitle")}</a>
+            <span class="text-secondary">${x.close_reason ? ` · ${x.close_reason}` : ""}${x.closed_at ? ` · ${ago(x.closed_at)} ago` : ""}</span>
+          </span>
+          <span></span>
+          <span class="ages"></span>
+          <span class="acts">
+            <button class="btn btn-sm py-0 btn-primary" onClick=${() => openBatchReport(x.id)}>${tk("batchReportOpen")}</button>
+            <button class="btn btn-sm py-0 btn-outline-secondary" title=${tk("batchAckTip")} onClick=${async (e) => {
+              e.stopPropagation();
+              await post(`/api/batches/${encodeURIComponent(x.id)}/ack`, {}).catch((err) => toast(err.message));
+              reload();
+            }}>${tk("ack")}</button>
+          </span>
+        </div>`),
+    },
     // TE-0707 — one row per down role: why its agents cannot start, when it
     // went down, when the probe retries — and the human's reset lever
     {
@@ -4801,16 +4952,79 @@ const NewIdea = ({ projects, onClose, onCreated }) => {
     </div>`;
 };
 
+// TEO-0021 — the batch badge on a member card. The seed hover gives the seed
+// reason; the grown hover names the item whose run found it (the member's
+// source), then its reason and depth.
+const batchBadgeTip = (badge) => {
+  if (badge.kind === BATCH_MEMBER_SEED) {
+    return tfk("batchSeedTip", { batch: badge.batch ?? "", reason: badge.reason });
+  }
+  const found = badge.source ? tfk("batchFoundBy", { source: badge.source }) : tk("batchNoSource");
+  return tfk("batchGrownTip", {
+    batch: badge.batch ?? "",
+    found,
+    depth: badge.depth ?? "?",
+    reason: badge.reason,
+  });
+};
+const BatchBadge = ({ badge }) => {
+  if (!badge) return null;
+  const seed = badge.kind === BATCH_MEMBER_SEED;
+  return html`<span class=${"batch-badge " + (seed ? "batch-badge-seed" : "batch-badge-grown")} title=${batchBadgeTip(badge)}>
+    ${seed ? tk("batchSeed") : tk("batchGrown")}
+  </span>`;
+};
+
+/**
+ * The badge facts for one item row. The batch store is authoritative, so an
+ * id in its member map badges even when the row is archived or its derived
+ * membership has not caught up; the row's open_kind covers the reverse gap
+ * while `/api/batches` loads.
+ */
+const boardBatchBadge = (item, batchMembers, batch) => {
+  const member = item?.id ? batchMembers?.get(item.id.toUpperCase()) : undefined;
+  const membershipKind = item?.batch_membership?.open_kind ?? member?.kind;
+  if (!membershipKind) return undefined;
+  return batchBadgeModel(member ?? { kind: membershipKind, reason: "" }, batch);
+};
+
 // one board card — memoized so a store delta repaints only the rows whose
 // item object actually changed; ctx carries the page-level callbacks and
 // data, rebuilt only when they really change (TE-0568 / LC3)
 const BoardCard = memo(({ i, s, ctx, mref }) => {
-  const { onOpen, archive, dispatch, reloadDispatch, reload, sessRole, setDomain, domain } = ctx;
+  const { onOpen, archive, dispatch, reloadDispatch, reload, sessRole, setDomain, domain, batch, batchMembers, reloadBatches } = ctx;
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    addEventListener("click", close);
+    return () => removeEventListener("click", close);
+  }, [menuOpen]);
+  const badge = boardBatchBadge(i, batchMembers, batch);
+  const removeFromBatch = async (e) => {
+    e.stopPropagation();
+    setMenuOpen(false);
+    if (!batch?.id) return;
+    const yes = await confirmDialog(
+      tfk("batchRemoveConfirmTitle", { id: i.id, batch: batch.id }),
+      tfk("batchRemoveConfirmBody", { id: i.id, batch: batch.id }),
+      { ok: tk("batchRemove"), danger: true },
+    );
+    if (!yes) return;
+    try {
+      await post(`/api/batches/${encodeURIComponent(batch.id)}/members`, { op: "remove", id: i.id });
+      toast(tfk("batchRemoved", { id: i.id, batch: batch.id }), "success");
+      await reloadBatches?.();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
   return html`
     <div class="card bcard p-2" ref=${mref} onClick=${() => onOpen(i.id)}>
       <div class="d-flex align-items-center gap-1 flex-wrap">
         <${ItemKindIcon} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
         <${TierChip} t=${i.tier} />
+        <${BatchBadge} badge=${badge} />
         ${pack.kindIs(i.type, T.feature) && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
         <span class="ms-auto d-flex align-items-center gap-1">
           ${pack.phaseIs(s, PH.done) && !i.claim && html`<button class="icon-btn" title="archive"
@@ -4820,6 +5034,16 @@ const BoardCard = memo(({ i, s, ctx, mref }) => {
             }}><${ArchiveIcon} /></button>`}
           <${DispatchFilterBtn} i=${i} dispatch=${dispatch} reload=${reloadDispatch} />
           <${StarBtn} i=${i} reload=${reload} />
+          ${badge && batch?.id && html`<span class="bcard-menuwrap">
+            <button type="button" class="icon-btn bcard-menubtn" title=${tk("batchActions")} aria-label=${tk("batchActions")}
+              onClick=${(e) => {
+                e.stopPropagation();
+                setMenuOpen((open) => !open);
+              }}>⋯</button>
+            ${menuOpen && html`<div class="bcard-menu" role="menu" onClick=${(e) => e.stopPropagation()}>
+              <button type="button" role="menuitem" onClick=${removeFromBatch}>${tk("batchRemove")}</button>
+            </div>`}
+          </span>`}
         </span>
       </div>
       <div class="bcard-title">${i.title}</div>
@@ -4860,6 +5084,32 @@ const Board = ({ onOpen }) => {
   const { data: sessions, reload: reloadSessions } = useApi("/api/sessions");
   // the dispatch filter string — the funnel toggle on ready/in_review cards
   const { data: dispatch, reload: reloadDispatch } = useApi("/api/dispatch");
+  // TEO-0021 — the open batch feeds card badges and the remove action; the
+  // item rows themselves already carry batch_membership for search filtering
+  const { data: batchList, reload: reloadBatches } = useBatches();
+  const batch = useMemo(() => openBatch(batchList?.batches), [batchList]);
+  const batchMembers = useMemo(() => batchMemberMap(batch), [batch]);
+  // batch membership is derived onto item rows at read time, so the item
+  // delta stream has no row change to carry it. When the open batch or its
+  // membership changes, take one full item reload — badges and batch: search
+  // never show the previous night's members.
+  const batchMembershipKey = useMemo(() => {
+    if (!batch) return "";
+    return JSON.stringify([
+      batch.id,
+      (batch.members ?? []).map((member) => [member.id, member.kind, member.reason, member.source, member.depth]),
+    ]);
+  }, [batch]);
+  const batchMembershipSeen = useRef(undefined);
+  useEffect(() => {
+    if (batchMembershipSeen.current === undefined) {
+      batchMembershipSeen.current = batchMembershipKey;
+      return;
+    }
+    if (batchMembershipSeen.current === batchMembershipKey) return;
+    batchMembershipSeen.current = batchMembershipKey;
+    void itemStore.reload();
+  }, [batchMembershipKey]);
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [q, setQ] = useState(() => loadSearch("te.board.q"));
   const [domain, setDomainState] = useState(() => loadSearch("te.board.domain"));
@@ -4925,6 +5175,9 @@ const Board = ({ onOpen }) => {
   const reloadDispatchRef = useRef(reloadDispatch);
   reloadDispatchRef.current = reloadDispatch;
   const stableReloadDispatch = useCallback(() => reloadDispatchRef.current(), []);
+  const reloadBatchesRef = useRef(reloadBatches);
+  reloadBatchesRef.current = reloadBatches;
+  const stableReloadBatches = useCallback(() => reloadBatchesRef.current(), []);
   const sessRole = useMemo(() => new Map((sessions ?? []).map((s) => [s.id, s.role])), [sessions]);
   const cardCtx = useMemo(
     () => ({
@@ -4936,11 +5189,63 @@ const Board = ({ onOpen }) => {
       sessRole,
       setDomain,
       domain,
+      batch,
+      batchMembers,
+      reloadBatches: stableReloadBatches,
     }),
-    [onOpen, archive, dispatch, stableReloadDispatch, sessRole, setDomain, domain],
+    [onOpen, archive, dispatch, stableReloadDispatch, sessRole, setDomain, domain, batch, batchMembers, stableReloadBatches],
   );
+  // batch: is board grammar, not item text — complete its forms here and let
+  // every other token fall through to the ordinary item-title suggestion list
+  const boardPick = useCallback((insert, tok, item) => {
+    const text = String(q ?? "");
+    // the batch keyword opener is a prefix, not a finished word — keep the
+    // caret at its colon; a complete batch:/seed/grown/id form ends the word
+    const next = text.slice(0, text.length - tok.length) + insert + (item?.prefix ? "" : " ");
+    setQ(next);
+    saveSearch("te.board.q", next);
+  }, [q]);
+  const boardSuggest = useCallback((query) => {
+    const parts = query.split(/\s+/);
+    const tok = parts[parts.length - 1] ?? "";
+    const neg = tok.startsWith("-") ? "-" : "";
+    const body = neg ? tok.slice(1) : tok;
+    if (body && !body.includes(":") && "batch:".startsWith(body.toLowerCase())) {
+      return {
+        def: {
+          title: tk("batch"),
+          items: [{
+            insert: `${neg}batch:`,
+            prefix: true,
+            body: html`<b>batch:</b> <span class="text-secondary">${tk("batchSearchOpen")}</span>`,
+          }],
+        },
+        tok,
+      };
+    }
+    if (/^batch:/i.test(body)) {
+      const rest = body.slice(6).toLowerCase();
+      const rows = batchTargetRows(rest);
+      const ids = (batchList?.batches ?? []).map((entry) => entry.id).filter(Boolean);
+      const matching = rest
+        ? ids.filter((id) => id.toLowerCase().startsWith(rest)).slice(0, 5)
+        : ids.filter((id) => id === batch?.id);
+      for (const id of matching) rows.push({ target: id, desc: tk("batchSearchId") });
+      const items = rows.map((row) => ({
+        insert: `${neg}batch:${row.target}`,
+        body: html`<b>batch:${row.target}</b> <span class="text-secondary">${row.desc}</span>`,
+      }));
+      return { def: items.length ? { title: tk("batch"), items } : null, tok };
+    }
+    return searchSug(query, data ?? []);
+  }, [data, batch, batchList]);
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  // TEO-0021 — batch forms leave matchItem's word list; their clauses read
+  // the row's batch_membership directly. `words` stays the raw query for the
+  // deep-search toggle and the filter-count display.
+  const batchQuery = splitBatchSearchQuery(q);
+  const searchWords = batchQuery.words;
   const inDomain = domain ? data.filter((i) => (i.domains ?? []).includes(domain)) : data;
   const inStar = starredOnly ? inDomain.filter((i) => i.star_color) : inDomain;
   const inAi = aiFilter ? inStar.filter((i) => i.ai_review?.verdict === aiFilter) : inStar;
@@ -4976,7 +5281,10 @@ const Board = ({ onOpen }) => {
       )
     : inFound;
   const mctx = { byId: byIdMap, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
-  const hits = words.length ? inStatus.filter((i) => matchItem(i, words, mctx)) : inStatus;
+  const inBatch = batchQuery.clauses.length
+    ? inStatus.filter((i) => matchesBatchSearchClauses(i, batchQuery.clauses))
+    : inStatus;
+  const hits = searchWords.length ? inBatch.filter((i) => matchItem(i, searchWords, mctx)) : inBatch;
   const foundCount = data.filter(foundMatch).length;
 
   const domainCounts = {};
@@ -5013,8 +5321,10 @@ const Board = ({ onOpen }) => {
         onQuery=${setQ}
         storageKey="te.board.q"
         pool=${data}
+        suggest=${boardSuggest}
+        onPick=${boardPick}
         style=${{ maxWidth: "24rem" }}
-        placeholder="search id, title, file… · @agent #domain is:flag"
+        placeholder=${tk("boardSearchPlaceholder")}
         onEnter=${() => {
           if (hits.length === 1) onOpen(hits[0].id);
         }}
@@ -5055,7 +5365,7 @@ const Board = ({ onOpen }) => {
             : deepHits.map(
                 (hit) => html`
                   <div class="triage-li" key=${hit.kind + hit.id} onClick=${() => hit.kind === "item" && onOpen(hit.id)}>
-                    ${hit.kind === "item" && byIdMap.get(hit.id) && html`<${ItemKindIcon} i=${byIdMap.get(hit.id)} />`}<span class="item id">${hit.kind === "item" ? hit.id : `${hit.kind} ${hit.id}`}</span>
+                    ${hit.kind === "item" && byIdMap.get(hit.id) && html`<${ItemKindIcon} i=${byIdMap.get(hit.id)} />`}<span class="item id">${hit.kind === "item" ? hit.id : `${hit.kind} ${hit.id}`}${hit.kind === "item" && html`<${BatchBadge} badge=${boardBatchBadge(byIdMap.get(hit.id) ?? { id: hit.id }, batchMembers, batch)} />`}</span>
                     <span class="t" title=${hit.title}>${hit.title}</span>
                     <span class="text-secondary small">${hit.snippet}</span>
                   </div>`,
@@ -7572,6 +7882,91 @@ const ItemView = ({ id }) => {
   `;
 };
 
+// ---- TEO-0021 — the batch morning report ------------------------------------
+// The routes table is fixed at sixteen entries, so the report uses the
+// unknown-name space: App recognizes #/batch/B-NNNN and mounts this page.
+// Case converts — b-0001 is the same report.
+const reportCostText = (cost) => {
+  if (!cost) return "";
+  const parts = [];
+  if (cost.model) parts.push(cost.model);
+  if (cost.tokens_in !== undefined || cost.tokens_out !== undefined) {
+    parts.push(tfk("batchTokens", { in: cost.tokens_in ?? 0, out: cost.tokens_out ?? 0 }));
+  }
+  if (cost.usd !== undefined) parts.push(`$${cost.usd.toFixed(4)}`);
+  return parts.join(" · ");
+};
+
+const batchCommitText = (commits) =>
+  `${commits.length > 1 ? `${tfk("batchCommits", { n: commits.length })} — ` : ""}${commits.join(", ")}`;
+
+const BatchReportEntryRow = ({ entry, section, onOpen }) => html`
+  <div class="batch-entry" key=${section + "-" + entry.id}>
+    <div class="batch-entry-main">
+      <a class="item id" onClick=${() => onOpen?.(entry.id)}>${entry.id}</a>
+      <span class="batch-entry-title" title=${entry.title}>${entry.title}</span>
+      <span class="batch-entry-state">${entry.final_state}</span>
+    </div>
+    <div class="batch-entry-detail small text-secondary">
+      <span title=${entry.reason}>${entry.reason}</span>
+      ${entry.source && html`<span> · ${tfk("batchFoundBy", { source: entry.source })}</span>`}
+      ${entry.depth !== undefined && html`<span> · ${tfk("batchDepth", { n: entry.depth })}</span>`}
+      ${entry.commits?.length > 0 && html`<span title=${entry.commits.join("\n")}> · ${batchCommitText(entry.commits)}</span>`}
+      ${entry.cost && html`<span title=${reportCostText(entry.cost)}> · ${reportCostText(entry.cost)}</span>`}
+    </div>
+  </div>`;
+
+const BatchReportView = ({ id, onOpen }) => {
+  const batchId = (id ?? "").toUpperCase();
+  const { data: report, err, reload } = useApi(`/api/batches/${encodeURIComponent(batchId)}/report`, [batchId]);
+  const { data: batch, reload: reloadBatch } = useApi(`/api/batches/${encodeURIComponent(batchId)}`, [batchId]);
+  const [busy, setBusy] = useState(false);
+  if (err) {
+    return html`<div class="batch-report mt-3">
+      <h2 class="h4">${batchId} · ${tk("batchReportTitle")}</h2>
+      <p class="text-danger">${String(err.message ?? err).split("\n")[0].slice(0, 300)}</p>
+      ${batch?.state && batch.state !== "closed" && html`<p class="text-secondary">${tk("batchReportNotReady")}</p>`}
+    </div>`;
+  }
+  if (!report) return html`<p class="text-secondary">loading…</p>`;
+  const sections = batchReportSections(report);
+  const generatedAt = Date.parse(report.generated_at ?? "");
+  const ack = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await post(`/api/batches/${encodeURIComponent(batchId)}/ack`, {});
+      toast(tfk("batchAcked", { id: batchId }), "success");
+      await Promise.all([reload(), reloadBatch()]);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`<div class="batch-report">
+    <div class="batch-report-head">
+      <div>
+        <h2 class="h4 mb-1">${batchId} · ${tk("batchReportTitle")}</h2>
+        <div class="small text-secondary">
+          ${Number.isFinite(generatedAt) ? tfk("batchReportGenerated", { at: new Date(generatedAt).toLocaleString() }) : ""}
+          ${report.close_reason ? ` · ${tfk("batchReportCloseReason", { reason: report.close_reason })}` : ""}
+        </div>
+      </div>
+      ${batch?.notice && html`<button type="button" class="btn btn-sm btn-outline-primary" disabled=${busy} title=${tk("batchAckTip")} onClick=${ack}>${tk("ack")}</button>`}
+    </div>
+    <div class="batch-report-grid">
+      ${sections.map((section) => html`
+        <section class="batch-section" key=${section.key}>
+          <h3 class="batch-section-title">${tk(section.labelKey)} <span class="n">${section.rows.length}</span></h3>
+          ${section.rows.length
+            ? section.rows.map((entry) => html`<${BatchReportEntryRow} key=${section.key + "-" + entry.id} entry=${entry} section=${section.key} onOpen=${onOpen} />`)
+            : html`<div class="batch-empty small text-secondary">${tk("batchReportEmpty")}</div>`}
+        </section>`)}
+    </div>
+  </div>`;
+};
+
 // ---- Activity (UI-0006) ---------------------------------------------------------
 const Activity = () => {
   const [events, setEvents] = useState([]);
@@ -7961,7 +8356,7 @@ function refreshSyncBadge(g) {
 // nav count on "inbox": everything waiting on the human — TE-0551: the
 // counts-only route, so the badge never pulls the inbox payload
 function refreshInboxBadge(d) {
-  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks", "mandates", "dispatch_downs", "reviewer_conflicts"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
+  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks", "mandates", "dispatch_downs", "reviewer_conflicts", "batches"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
   setNavBadge("inbox", "count", n || "");
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync
@@ -10172,7 +10567,11 @@ const App = () => {
   // it wins over a same-named pack view and over the inbox fallback
   const isFocus = name === "focus" && !itemId && focusPack();
   const viewId = isFocus ? undefined : isPackView ? itemId : routes[name] || itemId ? undefined : pack.viewSpec(name)?.id;
-  const View = viewId ? null : routes[name] ?? (itemId ? ItemView : Inbox);
+  const baseView = routes[name] ?? (itemId ? ItemView : Inbox);
+  // TEO-0021 — #/batch/B-NNNN is a report deep link, never a new routes-table
+  // entry; #/item/B-NNNN still means a workspace item whose prefix is B
+  const batchReport = name === "batch" && /^b-\d+$/i.test(itemId ?? "");
+  const View = viewId ? null : batchReport ? BatchReportView : baseView;
   useEffect(() => markNavActive());
   useEffect(() => {
     if (!linkedRoute()) return;

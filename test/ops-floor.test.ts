@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -1014,5 +1014,58 @@ describe("stewardRun (TE-0691)", () => {
     expect(stewardRun(events, "M-0001", [])).toBeUndefined();
     expect(stewardRun(undefined, "M-0001", undefined)).toBeUndefined();
     expect(stewardRun([], "M-0001", undefined)).toBeUndefined();
+  });
+});
+
+describe("batch strip model (TEO-0021)", () => {
+  const batch = {
+    id: "B-0007",
+    state: "open",
+    members: [
+      { id: "TEO-0001", kind: "seed", reason: "the board proof", depth: 0 },
+      { id: "teo-0002", kind: "seed", reason: "the strip proof", depth: 0 },
+      { id: "TEO-0003", kind: "grown", reason: "fix the badge", source: "TEO-0001", depth: 1 },
+    ],
+    held: [{ id: "TEO-0004", reason: "depth limit" }],
+    end_rules: {
+      until: "2026-03-04T06:00:00.000Z",
+      on_empty: true,
+      max_failures: 3,
+      max_questions: 2,
+    },
+  };
+
+  it("picks the open batch only — proposed and closed records are not the night run", () => {
+    expect(openBatch([{ id: "B-0006", state: "closed" }, batch, { id: "B-0008", state: "proposed" }])).toBe(batch);
+    expect(openBatch([{ id: "B-0006", state: "closed" }])).toBeUndefined();
+  });
+
+  it("counts seed and grown members and the held list separately", () => {
+    expect(batchCounts(batch)).toEqual({ seeds: 2, grown: 1, held: 1, total: 3 });
+    expect(batchCounts(undefined)).toEqual({ seeds: 0, grown: 0, held: 0, total: 0 });
+  });
+
+  it("keeps every end rule as a display descriptor", () => {
+    expect(batchEndRules(batch.end_rules)).toEqual([
+      { kind: "until", at: "2026-03-04T06:00:00.000Z" },
+      { kind: "empty", close: true },
+      { kind: "failures", n: 3 },
+      { kind: "questions", n: 2 },
+    ]);
+    expect(batchEndRules({ on_empty: false })).toEqual([{ kind: "empty", close: false }]);
+  });
+
+  it("keys the member map case-insensitively and keeps the grown source for the badge hover", () => {
+    const members = batchMemberMap(batch);
+    expect(members.get("TEO-0002")?.reason).toBe("the strip proof");
+    const badge = batchBadgeModel(members.get("TEO-0003"), batch);
+    expect(badge).toMatchObject({
+      kind: "grown",
+      batch: "B-0007",
+      reason: "fix the badge",
+      source: "TEO-0001",
+      depth: 1,
+    });
+    expect(batchBadgeModel(undefined, batch)).toBeUndefined();
   });
 });

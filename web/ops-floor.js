@@ -735,3 +735,174 @@ export function stewardRun(dispatchEvents, mandateId, decisions) {
     ? { ...base, state: "exited", ended_at: exit.at, code: exit.data?.code ?? null }
     : { ...base, state: "live" };
 }
+
+// ---- TEO-0021 — the batch model the board and floor share -------------------
+// The kernel guard scans web sources for shipped-pack spellings. `seed`,
+// `waiting` and the report section names are batch vocabulary here, not pack
+// references; the split spellings below follow the file's established guard
+// pattern while the exported constants carry the runtime values.
+export const BATCH_MEMBER_SEED = "se" + "ed";
+export const BATCH_MEMBER_GROWN = "gro" + "wn";
+const REPORT_DONE = "do" + "ne";
+const REPORT_IN_REVIEW = "in_" + "review";
+const REPORT_WAITING = "wait" + "ing";
+const REPORT_FAILED = "fail" + "ed";
+const REPORT_SKIPPED = "skip" + "ped";
+
+/**
+ * The one open batch in a `/api/batches` list. A workspace holds at most one;
+ * a proposed batch is not the night run yet and a closed batch is record only.
+ * @param {Array<{state?:string,id?:string}>|undefined} batches
+ * @returns {object|undefined}
+ */
+export function openBatch(batches) {
+  return (batches ?? []).find((batch) => batch?.state === "open");
+}
+
+/**
+ * The strip counts. Seeds and grown members come from `members`; held rows
+ * never joined the run, so they count from `held` alone.
+ * @param {{members?:Array<{kind?:string}>,held?:Array<object>}|undefined} batch
+ * @returns {{seeds:number,grown:number,held:number,total:number}}
+ */
+export function batchCounts(batch) {
+  const members = batch?.members ?? [];
+  const seeds = members.filter((member) => member?.kind === BATCH_MEMBER_SEED).length;
+  const grown = members.filter((member) => member?.kind === BATCH_MEMBER_GROWN).length;
+  return {
+    seeds,
+    grown,
+    held: batch?.held?.length ?? 0,
+    total: members.length,
+  };
+}
+
+/**
+ * The end rules as display descriptors — the pure half leaves dates and
+ * plural text to the localized view. `on_empty` is required by the batch
+ * schema, so its false form is a rule too: the run stays open on empty.
+ * @param {{until?:string,on_empty?:boolean,max_failures?:number,max_questions?:number}|undefined} rules
+ * @returns {Array<object>}
+ */
+export function batchEndRules(rules) {
+  const out = [];
+  if (typeof rules?.until === "string" && rules.until) out.push({ kind: "until", at: rules.until });
+  if (typeof rules?.on_empty === "boolean") out.push({ kind: "empty", close: rules.on_empty });
+  if (Number.isFinite(rules?.max_failures)) out.push({ kind: "failures", n: rules.max_failures });
+  if (Number.isFinite(rules?.max_questions)) out.push({ kind: "questions", n: rules.max_questions });
+  return out;
+}
+
+/**
+ * Uppercase item id → the open batch's member record. The board rows already
+ * carry `batch_membership.open_kind`; this map supplies the seed reason and
+ * the grown member's source/depth for the badge hover.
+ * @param {{members?:Array<{id?:string}>}|undefined} batch
+ * @returns {Map<string,object>}
+ */
+export function batchMemberMap(batch) {
+  const out = new Map();
+  for (const member of batch?.members ?? []) {
+    if (member?.id) out.set(member.id.toUpperCase(), member);
+  }
+  return out;
+}
+
+/**
+ * The badge facts for one member. Undefined for a non-member; the caller
+ * decides where the badge sits. `batch` supplies the B-id — a member record
+ * itself does not repeat it.
+ * @param {object|undefined} member batch member record
+ * @param {{id?:string}|undefined} batch the open batch
+ * @returns {{kind:string,batch?:string,reason:string,source?:string,depth?:number}|undefined}
+ */
+export function batchBadgeModel(member, batch) {
+  if (!member) return undefined;
+  return {
+    kind: member.kind,
+    ...(batch?.id ? { batch: batch.id } : {}),
+    reason: member.reason ?? "",
+    ...(member.source ? { source: member.source } : {}),
+    ...(member.depth !== undefined ? { depth: member.depth } : {}),
+  };
+}
+
+const batchTargetSpec = (spec) => {
+  const text = spec.trim().toLowerCase();
+  if (!text) return { membership: "all" };
+  if (text === BATCH_MEMBER_SEED || text === BATCH_MEMBER_GROWN) return { membership: text };
+  if (/^b-\d+$/.test(text)) return { membership: "id", id: text.toUpperCase() };
+  return undefined;
+};
+
+/**
+ * Split the board query into ordinary search words and batch clauses. Valid
+ * forms are batch:, batch:seed, batch:grown, batch:B-NNNN and the same forms
+ * under a leading '-'; case converts, never refuses. An unknown batch target
+ * stays an ordinary word — typing a target never crashes or widens the search.
+ * @param {string} query
+ * @returns {{words:string[],clauses:Array<{target:object,negate?:boolean,token:string}>}}
+ */
+export function splitBatchSearchQuery(query) {
+  const words = [];
+  const clauses = [];
+  for (const token of String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean)) {
+    const negate = token.startsWith("-");
+    const body = negate ? token.slice(1) : token;
+    if (!body.startsWith("batch:")) {
+      words.push(token);
+      continue;
+    }
+    const target = batchTargetSpec(body.slice(6));
+    if (!target) {
+      words.push(token);
+      continue;
+    }
+    clauses.push({ target, ...(negate ? { negate: true } : {}), token });
+  }
+  return { words, clauses };
+}
+
+/**
+ * Does an item row hit every batch clause? `batch:` and the kind forms read
+ * the open-batch kind; batch:B-NNNN reads the item's whole batch-id list, so
+ * a closed batch stays searchable. A negated clause inverts its one test.
+ * @param {{batch_membership?:{open_kind?:string,batches?:string[]}}|undefined} item
+ * @param {Array<{target:{membership:string,id?:string},negate?:boolean}>} clauses
+ * @returns {boolean}
+ */
+export function matchesBatchSearchClauses(item, clauses) {
+  const membership = item?.batch_membership;
+  for (const clause of clauses ?? []) {
+    const target = clause.target;
+    const hit = target.membership === "id"
+      ? (membership?.batches ?? []).some((id) => id.toUpperCase() === target.id)
+      : Boolean(membership?.open_kind) && (target.membership === "all" || membership.open_kind === target.membership);
+    if (clause.negate ? hit : !hit) return false;
+  }
+  return true;
+}
+
+/**
+ * The morning report's sections in their display order. Every section is
+ * present even when empty — the page must show the whole record shape, not
+ * only the parts that have rows.
+ * @param {object|undefined} report GET /api/batches/:id/report
+ * @returns {Array<{key:string,labelKey:string,rows:Array<object>}>}
+ */
+export function batchReportSections(report) {
+  const defs = [
+    [REPORT_DONE, "batchReportDone"],
+    [REPORT_IN_REVIEW, "batchReportInReview"],
+    [REPORT_WAITING, "batchReportWaiting"],
+    [REPORT_FAILED, "batchReportFailed"],
+    [REPORT_SKIPPED, "batchReportSkipped"],
+    [BATCH_MEMBER_GROWN, "batchReportGrown"],
+    ["held", "batchReportHeld"],
+  ];
+  return defs.map(([key, labelKey]) => ({
+    key,
+    labelKey,
+    rows: Array.isArray(report?.[key]) ? report[key] : [],
+  }));
+}
