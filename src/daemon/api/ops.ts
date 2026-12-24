@@ -3562,6 +3562,20 @@ export class WorkspaceOps {
     return batch.members.some((member) => member.id.toUpperCase() !== want && reaches(member.id));
   }
 
+  /** TEO-0018: may the night steward approve this grown draft? */
+  batchNightGrownDraftApprovable(batch: Batch, member: BatchMember, itemId: string): boolean {
+    if (member.kind !== BATCH_KIND_GROWN) return false;
+    const item = this.index.getInsensitive(itemId);
+    if (!item || item.meta.status !== DRAFT_STATUS) return false;
+    if (
+      isProblemType(item.meta.type) ||
+      (item.meta.domains ?? []).some((domain) => isProblemType(normalizeDomain(domain)))
+    ) {
+      return true;
+    }
+    return this.batchNightDependencyOfMember(batch, item.meta.id);
+  }
+
   /**
    * TEO-0018: why the night steward may not approve this grown draft, or null
    * when it may. A #bug always counts; otherwise the draft must be inside a
@@ -3571,13 +3585,7 @@ export class WorkspaceOps {
     if (member.kind !== BATCH_KIND_GROWN) return undefined;
     const item = this.index.getInsensitive(itemId);
     if (!item || item.meta.status !== DRAFT_STATUS) return undefined;
-    if (
-      isProblemType(item.meta.type) ||
-      (item.meta.domains ?? []).some((domain) => isProblemType(normalizeDomain(domain)))
-    ) {
-      return undefined;
-    }
-    if (this.batchNightDependencyOfMember(batch, item.meta.id)) return undefined;
+    if (this.batchNightGrownDraftApprovable(batch, member, itemId)) return undefined;
     return (
       `batch ${batch.id} holds grown draft ${item.meta.id} for the human — ` +
       `only a #bug or a dependency of a member may be approved under the night steward`

@@ -30,7 +30,7 @@ import {
   WorkspaceOps,
 } from "../api/ops.js";
 import { loadMachineConfig, niceCommandAvailable, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
-import { parseTargetRef } from "../../core/address/refs.js";
+import { compareIds, parseTargetRef } from "../../core/address/refs.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, runCoderCommands, runReviewerCommands, type DispatchAgent } from "../../core/model/workspace.js";
 import type { ReviewerSelection, Tier } from "../../core/model/item.js";
@@ -68,6 +68,7 @@ import {
   BATCH_STATE_CLOSED,
   type Batch,
   type BatchCloseReason,
+  type BatchMember,
 } from "../../core/batch/batch.js";
 import {
   BATCH_NIGHT_SCOPE,
@@ -82,6 +83,7 @@ import {
   AWAIT_STATUS,
   DONE_STATUS,
   DRAFT_STATUS,
+  HOLD_STATUS,
   PROGRESS_STATUS,
   READY_STATUS,
   REVIEW_STATUS,
@@ -2656,7 +2658,22 @@ export class Dispatcher {
   private batchNightSweep(ops: WorkspaceOps): void {
     try {
       let offlineBlocks = new Map<string, string>();
+      const batches = ops.batches.list();
       const open = ops.batches.open();
+      for (const batch of batches) {
+        if (batch.state !== BATCH_STATE_CLOSED) continue;
+        const saved = batchNightSavedOf(batch);
+        if (saved && saved.phase !== "restored") this.batchNightRestore(batch, ops);
+      }
+      if (!open && this.filter.raw === BATCH_NIGHT_SCOPE) {
+        // batch: with no open batch is only ever the night's leftover —
+        // a machine down at the close still puts its own filter back when
+        // it returns, even though the shared restore is long stamped
+        const filterBack = this.batchNightLatestFilterBack(batches, this.wsr.store.machine);
+        if (filterBack !== undefined && filterBack !== BATCH_NIGHT_SCOPE && this.filter.raw !== filterBack) {
+          this.update({ filter: filterBack });
+        }
+      }
       if (open) {
         const started = this.batchNightEnsure(open, ops);
         if (started) {
@@ -2670,28 +2687,37 @@ export class Dispatcher {
           }
         }
       }
-      for (const batch of ops.batches.list()) {
-        if (batch.state !== BATCH_STATE_CLOSED) continue;
-        const saved = batchNightSavedOf(batch);
-        if (!saved) continue;
-        if (saved.phase !== "restored") {
-          this.batchNightRestore(batch, ops);
-        } else if (!open && this.filter.raw === BATCH_NIGHT_SCOPE) {
-          // batch: with no open batch is only ever the night's leftover —
-          // a machine down at the close still puts its own filter back when
-          // it returns, even though the shared restore is long stamped
-          const filterBack =
-            saved.dispatch_filters?.[this.wsr.store.machine] ?? saved.dispatch_filter;
-          if (filterBack !== BATCH_NIGHT_SCOPE && this.filter.raw !== filterBack) {
-            this.update({ filter: filterBack });
-          }
-        }
-      }
       this.batchOfflineBlocks = offlineBlocks;
     } catch (e) {
       this.batchOfflineBlocks = new Map();
       this.emit("batch_night_fail", { error: (e as Error).message });
     }
+  }
+
+  private batchNightMachineFilterValue(batch: Batch, machine: string): string | undefined {
+    const saved = batchNightSavedOf(batch);
+    if (!saved) return undefined;
+    const filters = saved.dispatch_filters;
+    if (!filters) return saved.dispatch_filter;
+    return Object.prototype.hasOwnProperty.call(filters, machine) ? filters[machine] : undefined;
+  }
+
+  private batchNightLatestFilterBack(batches: Batch[], machine: string, restoredOnly = true): string | undefined {
+    const closed = batches
+      .filter((batch) => batch.state === BATCH_STATE_CLOSED)
+      .sort((a, b) => compareIds(b.id, a.id));
+    for (const batch of closed) {
+      const saved = batchNightSavedOf(batch);
+      if (!saved || (restoredOnly && saved.phase !== "restored")) continue;
+      const value = this.batchNightMachineFilterValue(batch, machine);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  }
+
+  private batchNightPreNightFilter(ops: WorkspaceOps, machine: string): string {
+    if (this.filter.raw !== BATCH_NIGHT_SCOPE) return this.filter.raw;
+    return this.batchNightLatestFilterBack(ops.batches.list(), machine, false) ?? this.filter.raw;
   }
 
   /**
@@ -2715,26 +2741,30 @@ export class Dispatcher {
         const steward = fixed[slot];
         if (steward) stewards[slot] = { id: steward.id, scope: steward.scope };
       }
+      const preNightFilter = this.batchNightPreNightFilter(ops, machine);
       saved = {
         version: 1,
         phase: "starting",
-        dispatch_filter: this.filter.raw,
-        dispatch_filters: { [machine]: this.filter.raw },
+        dispatch_filter: preNightFilter,
+        dispatch_filters: { [machine]: preNightFilter },
         custom: { id: custom.id, scope: custom.scope, powers: [...custom.powers] },
         stewards,
         offline: {},
       };
       batch = ops.batches.saveNight(batch.id, saved as unknown as Record<string, unknown>);
-    } else if (saved.dispatch_filters?.[machine] === undefined && this.filter.raw !== BATCH_NIGHT_SCOPE) {
+    } else if (saved.dispatch_filters?.[machine] === undefined) {
       // a further machine joins the night — its own pre-night filter lands
       // on the shared record before its swap, the same crash rule as the
       // first; this must run before the active fast path's apply or the
       // machine's own value is lost under the swap
-      saved = {
-        ...saved,
-        dispatch_filters: { ...(saved.dispatch_filters ?? {}), [machine]: this.filter.raw },
-      };
-      batch = ops.batches.saveNight(batch.id, saved as unknown as Record<string, unknown>);
+      const preNightFilter = this.batchNightPreNightFilter(ops, machine);
+      if (preNightFilter !== BATCH_NIGHT_SCOPE) {
+        saved = {
+          ...saved,
+          dispatch_filters: { ...(saved.dispatch_filters ?? {}), [machine]: preNightFilter },
+        };
+        batch = ops.batches.saveNight(batch.id, saved as unknown as Record<string, unknown>);
+      }
     }
     if (saved.phase === "active") {
       // the batch record is the night state — the sweep re-asserts the swap
@@ -2847,6 +2877,32 @@ export class Dispatcher {
     }
   }
 
+  private batchNightMemberCanStillRun(batch: Batch, member: BatchMember, ops: WorkspaceOps): boolean {
+    const item = ops.index.getInsensitive(member.id);
+    if (
+      !item ||
+      item.meta.archived === true ||
+      isTerminal(item.meta.status) ||
+      item.meta.status === DONE_STATUS ||
+      item.meta.status === REVIEW_STATUS
+    ) {
+      return false;
+    }
+    if (item.meta.dispatch_blocked || item.meta.drop_request || item.paused_by) return false;
+    const powers = batchNightPowers(batch);
+    if (item.meta.status === DRAFT_STATUS) {
+      return powers.includes("approve") && ops.batchNightGrownDraftApprovable(batch, member, item.meta.id);
+    }
+    if (item.meta.status === HOLD_STATUS) return false;
+    const question = item.meta.question;
+    const humanQuestion = question !== undefined && question.to !== "peer";
+    if (item.meta.status === AWAIT_STATUS) {
+      return question !== undefined && (!humanQuestion || powers.includes("answer"));
+    }
+    if (humanQuestion && !powers.includes("answer")) return false;
+    return item.meta.status === READY_STATUS || item.meta.status === PROGRESS_STATUS;
+  }
+
   /** The first end rule the open batch crosses, in the record's own reason vocabulary. */
   private batchNightEndReason(batch: Batch, ops: WorkspaceOps): BatchCloseReason | undefined {
     if (batch.end_rules.until) {
@@ -2854,16 +2910,7 @@ export class Dispatcher {
       if (!Number.isNaN(until) && this.clock.now() >= until) return "until";
     }
     if (batch.end_rules.on_empty) {
-      const stillRuns = batch.members.some((member) => {
-        const item = ops.index.getInsensitive(member.id);
-        return (
-          item !== undefined &&
-          item.meta.archived !== true &&
-          !isTerminal(item.meta.status) &&
-          item.meta.status !== DONE_STATUS &&
-          item.meta.status !== REVIEW_STATUS
-        );
-      });
+      const stillRuns = batch.members.some((member) => this.batchNightMemberCanStillRun(batch, member, ops));
       if (!stillRuns) return "empty";
     }
     if (batch.end_rules.max_failures !== undefined) {

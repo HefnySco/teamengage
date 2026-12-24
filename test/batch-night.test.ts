@@ -53,6 +53,7 @@ interface SeedItem {
   touches?: string[];
   parent?: string;
   question?: { text: string; to?: "peer" };
+  dispatch_blocked?: { reason: string };
 }
 
 let home: string;
@@ -99,6 +100,13 @@ async function makeWs(
         ...(item.question.to ? [`  to: ${item.question.to}`] : []),
         "  asked_by: agent@test#1234",
         '  asked_at: "2026-11-23T00:00:00.000Z"',
+      );
+    }
+    if (item.dispatch_blocked) {
+      lines.push(
+        "dispatch_blocked:",
+        `  reason: ${item.dispatch_blocked.reason}`,
+        '  at: "2026-11-23T00:00:00.000Z"',
       );
     }
     lines.push("version: 1");
@@ -613,6 +621,129 @@ describe("TEO-0018 — the end rules close the batch", () => {
     expect(batch.closed_reason).toBe("empty");
   }, 20_000);
 
+  it("on_empty closes when every member is dispatch blocked", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        {
+          id: "WS-0001",
+          status: "ready",
+          dispatch_blocked: { reason: "two failed runs" },
+          touches: ["testapp: src/**"],
+        },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty closes when the only open member is a grown draft held for the human", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", touches: ["testapp: src/**"] },
+        { id: "WS-0004", status: "draft", touches: ["testapp: src/**"] },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    ops.batches.grow(batchId, { id: "WS-0004", reason: "grew in the night", source: "WS-0001" }, { session: "test", machine: "test" });
+    await setStatus(wsr, "WS-0001", "done");
+
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty stays open while a grown dependency draft can still be approved and run", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", depends_on: ["WS-0005"], touches: ["testapp: src/**"] },
+        { id: "WS-0005", status: "draft", touches: ["testapp: src/**"] },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    ops.batches.grow(batchId, { id: "WS-0005", reason: "dependency work", source: "WS-0001" }, { session: "test", machine: "test" });
+    await setStatus(wsr, "WS-0001", "done");
+
+    d.tick();
+    await sleep(150);
+    expect((await batchState(batchId)).state).toBe("open");
+  }, 20_000);
+
+  it("on_empty closes when the only member is on hold", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [{ id: "WS-0001", status: "hold", touches: ["testapp: src/**"] }],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty closes for an unanswered question when the night cannot answer", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [{ id: "WS-0001", status: "waiting", question: { text: "human input needed" }, touches: ["testapp: src/**"] }],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true }, ["approve"]);
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty stays open when the night can answer the member's question", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [{ id: "WS-0001", status: "waiting", question: { text: "human input needed" }, touches: ["testapp: src/**"] }],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001"], { on_empty: true }, ["answer"]);
+    d.tick();
+    await sleep(150);
+    expect((await batchState(batchId)).state).toBe("open");
+  }, 20_000);
+
   it("max_questions closes the batch when the members' open questions reach it", async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: true\n  filter: "*"\n`,
@@ -771,6 +902,70 @@ describe("TEO-0018 — a machine down at the close still converges back", () => 
     late.tick();
     await sleep(250);
     expect((late as unknown as { filter: { raw: string } }).filter.raw).toBe("*");
+  }, 20_000);
+
+  it("a returning machine uses the newest closed batch that saved its filter", async () => {
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", touches: ["testapp: src/**"] },
+    ]);
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const firstId = await proposeAndConfirm(["WS-0001"], { on_empty: false });
+    d.tick();
+    await sleep(150);
+    expect(await dispatchFilter()).toBe("batch:");
+    expect((await post(`/api/batches/${firstId}/close?ws=ws`, {})).status).toBe(200);
+    d.tick();
+    await sleep(150);
+    expect(await dispatchFilter()).toBe("*");
+
+    d.update({ filter: "WS-0001" });
+    const secondId = await proposeAndConfirm(["WS-0001"], { on_empty: false });
+    d.tick();
+    await sleep(150);
+    expect(await dispatchFilter()).toBe("batch:");
+    expect((await post(`/api/batches/${secondId}/close?ws=ws`, {})).status).toBe(200);
+    d.tick();
+    await sleep(150);
+    expect(await dispatchFilter()).toBe("WS-0001");
+
+    const late = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", late);
+    late.update({ filter: "batch:" });
+    late.tick();
+    await sleep(150);
+    expect((late as unknown as { filter: { raw: string } }).filter.raw).toBe("WS-0001");
+  }, 20_000);
+
+  it("a closed batch restores before a newly confirmed open batch saves its values", async () => {
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", touches: ["testapp: src/**"] },
+    ]);
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const firstId = await proposeAndConfirm(["WS-0001"], { on_empty: false });
+    d.tick();
+    await sleep(150);
+    expect(await dispatchFilter()).toBe("batch:");
+    expect((await post(`/api/batches/${firstId}/close?ws=ws`, {})).status).toBe(200);
+
+    const secondId = await proposeAndConfirm(["WS-0001"], { on_empty: false });
+    d.tick();
+    await sleep(150);
+
+    const saved = (await batchState(secondId)).saved as {
+      dispatch_filter: string;
+      dispatch_filters?: Record<string, string>;
+      custom: { scope: string };
+    };
+    expect(saved.dispatch_filter).toBe("*");
+    expect(saved.dispatch_filters?.test).toBe("*");
+    expect(saved.custom.scope).toBe("");
+    expect(await dispatchFilter()).toBe("batch:");
   }, 20_000);
 });
 
