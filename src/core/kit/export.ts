@@ -24,6 +24,7 @@ import {
   type KitConfig as KitConfigData,
   type KitUrlMapEntry,
 } from "../model/workspace.js";
+import { loadWorkspacePacks, statusSpec, typeSpec } from "../pack/load.js";
 import { scanLeakGate, type LeakHit } from "./leak-gate.js";
 
 /**
@@ -318,12 +319,30 @@ function seedItemText(title: string, touches: string, summary: string, acceptanc
   ].join("\n");
 }
 
+/**
+ * Finished work is never a seed: a status the item's own pack marks terminal
+ * keeps the item out. The pack that declares the item's type answers; an
+ * unknown type or status falls back to the primary pack and then to keeping
+ * the item — the filter only removes work a pack calls finished.
+ */
+function terminalSeedFilter(plansDir: string): (type: string, status: string) => boolean {
+  const registry = loadWorkspacePacks(plansDir);
+  const packs = [...registry.packs.values()];
+  const primary = registry.packs.get(registry.primary);
+  return (type, status) => {
+    const owner = packs.find((pack) => typeSpec(pack, type) !== undefined) ?? primary;
+    if (owner === undefined) return false;
+    return statusSpec(owner, status)?.terminal === true;
+  };
+}
+
 function exportSeedItems(
   workspace: LoadedWorkspace,
   outDir: string,
   urlMap: KitUrlMapEntry[],
 ): string[] {
   const itemsDir = join(workspace.plansDir, "items");
+  const isTerminal = terminalSeedFilter(workspace.plansDir);
   const candidates: {
     id: string;
     title: string;
@@ -342,6 +361,7 @@ function exportSeedItems(
       );
     }
     if (!parsed.meta.domains.some((domain) => normalizeDomain(domain) === "good-first")) continue;
+    if (isTerminal(parsed.meta.type, parsed.meta.status)) continue;
 
     const source = resolveSourceSync(workspace.root, parsed.meta.id, parsed.meta.source);
     const contentText = source?.text ?? parsed.raw.body;
@@ -480,13 +500,17 @@ export function exportContributorKit(
   let skills: string[] = [];
   let seedItems: string[] = [];
   let lessons: string[] = [];
+  // the manifest is exported text like every other output — its strings
+  // pass through the same url_map, or a private author/link prefix survives
+  // into kit.json and the leak gate stops the export on its own manifest
+  const mapped = (value: string): string => applyUrlMap(value, urlMap);
   const manifest: KitManifest = {
     format_version: KIT_FORMAT_VERSION,
     kit_version: settings.kitVersion,
-    title,
-    ...(settings.config.author ? { author: settings.config.author } : {}),
-    ...(settings.config.author_url ? { author_url: settings.config.author_url } : {}),
-    ...(settings.config.license ? { license: settings.config.license } : {}),
+    title: mapped(title),
+    ...(settings.config.author ? { author: mapped(settings.config.author) } : {}),
+    ...(settings.config.author_url ? { author_url: mapped(settings.config.author_url) } : {}),
+    ...(settings.config.license ? { license: mapped(settings.config.license) } : {}),
     complete: true,
     apps,
     skills,

@@ -145,6 +145,12 @@ const ALLOW: Record<string, Set<string>> = {
   "web/ops-floor.js": new Set(["review"]),
   // metrics panel column keys — wire labels on the counts view, not stored statuses
   "web/kit/counts.js": new Set(["done", "in_review"]),
+
+  // TEO-0030: the Contributor Kit export copies the workspace's file-format
+  // vocabulary — apps/ and skills/ are kernel-level workspace folders, so
+  // their spellings are kit format words that only collide with pack type ids
+  "src/core/kit/export.ts": new Set(["skill"]), // "skill" is the app-card frontmatter field the export copies verbatim
+  "src/cli/commands/kit.ts": new Set(["app", "skill"]), // user-facing count nouns in the export summary line
 };
 
 /**

@@ -48,8 +48,10 @@ copied as bytes.
 
 ### Seed items in the export
 
-An item with the `good-first` domain becomes one markdown file under `seeds/`.
-The file has this shape:
+An item with the `good-first` domain becomes one markdown file under `seeds/`,
+unless the item sits on a status its pack marks terminal — finished work is
+never a seed, because a contributor cannot pick it up. The file has this
+shape:
 
 ```markdown
 # <title>
@@ -81,7 +83,8 @@ lesson text stays as one bullet per lesson. `include_lessons: false` writes no
 Every exported text passes through `url_map`. Each entry replaces the
 `private` prefix with the `public` prefix. Longer private prefixes apply first.
 This rule covers repo URLs and every other text occurrence, including App
-bodies, skill files, seed items, domains and lessons.
+bodies, skill files, seed items, domains, lessons and the `kit.json` manifest
+strings.
 
 ### Leak gate result
 

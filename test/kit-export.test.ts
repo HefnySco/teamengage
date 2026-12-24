@@ -287,4 +287,49 @@ describe("te kit export", () => {
     expect(refused.code).toBe(2);
     expect(refused.error).toContain("output folder is not empty");
   });
+
+  it("passes the kit.json manifest strings through url_map", async () => {
+    const base = fixture();
+    const { root, home, out } = writeWorkspace(base);
+    const kitFile = join(root, "kit.yaml");
+    writeFileSync(
+      kitFile,
+      readFileSync(kitFile, "utf8").replace(
+        "author_url: https://example.com/author",
+        "author_url: git@github.com:HefnySco/prv_team",
+      ),
+    );
+
+    const result = await runExport(home, out);
+
+    expect(result.code).toBe(0);
+    const manifestText = readFileSync(join(out, "kit.json"), "utf8");
+    const manifest = JSON.parse(manifestText) as Record<string, unknown>;
+    expect(manifest.author_url).toBe("https://github.com/DroneEngage/team");
+    expect(manifestText).not.toContain("prv_");
+    expect(readFileSync(join(out, "README.md"), "utf8")).toContain(
+      "Author: [Example Author](https://github.com/DroneEngage/team)",
+    );
+  });
+
+  it("does not export an item on a terminal status as a seed", async () => {
+    const base = fixture();
+    const { root, home, out } = writeWorkspace(base);
+    const itemFile = join(root, ".teamengage", "items", "KT", "KT-0002.md");
+    writeFileSync(
+      itemFile,
+      readFileSync(itemFile, "utf8")
+        .replace("status: ready", "status: done")
+        .replace("domains: [teamengage]", "domains: [teamengage, good-first]"),
+    );
+
+    const result = await runExport(home, out);
+
+    expect(result.code).toBe(0);
+    expect(readdirSync(join(out, "seeds"))).toEqual(["open-the-example-module.md"]);
+    const manifest = JSON.parse(readFileSync(join(out, "kit.json"), "utf8")) as {
+      seed_items: string[];
+    };
+    expect(manifest.seed_items).toEqual(["seeds/open-the-example-module.md"]);
+  });
 });
