@@ -2880,7 +2880,7 @@ export class Dispatcher {
 
   private batchNightMemberCanStillRun(batch: Batch, member: BatchMember, ops: WorkspaceOps): boolean {
     const members = new Map(batch.members.map((entry) => [entry.id.toUpperCase(), entry]));
-    return this.batchNightMemberChainCanStillRun(batch, member.id, ops, members, new Set());
+    return this.batchNightMemberChainCanStillRun(batch, member.id, ops, members, new Set(), true);
   }
 
   private batchNightMemberStateCanStillRun(
@@ -2912,12 +2912,44 @@ export class Dispatcher {
     return item.meta.status === READY_STATUS || item.meta.status === PROGRESS_STATUS;
   }
 
+  /**
+   * A member met inside a dependency chain does not need a run — it needs to
+   * finish. Every status reads as in batchNightMemberStateCanStillRun except
+   * in_review: the member already ran, and only the night's accept is left.
+   */
+  private batchNightMemberStateCanStillFinish(
+    batch: Batch,
+    member: BatchMember,
+    item: IndexedItem,
+    ops: WorkspaceOps,
+  ): boolean {
+    if (item.meta.status === REVIEW_STATUS) return this.batchNightReviewCanFinish(batch, item, ops);
+    return this.batchNightMemberStateCanStillRun(batch, member, item, ops);
+  }
+
+  /**
+   * Can the night steward really accept this in_review member? The night must
+   * hold the accept power and nothing may reserve the call for the human: no
+   * human-only mark or policy, no dispatch block, no pause, no drop request
+   * and no verdict that needs the human.
+   */
+  private batchNightReviewCanFinish(batch: Batch, item: IndexedItem, ops: WorkspaceOps): boolean {
+    if (!batchNightPowers(batch).includes("accept")) return false;
+    const meta = item.meta;
+    if (meta.dispatch_blocked || meta.drop_request || item.paused_by) return false;
+    if (meta.auto_accept_off || meta.unverified_reason) return false;
+    if (meta.reviewer_selection?.kind === "human") return false;
+    if (meta.ai_review?.needs_human === true) return false;
+    return ops.dispatchPolicy(item).autonomy !== "human_only";
+  }
+
   private batchNightMemberChainCanStillRun(
     batch: Batch,
     itemId: string,
     ops: WorkspaceOps,
     members: Map<string, BatchMember>,
     visiting: Set<string>,
+    root = false,
   ): boolean {
     const item = ops.index.getInsensitive(itemId);
     if (!item) return false;
@@ -2926,7 +2958,10 @@ export class Dispatcher {
     if (!member || visiting.has(key)) return false;
     visiting.add(key);
     try {
-      if (!this.batchNightMemberStateCanStillRun(batch, member, item, ops)) return false;
+      const stateOk = root
+        ? this.batchNightMemberStateCanStillRun(batch, member, item, ops)
+        : this.batchNightMemberStateCanStillFinish(batch, member, item, ops);
+      if (!stateOk) return false;
       for (const ref of item.meta.depends_on ?? []) {
         if (!this.batchNightDependencyCanStillRun(batch, ref, ops, members, visiting)) return false;
       }

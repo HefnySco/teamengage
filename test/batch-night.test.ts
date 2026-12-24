@@ -54,6 +54,8 @@ interface SeedItem {
   parent?: string;
   question?: { text: string; to?: "peer" };
   dispatch_blocked?: { reason: string };
+  unblocks_on?: string;
+  extra?: string[];
 }
 
 let home: string;
@@ -109,6 +111,8 @@ async function makeWs(
         '  at: "2026-11-23T00:00:00.000Z"',
       );
     }
+    if (item.unblocks_on) lines.push(`unblocks_on: ${item.unblocks_on}`);
+    if (item.extra) lines.push(...item.extra);
     lines.push("version: 1");
     writeFileSync(
       join(plans, "items", "WS", `${item.id}.md`),
@@ -704,6 +708,99 @@ describe("TEO-0018 — the end rules close the batch", () => {
     ctx.dispatchers?.set("ws", d);
 
     const batchId = await proposeAndConfirm(["WS-0001", "WS-0002"], { on_empty: true });
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty stays open when a ready member's key-task dependency is in review and the night can accept", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", depends_on: ["WS-0002"], touches: ["testapp: src/**"] },
+        { id: "WS-0002", status: "ready", unblocks_on: "done", touches: ["testapp: src/**"] },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001", "WS-0002"], { on_empty: true }, ["answer", "approve", "accept"]);
+    d.tick();
+    await sleep(150);
+    // both members ready — the key task can still run, so the batch stays open
+    expect((await batchState(batchId)).state).toBe("open");
+
+    // the key task lands in review; the dependent still waits for its acceptance.
+    // the night holds the accept power and nothing on the item reserves the call
+    // for the human, so the steward can finish it and the dependent can still run
+    await setStatus(wsr, "WS-0002", "in_review");
+    d.tick();
+    await sleep(150);
+    expect((await batchState(batchId)).state).toBe("open");
+  }, 20_000);
+
+  it("on_empty closes when a ready member's key-task dependency is in review and the night cannot accept", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", depends_on: ["WS-0002"], touches: ["testapp: src/**"] },
+        { id: "WS-0002", status: "ready", unblocks_on: "done", touches: ["testapp: src/**"] },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001", "WS-0002"], { on_empty: true }, ["answer", "approve"]);
+    d.tick();
+    await sleep(150);
+    expect((await batchState(batchId)).state).toBe("open");
+
+    // without the accept power the in-review key task cannot finish in the
+    // night, so the dependent can never start and the batch closes empty
+    await setStatus(wsr, "WS-0002", "in_review");
+    d.tick();
+    await sleep(150);
+    const batch = await batchState(batchId);
+    expect(batch.state).toBe("closed");
+    expect(batch.closed_reason).toBe("empty");
+  }, 20_000);
+
+  it("on_empty closes when the in-review key task's verdict needs the human although the night can accept", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [
+        { id: "WS-0001", status: "ready", depends_on: ["WS-0002"], touches: ["testapp: src/**"] },
+        {
+          id: "WS-0002",
+          status: "ready",
+          unblocks_on: "done",
+          touches: ["testapp: src/**"],
+          extra: [
+            "ai_review:",
+            "  verdict: ok",
+            "  reviewed_by: reviewer@test#1234",
+            '  reviewed_at: "2026-11-23T00:00:00.000Z"',
+            "  needs_human: true",
+          ],
+        },
+      ],
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const batchId = await proposeAndConfirm(["WS-0001", "WS-0002"], { on_empty: true }, ["answer", "approve", "accept"]);
+    d.tick();
+    await sleep(150);
+    expect((await batchState(batchId)).state).toBe("open");
+
+    // the accept power does not help — the review reserves the call for the
+    // human, so the key task cannot finish in the night and the batch closes
+    await setStatus(wsr, "WS-0002", "in_review");
     d.tick();
     await sleep(150);
     const batch = await batchState(batchId);
