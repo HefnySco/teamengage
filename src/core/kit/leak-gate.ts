@@ -2,22 +2,22 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import YAML from "yaml";
 import { scanSecrets } from "../files/secrets.js";
+import { loadMachines } from "../ops/machine.js";
 
 /**
  * Contributor Kit leak gate (TEO-0029): a deterministic local scan of a
  * folder before it becomes public. It never calls the network and it never
  * prints the matched value — a hit names only file, line and rule.
  *
- * `kit.yaml` and `machines/` are reference inputs when the scanned folder is
- * also the workspace. They define what is private; their own copies are not
- * scan hits. `te kit export` can pass a separate workspaceDir, so an exported
- * copy that wrongly contains those paths is still scanned.
+ * `kit.yaml` and `machines/` are reference inputs only when the caller
+ * explicitly passes the scanned folder as workspaceDir. Otherwise they are
+ * scan content too, so an export cannot hide a copied machine file there.
  */
 
 export interface LeakHit {
   /** folder-relative file path, with forward slashes */
   file: string;
-  /** 1-based line number */
+  /** 1-based line number; 0 when the path itself matched */
   line: number;
   /** the rule that matched: ipv4, local_host, home_path, email, github_token, … */
   rule: string;
@@ -26,6 +26,8 @@ export interface LeakHit {
 export interface LeakGateOptions {
   /** workspace that supplies kit.yaml and machines/ — defaults to the scanned folder */
   workspaceDir?: string;
+  /** TeamEngage home for the machine merge — tests pass a fixture home */
+  home?: string;
 }
 
 interface ReferenceData {
@@ -34,17 +36,27 @@ interface ReferenceData {
   machineHosts: string[];
 }
 
+interface ScanEntry {
+  path: string;
+  file: string;
+  directory: boolean;
+}
+
 const LINE_SPLIT = /\r\n|\r|\n|\u2028|\u2029/;
 const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 const LOCAL_HOST = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+local\b/gi;
 const HOME_PATH = /\/(?:home|Users)\/[A-Za-z0-9._-]+/g;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const TOKEN_CHAR = "A-Za-z0-9._-";
 
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A private machine name is a token; dots, underscores and hyphens continue the token. */
 const tokenRegex = (text: string): RegExp =>
-  new RegExp(`(?<![A-Za-z0-9._-])${escaped(text)}(?![A-Za-z0-9._-])`, "gi");
+  new RegExp(
+    `(?<![${TOKEN_CHAR}])${escaped(text)}(?=\\.(?![${TOKEN_CHAR}])|(?![${TOKEN_CHAR}]))`,
+    "gi",
+  );
 
 function documentationIpv4(ip: string): boolean {
   const parts = ip.split(".").map((part) => Number(part));
@@ -62,61 +74,67 @@ function validIpv4(ip: string): boolean {
   );
 }
 
+function errorLine(error: unknown): string {
+  return (error as Error).message.split("\n")[0];
+}
+
 function readKitPrivateMarkers(workspaceDir: string): string[] {
   const file = join(workspaceDir, "kit.yaml");
   if (!existsSync(file)) return [];
+  let parsed: unknown;
   try {
-    const parsed = YAML.parse(readFileSync(file, "utf8")) as { private_markers?: unknown } | null;
-    if (!Array.isArray(parsed?.private_markers)) return [];
-    return parsed.private_markers.filter(
-      (marker): marker is string => typeof marker === "string" && marker.trim().length > 0,
-    );
-  } catch {
-    return [];
+    parsed = YAML.parse(readFileSync(file, "utf8")) as unknown;
+  } catch (error) {
+    throw new Error(`kit.yaml: invalid YAML: ${errorLine(error)}`);
   }
+  if (parsed === null || parsed === undefined) return [];
+  if (typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("kit.yaml: expected a mapping");
+  }
+  const markers = (parsed as { private_markers?: unknown }).private_markers;
+  if (markers === undefined) return [];
+  if (!Array.isArray(markers)) {
+    throw new Error("kit.yaml: private_markers must be a list of strings");
+  }
+  const out: string[] = [];
+  for (const marker of markers) {
+    if (typeof marker !== "string" || marker.trim().length === 0) {
+      throw new Error("kit.yaml: private_markers must be a list of strings");
+    }
+    out.push(marker.trim());
+  }
+  return out;
 }
 
-function frontmatter(text: string): unknown {
-  const start = /^---\r?\n/.exec(text);
-  if (!start) return undefined;
-  const rest = text.slice(start[0].length);
-  const end = /^---[ \t]*(?:\r?\n|$)/m.exec(rest);
-  if (!end) return undefined;
-  return YAML.parse(rest.slice(0, end.index)) ?? {};
-}
+function machineFileParts(
+  workspaceDir: string,
+  home?: string,
+): { ids: Set<string>; hosts: Set<string> } {
+  let loaded: ReturnType<typeof loadMachines>;
+  try {
+    loaded = loadMachines(workspaceDir, home === undefined ? {} : { home });
+  } catch (error) {
+    throw new Error(`machines: ${errorLine(error)}`);
+  }
+  const errors = loaded.flatMap((entry) => (entry.error ? [`${entry.file}: ${entry.error}`] : []));
+  if (errors.length) throw new Error(errors.join("; "));
 
-function machineFileParts(workspaceDir: string): { ids: Set<string>; hosts: Set<string> } {
   const ids = new Set<string>();
   const hosts = new Set<string>();
-  const dir = join(workspaceDir, "machines");
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) return { ids, hosts };
-  const names = readdirSync(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  for (const name of names) {
-    const isDocument = name.endsWith(".machine.md");
-    const isLocal = name.endsWith(".machine.local");
-    if (!isDocument && !isLocal) continue;
-    const fileId = name.slice(0, -(isDocument ? ".machine.md" : ".machine.local").length);
-    if (fileId) ids.add(fileId);
-    try {
-      const text = readFileSync(join(dir, name), "utf8");
-      const meta = (isLocal ? YAML.parse(text) : frontmatter(text)) as
-        { id?: unknown; host?: unknown; hostnames?: unknown } | null | undefined;
-      if (typeof meta?.id === "string" && meta.id.trim()) ids.add(meta.id.trim());
-      if (typeof meta?.host === "string" && meta.host.trim()) hosts.add(meta.host.trim());
-      if (Array.isArray(meta?.hostnames)) {
-        for (const host of meta.hostnames) {
-          if (typeof host === "string" && host.trim()) hosts.add(host.trim());
-        }
-      }
-    } catch {
-      // the file name still contributes the machine id when the yaml cannot parse
+  for (const entry of loaded) {
+    if (!entry.machine) continue;
+    ids.add(entry.machine.id);
+    if (entry.machine.host?.trim()) hosts.add(entry.machine.host.trim());
+    if (entry.machine.ip?.trim()) hosts.add(entry.machine.ip.trim());
+    for (const host of entry.machine.hostnames) {
+      if (host.trim()) hosts.add(host.trim());
     }
   }
   return { ids, hosts };
 }
 
-function referenceData(workspaceDir: string): ReferenceData {
-  const machines = machineFileParts(workspaceDir);
+function referenceData(workspaceDir: string, home?: string): ReferenceData {
+  const machines = machineFileParts(workspaceDir, home);
   return {
     privateMarkers: readKitPrivateMarkers(workspaceDir),
     machineIds: [...machines.ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -124,8 +142,8 @@ function referenceData(workspaceDir: string): ReferenceData {
   };
 }
 
-function listFiles(root: string): string[] {
-  const out: string[] = [];
+function listEntries(root: string): ScanEntry[] {
+  const out: ScanEntry[] = [];
   const walk = (dir: string): void => {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
@@ -133,8 +151,13 @@ function listFiles(root: string): string[] {
     for (const entry of entries) {
       if (entry.name === ".git" && entry.isDirectory()) continue;
       const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.isFile()) out.push(path);
+      const file = relative(root, path).split(sep).join("/");
+      if (entry.isDirectory()) {
+        out.push({ path, file, directory: true });
+        walk(path);
+      } else if (entry.isFile()) {
+        out.push({ path, file, directory: false });
+      }
     }
   };
   walk(root);
@@ -149,7 +172,11 @@ function readTextFile(file: string): string | undefined {
 }
 
 function isReferenceInput(relativeFile: string): boolean {
-  return relativeFile === "kit.yaml" || relativeFile.startsWith("machines/");
+  return (
+    relativeFile === "kit.yaml" ||
+    relativeFile === "machines" ||
+    relativeFile.startsWith("machines/")
+  );
 }
 
 function addHit(hits: LeakHit[], seen: Set<string>, hit: LeakHit): void {
@@ -177,6 +204,74 @@ function addRegexHits(
   }
 }
 
+function addTokenHits(
+  hits: LeakHit[],
+  seen: Set<string>,
+  file: string,
+  lineNumber: number,
+  text: string,
+  reference: ReferenceData,
+  machineIdRegexes: RegExp[],
+  machineHostRegexes: RegExp[],
+): void {
+  const lower = text.toLowerCase();
+  for (const marker of reference.privateMarkers) {
+    if (lower.includes(marker.toLowerCase())) {
+      addHit(hits, seen, { file, line: lineNumber, rule: "private_marker" });
+      break;
+    }
+  }
+  for (const regex of machineIdRegexes) {
+    regex.lastIndex = 0;
+    if (regex.test(text)) {
+      addHit(hits, seen, { file, line: lineNumber, rule: "machine_id" });
+      break;
+    }
+  }
+  for (const regex of machineHostRegexes) {
+    regex.lastIndex = 0;
+    if (regex.test(text)) {
+      addHit(hits, seen, { file, line: lineNumber, rule: "machine_host" });
+      break;
+    }
+  }
+}
+
+function pathTokenMatch(path: string, names: string[]): boolean {
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  for (const segment of path.toLowerCase().split("/")) {
+    let end = segment.length;
+    while (end > 0) {
+      if (wanted.has(segment.slice(0, end))) return true;
+      const dot = segment.lastIndexOf(".", end - 1);
+      if (dot <= 0) break;
+      end = dot;
+    }
+  }
+  return false;
+}
+
+function addPathTokenHits(
+  hits: LeakHit[],
+  seen: Set<string>,
+  file: string,
+  reference: ReferenceData,
+): void {
+  const lower = file.toLowerCase();
+  for (const marker of reference.privateMarkers) {
+    if (lower.includes(marker.toLowerCase())) {
+      addHit(hits, seen, { file, line: 0, rule: "private_marker" });
+      break;
+    }
+  }
+  if (pathTokenMatch(file, reference.machineIds)) {
+    addHit(hits, seen, { file, line: 0, rule: "machine_id" });
+  }
+  if (pathTokenMatch(file, reference.machineHosts)) {
+    addHit(hits, seen, { file, line: 0, rule: "machine_host" });
+  }
+}
+
 function scanLine(
   hits: LeakHit[],
   seen: Set<string>,
@@ -199,27 +294,7 @@ function scanLine(
     addHit(hits, seen, { file, line: lineNumber, rule: secret.kind });
   }
 
-  const lower = line.toLowerCase();
-  for (const marker of reference.privateMarkers) {
-    if (lower.includes(marker.toLowerCase())) {
-      addHit(hits, seen, { file, line: lineNumber, rule: "private_marker" });
-      break;
-    }
-  }
-  for (const regex of machineIdRegexes) {
-    regex.lastIndex = 0;
-    if (regex.test(line)) {
-      addHit(hits, seen, { file, line: lineNumber, rule: "machine_id" });
-      break;
-    }
-  }
-  for (const regex of machineHostRegexes) {
-    regex.lastIndex = 0;
-    if (regex.test(line)) {
-      addHit(hits, seen, { file, line: lineNumber, rule: "machine_host" });
-      break;
-    }
-  }
+  addTokenHits(hits, seen, file, lineNumber, line, reference, machineIdRegexes, machineHostRegexes);
 }
 
 /** Scan a folder for private strings. The result is sorted and duplicate file:line:rule hits are removed. */
@@ -229,21 +304,31 @@ export function scanLeakGate(folder: string, options: LeakGateOptions = {}): Lea
     throw new Error(`not a folder: ${folder}`);
   }
   const workspaceDir = resolve(options.workspaceDir ?? root);
-  const reference = referenceData(workspaceDir);
+  const reference = referenceData(workspaceDir, options.home);
   const machineIdRegexes = reference.machineIds.map(tokenRegex);
   const machineHostRegexes = reference.machineHosts.map(tokenRegex);
-  const referenceIsScanRoot = workspaceDir === root;
+  const referenceIsScanRoot = options.workspaceDir !== undefined && workspaceDir === root;
   const hits: LeakHit[] = [];
   const seen = new Set<string>();
 
-  for (const path of listFiles(root)) {
-    const file = relative(root, path).split(sep).join("/");
-    if (referenceIsScanRoot && isReferenceInput(file)) continue;
-    const text = readTextFile(path);
+  for (const entry of listEntries(root)) {
+    if (referenceIsScanRoot && isReferenceInput(entry.file)) continue;
+    addPathTokenHits(hits, seen, entry.file, reference);
+    if (entry.directory) continue;
+    const text = readTextFile(entry.path);
     if (text === undefined) continue;
     const lines = text.split(LINE_SPLIT);
     for (const [index, line] of lines.entries()) {
-      scanLine(hits, seen, file, index + 1, line, reference, machineIdRegexes, machineHostRegexes);
+      scanLine(
+        hits,
+        seen,
+        entry.file,
+        index + 1,
+        line,
+        reference,
+        machineIdRegexes,
+        machineHostRegexes,
+      );
     }
   }
 

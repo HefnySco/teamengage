@@ -7,10 +7,11 @@ import { scanLeakGate } from "../../core/kit/leak-gate.js";
  * scans a folder with the leak gate and never starts the daemon or calls the
  * network.
  */
-export async function kitCmd(args: string[], _home?: string): Promise<number> {
+export async function kitCmd(args: string[], home?: string): Promise<number> {
   const [sub, ...rest] = args;
+  const usage = "usage: te kit check <dir> [--workspace <dir>]\n";
   if (sub !== "check") {
-    process.stderr.write("usage: te kit check <dir> [--workspace <dir>]\n");
+    process.stderr.write(usage);
     return 2;
   }
   const positional: string[] = [];
@@ -18,16 +19,24 @@ export async function kitCmd(args: string[], _home?: string): Promise<number> {
   let workspaceFlag = false;
   for (let index = 0; index < rest.length; index++) {
     if (rest[index] === "--workspace") {
+      if (workspaceFlag) {
+        process.stderr.write(usage);
+        return 2;
+      }
       workspaceFlag = true;
       workspace = rest[index + 1];
       index++;
-    } else if (!rest[index].startsWith("--")) {
+    } else if (rest[index].startsWith("--")) {
+      process.stderr.write(`te kit check: unknown option: ${rest[index]}\n`);
+      process.stderr.write(usage);
+      return 2;
+    } else {
       positional.push(rest[index]);
     }
   }
   const dir = positional[0];
-  if (!dir || (workspaceFlag && !workspace)) {
-    process.stderr.write("usage: te kit check <dir> [--workspace <dir>]\n");
+  if (!dir || positional.length !== 1 || (workspaceFlag && !workspace)) {
+    process.stderr.write(usage);
     return 2;
   }
   const abs = resolve(dir);
@@ -47,7 +56,10 @@ export async function kitCmd(args: string[], _home?: string): Promise<number> {
     }
   }
   try {
-    const hits = scanLeakGate(abs, { workspaceDir: workspaceAbs });
+    const hits = scanLeakGate(abs, {
+      workspaceDir: workspaceAbs,
+      ...(home === undefined ? {} : { home }),
+    });
     for (const hit of hits) {
       process.stdout.write(`${hit.file}:${hit.line}:${hit.rule}\n`);
     }
