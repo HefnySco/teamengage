@@ -1,9 +1,136 @@
 # Contributor Kit
 
 This document is the design contract for the Contributor Kit. It starts with
-the upstream flow study from TEO-0033. Later Contributor Kit tasks extend it
-with the export, import and update formats. This document changes no runtime
-path.
+the export format from TEO-0030. The upstream flow study from TEO-0033 follows.
+Later Contributor Kit tasks extend this document with the import and update
+formats. This document changes no runtime path.
+
+## Export
+
+`te kit export --ws <workspace> --out <dir>` writes the public copy of a
+registered workspace. The command is local. It does not start the daemon, call
+the network, run git or change the source workspace. The output path must not
+exist, or it must be an empty folder. The command writes only inside that
+folder.
+
+The output is an allowlist. Everything not named here stays out.
+
+| Output path | Content |
+|---|---|
+| `README.md` | The kit title, the author line, the license line when set, the import command and the badge when `badge` is true. |
+| `kit.json` | The machine-readable manifest. See the field table below. |
+| `AGENTS.md` | The generated TeamEngage agent protocol. |
+| `domains.yaml` | A YAML mapping with one top-level `domains:` key. Its value is the workspace domain vocabulary. |
+| `apps/<id>.app.md` | One card for each App with `public: true`. |
+| `skills/<name>/` | One folder for each workspace skill with `public: true` in `SKILL.md` frontmatter. |
+| `seeds/<title-slug>.md` | One seed item for each item with the `good-first` domain. |
+| `lessons/<domain>.md` | Live lessons, only when `include_lessons` is true. |
+| `INCOMPLETE` | A marker written only when the export stops before a clean leak-gate result. |
+
+### App cards in the export
+
+An exported App card keeps only these frontmatter fields: `id`, `title`,
+`kind`, `status`, `domains`, `build`, `run`, `aliases`, `skill` and `repo`.
+The `repo` value is `public_repo` when present, otherwise `repo`. The export
+does not copy `public`, `public_repo`, `owner`, `cwd`, `links`, `uses`,
+`machines`, deploy-target fields or other private fields. It also removes the
+managed `<!-- apps-from-repos:begin -->` to `<!-- apps-from-repos:end -->`
+block and the `<!-- apps-from-repos-state: ... -->` line. Other markdown
+sections stay.
+
+### Skills in the export
+
+The export copies the public skill folder. When `SKILL.public.md` exists, its
+text becomes the exported `SKILL.md`. The private `SKILL.md` and the
+`SKILL.public.md` name do not appear in the output. Other files in the skill
+folder are copied. Text files pass through the URL map. Binary files are
+copied as bytes.
+
+### Seed items in the export
+
+An item with the `good-first` domain becomes one markdown file under `seeds/`.
+The file has this shape:
+
+```markdown
+# <title>
+
+**Touches:** <touches>
+
+## Summary
+<summary>
+
+## Acceptance
+<acceptance>
+```
+
+The export copies no `te:` line, item id, status, dependency, claim, event,
+log, note, thought, artifact, check or review field. When a part is absent in
+the source item, its exported section is empty. The export does not invent a
+replacement.
+
+### Lessons in the export
+
+`include_lessons: true` copies live lesson text only. A correction is folded
+into its target. A retired lesson stays out. The export removes the date,
+session, machine, item reference, record trailer and memory selector. The
+lesson text stays as one bullet per lesson. `include_lessons: false` writes no
+`lessons/` folder.
+
+### URL mapping
+
+Every exported text passes through `url_map`. Each entry replaces the
+`private` prefix with the `public` prefix. Longer private prefixes apply first.
+This rule covers repo URLs and every other text occurrence, including App
+bodies, skill files, seed items, domains and lessons.
+
+### Leak gate result
+
+After the export writes the folder, it scans the folder with the same leak
+gate as `te kit check`. The source workspace supplies `private_markers` and
+the machine names. The scan treats a copied `kit.yaml` or `machines/` file as
+content, not as a reference input.
+
+A hit changes nothing in the source workspace. The command prints each hit as
+`<file>:<line>:<rule>`, writes `INCOMPLETE`, writes `"complete": false` in
+`kit.json` and exits 1. The output stays on disk for inspection. A clean scan
+writes no `INCOMPLETE` file, keeps `"complete": true` and exits 0. A usage or
+export error exits 2.
+
+### `kit.yaml` fields
+
+`kit.yaml` stays in the private workspace. It is not copied into the export.
+
+| Field | Type | Default | Use |
+|---|---|---|---|
+| `title` | string | workspace name | Public kit title in `README.md` and `kit.json`. |
+| `author` | string | none | Author name in `README.md` and `kit.json`. |
+| `author_url` | string | none | Link target for the author line; copied to `kit.json`. |
+| `license` | string | none | License line in `README.md`; copied to `kit.json`. |
+| `badge` | boolean | `false` | When true, `README.md` carries the `Built with TeamEngage` badge. |
+| `kit_version` | positive integer | `1` | Owner-controlled kit revision. Increase it when the public kit changes. |
+| `url_map` | list of mappings | `[]` | Private URL prefix to public URL prefix replacements. Each entry has `private` and `public` strings. |
+| `include_lessons` | boolean | `false` | When true, live lesson text is exported. |
+| `private_markers` | list of strings | `[]` | Private-name prefixes the leak gate must find. |
+
+Unknown keys pass through the workspace validator, but the export uses only
+the fields in this table.
+
+### `kit.json` fields
+
+| Field | Type | Use |
+|---|---|---|
+| `format_version` | integer | The export format version. The current value is `1`. |
+| `kit_version` | positive integer | The owner-controlled kit revision from `kit.yaml`, or `1`. |
+| `title` | string | The public kit title. |
+| `author` | string, optional | The author name. Absent when `kit.yaml` does not set it. |
+| `author_url` | string, optional | The author link. Absent when `kit.yaml` does not set it. |
+| `license` | string, optional | The license name. Absent when `kit.yaml` does not set it. |
+| `complete` | boolean | `false` when the leak gate reported hits or no clean scan completed. |
+| `apps` | list of strings | Exported App card paths. |
+| `skills` | list of strings | Exported skill folder paths. |
+| `seed_items` | list of strings | Exported seed item paths. |
+| `domains` | string | The domain vocabulary file path. The current value is `domains.yaml`. |
+| `lessons` | list of strings | Exported lesson file paths. Empty when lessons are off or absent. |
 
 ## Contributions back to the owner
 

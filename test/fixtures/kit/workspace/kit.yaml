@@ -1,0 +1,12 @@
+title: Public Robotics Kit
+author: Example Author
+author_url: https://example.com/author
+license: MIT
+badge: true
+kit_version: 7
+url_map:
+  - private: git@github.com:HefnySco/prv_
+    public: https://github.com/DroneEngage/
+include_lessons: false
+private_markers:
+  - prv_

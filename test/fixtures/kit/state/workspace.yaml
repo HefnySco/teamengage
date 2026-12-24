@@ -1,0 +1,12 @@
+name: kit-fixture
+prefix: KT
+plans: .teamengage
+mode: overlay
+commit: false
+packs: [teamengage, apps]
+domains:
+  good-first:
+    description: Public seed task
+    color: "#2a7"
+  teamengage:
+    description: TeamEngage tool

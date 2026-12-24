@@ -188,6 +188,7 @@ const USAGE_ALL = `te — every command
   verify <ID> [--ws w] [--json]               run the item's ## Checks and print pass/fail per check
   kit check <dir> [--workspace <dir>]   scan a folder for secrets and private names; exit 1 on a hit;
                          pass --workspace <same dir> for a workspace self-scan
+  kit export --ws <workspace> --out <dir>   write the public Contributor Kit copy; exit 1 on a leak hit
   status [--json]
   metrics [--plan <ID>] [--json]  scorecards derived from the event log
   digest [--since 24h]            finished / stuck / waits-for-you since your last action
