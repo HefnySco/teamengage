@@ -207,10 +207,10 @@ describe("board batch wiring (TEO-0021)", () => {
     expect(appSrc).toContain("boardBatchBadge(byIdMap.get(hit.id) ?? { id: hit.id }, batchMembers, batch)");
   });
 
-  it("fetches the open batch for the strip and renders it immediately before the stewards", () => {
+  it("fetches the open batch for the strip and renders it immediately before the steward state strip", () => {
     expect(appSrc).toContain('useApi("/api/batches")');
     const stripAt = appSrc.indexOf("<${BatchStrip} batch=${batch}");
-    const stewardsAt = appSrc.indexOf("<${FixedStewards}");
+    const stewardsAt = appSrc.indexOf("<${StewardStateStrip}");
     expect(stripAt).toBeGreaterThan(-1);
     expect(stewardsAt).toBeGreaterThan(stripAt);
     expect(appSrc).toContain("batchCounts(batch)");
