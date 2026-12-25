@@ -3419,6 +3419,36 @@ describe("shared lessons per domain (GL-0322)", () => {
     }
   });
 
+  it("item dispatch push accepts the Send-to-team now field and unpush clears the flag (TEO-0025)", async () => {
+    const wsr = ctx.workspaces.get("ws")!;
+    const { ids } = await wsr.store.createItems(
+      [{ type: "task", title: "send-team-push" }],
+      { kind: "human", session: "human", machine: "test" },
+    );
+    const itemId = ids[0];
+    const ops = new WorkspaceOps(wsr, ctx.sessions, undefined, home);
+    await ops.approve(itemId);
+    const post = (action: "dispatch_push" | "dispatch_unpush", body?: unknown, headers: Record<string, string> = {}) =>
+      api(`/api/items/${encodeURIComponent(itemId)}/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+
+    expect((await post("dispatch_push", {}, { "x-te-session": "agent-x" })).status).toBe(403);
+    expect((await post("dispatch_push", { now: "yes" })).status).toBe(400);
+
+    const refused = await post("dispatch_push", { now: true });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { message?: string }).message ?? "").toContain("cannot start now");
+    expect(wsr.store.idx.get(itemId)!.meta.dispatch_push).toBeUndefined();
+
+    expect((await post("dispatch_push", { now: false })).status).toBe(200);
+    expect(wsr.store.idx.get(itemId)!.meta.dispatch_push).toBeDefined();
+    expect((await post("dispatch_unpush", {})).status).toBe(200);
+    expect(wsr.store.idx.get(itemId)!.meta.dispatch_push).toBeUndefined();
+  });
+
   it("dispatch forced levers: pause/block/unblock/reset work for the human, 403 for agents (TE-0209)", async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;

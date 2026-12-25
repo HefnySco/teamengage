@@ -58,6 +58,99 @@ export const actionControls = (actions, reviewRunning = false, groups = []) => {
     .sort((x, y) => groupIndex(x.h, groups) - groupIndex(y.h, groups));
 };
 
+const FILTER_WORDS = /[\s,]+/;
+
+export const filterIdMatch = (token, id) =>
+  Boolean(id) &&
+  !token.startsWith("-") &&
+  !token.startsWith("#") &&
+  !/^(plan|in):/i.test(token) &&
+  token.split(":")[0].toUpperCase() === id.toUpperCase();
+
+const planOpener = (token) => {
+  const body = token.startsWith("-") ? token.slice(1).toLowerCase() : token.toLowerCase();
+  return body === "plan" || body === "plan:" || body === "in:";
+};
+
+const filterWords = (raw) => {
+  const words = (raw ?? "").split(FILTER_WORDS).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (planOpener(word)) {
+      out.push({ text: word, scoped: true });
+      if (i + 1 < words.length) out.push({ text: words[++i], scoped: true });
+    } else {
+      out.push({ text: word, scoped: /^(?:-)?(?:plan|in):/i.test(word) });
+    }
+  }
+  return out;
+};
+
+export const filterHasId = (raw, id) =>
+  filterWords(raw).some(({ text, scoped }) => !scoped && filterIdMatch(text, id));
+
+export const filterWithoutId = (raw, id) =>
+  filterWords(raw)
+    .filter(({ text, scoped }) => scoped || !filterIdMatch(text, id))
+    .map(({ text }) => text)
+    .join(", ");
+
+export const filterWithId = (raw, id) => {
+  if (filterHasId(raw, id)) return raw ?? "";
+  return [(raw ?? "").replace(/[\s,]+$/, ""), id].filter(Boolean).join(", ");
+};
+
+export const batchMemberOf = (batch, id) =>
+  (batch?.members ?? []).find((member) => member?.id?.toUpperCase() === id?.toUpperCase());
+
+export const sendTeamModel = ({ id, dispatchPush, filter, batch, terminal = false, canSend = true, onceBlocked = false }) => {
+  const pushed = Boolean(dispatchPush);
+  const scoped = filterHasId(filter, id);
+  const member = batchMemberOf(batch, id);
+  const batchId = member ? batch?.id : undefined;
+  const base = { pushed, scoped, member, batchId };
+  const state = pushed
+    ? { ...base, kind: "once", text: "queued once", undo: { kind: "once", action: "unpush" } }
+    : member
+      ? {
+          ...base,
+          kind: "batch",
+          text: `in batch ${batchId}`,
+          undo: { kind: "batch", action: "remove_batch", batch: batchId },
+        }
+      : scoped
+        ? {
+            ...base,
+            kind: "scope",
+            text: "in scope",
+            cleanup: terminal,
+            undo: { kind: "scope", action: "remove_scope" },
+          }
+        : { ...base, kind: "none", text: "", undo: null };
+  const choice = (kind, active, missing, blocked = false) => ({
+    kind,
+    active,
+    disabled: !canSend || terminal || active || missing === true || blocked,
+    reason: active ? "current" : terminal ? "terminal" : !canSend || blocked ? "unavailable" : missing === true ? "missing" : "",
+  });
+  return {
+    state,
+    choices: [
+      choice("once", pushed, false, onceBlocked),
+      choice("scope", scoped),
+      choice("batch", Boolean(member), !batch),
+    ],
+    canSend,
+    terminal,
+  };
+};
+
+export const sendTeamUndo = (state) => state?.undo ?? null;
+
+export const sendTeamVisible = (model, canSend = model?.canSend) =>
+  Boolean(canSend || (model?.state?.kind ?? "none") !== "none");
+
 /**
  * TE-0659 — the controls a list row draws: the same {a, h} pairs the item
  * bar gets, minus every refused entry — a row never shows a disabled
