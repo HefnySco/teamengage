@@ -2957,7 +2957,9 @@ button.of-spowchip:disabled { cursor: default; }
 .of-sapplymsg { font-size: 11px; padding: 5px 7px; border-radius: 7px; overflow-wrap: anywhere; }
 .of-sapply-ok { border: 1px solid color-mix(in srgb, var(--bs-success) 45%, transparent); background: var(--bs-success-bg-subtle); }
 .of-sapply-refused { border: 1px solid color-mix(in srgb, var(--bs-danger) 45%, transparent); background: var(--bs-danger-bg-subtle); }
-.of-srefitems { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.of-srefgroups { display: grid; gap: 4px; margin-top: 4px; }
+.of-srefgroup { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.of-srefitems { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .of-srefitems span { padding: 0 5px; border-radius: 999px; border: 1px solid currentColor; font: 600 10px/1.5 var(--bs-font-monospace); }
 .of-scard-actions { display: flex; align-items: center; gap: 6px; margin-top: auto; }
 .of-snolog { font-size: 10px; color: var(--of-faint); }

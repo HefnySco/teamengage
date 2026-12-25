@@ -97,17 +97,22 @@ describe("mandate desk after the fixed-steward tab move (TEO-0024)", () => {
     expect(stewards).toContain('tkf("stewardsCount"');
   });
 
-  it("Apply calls the fixed steward amend route only for a changed filter and renders moves or the refusal item list", () => {
+  it("Apply calls the fixed steward amend route only for a changed filter and caps a long refusal list", () => {
     expect(fixedCard).toContain("const canApply = Boolean(row.id && !busy && scopeDirty);");
     expect(fixedCard).toContain('if (canApply) void amend({ scope: scopeDraft }, "stewardApplyDone");');
     expect(fixedCard).toContain('if (canApplyPowers) void amend({ powers: chosenPowers }, "stewardPowersApplyDone");');
     expect(fixedCard).toContain("/api/mandates/${row.id}/amend");
     expect(fixedCard).toContain("stewardApplyMessage(result");
     expect(fixedCard).toContain("stewardAmendRefusals(e)");
+    expect(fixedCard).toContain("stewardRefusalGroups(refusals, 3)");
+    expect(fixedCard).toContain("of-srefgroups");
     expect(fixedCard).toContain("of-srefitems");
+    expect(fixedCard).toContain("of-srefmore");
     expect(fixedCard).toContain('kind: "refused"');
     expect(fixedCard).toContain('kind: "ok"');
     expect(fixedCard).toContain('"of-sapplymsg of-sapply-" + message.kind');
+    expect(css).toContain(".of-srefgroups");
+    expect(css).toContain("display: inline-flex");
   });
 
   it("shows power chips on every desk, dims the locked ones and never offers the forbidden powers", () => {
@@ -213,6 +218,9 @@ describe("mandate desk after the fixed-steward tab move (TEO-0024)", () => {
       "stewardStripOpen",
       "teamTabStewards",
       "stewardCoveredBy",
+      "stewardRefusalCount",
+      "stewardCoveredCount",
+      "stewardMoreItems",
       "stewardPileCount",
       "stewardNoLog",
       "stewardSummaryWorkOne",

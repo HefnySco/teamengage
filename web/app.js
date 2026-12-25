@@ -5,7 +5,7 @@ import { Discussions } from "./discussions.js";
 import {
   derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks,
   teamTab, deskRows, deskSort, DESK_SORTS, stewardRun, planDocSpots,
-  fixedStewardRows, fixedStewardActiveCount, fixedStewardSummary, fixedStewardStrip, stewardDeskModel, stewardPile, stewardApplyMessage, stewardAmendRefusals,
+  fixedStewardRows, fixedStewardActiveCount, fixedStewardSummary, fixedStewardStrip, stewardDeskModel, stewardPile, stewardApplyMessage, stewardAmendRefusals, stewardRefusalGroups,
   openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel,
   batchMembershipKey, batchMembershipTracker,
   BATCH_MEMBER_SEED, BATCH_MEMBER_GROWN,
@@ -2010,11 +2010,15 @@ const FixedStewardCard = ({ row, desk, pile, matchCount, items, itemsKey, batch,
     } catch (e) {
       const refusals = stewardAmendRefusals(e);
       if (refusals.length) {
-        const itemsRefused = [...new Set(refusals.map((r) => r.item).filter(Boolean))];
+        const refusalSummary = stewardRefusalGroups(refusals, 3);
         setMessage({
           kind: "refused",
-          text: refusals.map((r) => r.message ?? tkf("stewardCoveredBy", { item: r.item, steward: r.steward })).join("; "),
-          items: itemsRefused,
+          text: refusalSummary.total === 1
+            ? refusals[0].message ?? tkf("stewardCoveredBy", { item: refusals[0].item, steward: refusals[0].steward })
+            : refusalSummary.total
+              ? tkf("stewardRefusalCount", { n: refusalSummary.total })
+              : refusals[0].message ?? e.message,
+          groups: refusalSummary.groups,
         });
       } else {
         setMessage({ kind: "refused", text: e.message });
@@ -2031,6 +2035,9 @@ const FixedStewardCard = ({ row, desk, pile, matchCount, items, itemsKey, batch,
   };
   const slotKey = "stewardSlot" + row.slot[0].toUpperCase() + row.slot.slice(1);
   const trustKey = "stewardTrust" + row.slot[0].toUpperCase() + row.slot.slice(1);
+  const stewardSlotLabel = (slot) => ["light", "full", "custom"].includes(slot)
+    ? tk("stewardSlot" + slot[0].toUpperCase() + slot.slice(1))
+    : slot;
   const stateKey = stewardStateKey(desk.state);
   const shownCount = scopeDirty ? draftCount : matchCount;
   const scopeEmpty = !scopeDraft;
@@ -2102,7 +2109,15 @@ const FixedStewardCard = ({ row, desk, pile, matchCount, items, itemsKey, batch,
     ${message &&
     html`<div class=${"of-sapplymsg of-sapply-" + message.kind} role=${message.kind === "refused" ? "alert" : "status"}>
       ${message.text}
-      ${message.items?.length ? html`<div class="of-srefitems">${message.items.map((id) => html`<span key=${id}>${id}</span>`)}</div>` : ""}
+      ${message.groups?.length ? html`<div class="of-srefgroups">
+        ${message.groups.map((group) => html`<div class="of-srefgroup" key=${group.steward}>
+          <span>${tkf("stewardCoveredCount", { n: group.count, steward: stewardSlotLabel(group.steward) })}</span>
+          <span class="of-srefitems">
+            ${group.examples.map((id) => html`<span key=${id}>${id}</span>`)}
+            ${group.more > 0 && html`<span class="of-srefmore">${tkf("stewardMoreItems", { n: group.more })}</span>`}
+          </span>
+        </div>`)}
+      </div>` : ""}
     </div>`}
     <section class="of-srecent" aria-label=${tk("stewardRecentActions")}>
       <div class="of-ssubhead">${tk("stewardRecentActions")}</div>
