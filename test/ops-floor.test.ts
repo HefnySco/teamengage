@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, stewardRunHistory, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, fixedStewardSummary, fixedStewardStrip, stewardDeskModel, stewardPowerChips, stewardRecentActions, stewardPile, stewardApplyMessage, stewardAmendRefusals, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, planDocSpots, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskRows, deskSort, stewardRun, stewardRunHistory, fixedStewardRows, fixedStewardState, fixedStewardActiveCount, fixedStewardSummary, fixedStewardStrip, stewardDeskModel, stewardPowerChips, stewardRecentActions, stewardPile, stewardApplyMessage, stewardAmendRefusals, stewardRefusalGroups, FIXED_STEWARD_SLOTS, openBatch, batchCounts, batchEndRules, batchMemberMap, batchBadgeModel } from "../web/ops-floor.js";
 import { filterHasId, filterWithId, filterWithoutId, sendTeamModel, sendTeamUndo, sendTeamVisible } from "../web/item-actions.js";
 import { UI_STRINGS } from "../web/i18n.js";
 
@@ -899,6 +899,25 @@ describe("fixed steward desks (TEO-0011)", () => {
     const err = new Error(`400 ${JSON.stringify(body)}`);
     expect(stewardAmendRefusals(err).map((row) => row.item)).toEqual(["TE-0890", "TE-0891"]);
     expect(stewardAmendRefusals(new Error("400 plain failure"))).toEqual([]);
+  });
+
+  it("groups amend refusals by steward and keeps only capped example ids", () => {
+    const refusals = [
+      { item: "SE-0001", steward: "full" },
+      { item: "SE-0002", steward: "full" },
+      { item: "SE-0003", steward: "full" },
+      { item: "SE-0004", steward: "full" },
+      { item: "SE-0001", steward: "full" },
+      { item: "SE-0001", steward: "light" },
+    ];
+    expect(stewardRefusalGroups(refusals, 2)).toEqual({
+      total: 4,
+      groups: [
+        { steward: "full", count: 4, examples: ["SE-0001", "SE-0002"], more: 2 },
+        { steward: "light", count: 1, examples: ["SE-0001"], more: 0 },
+      ],
+    });
+    expect(stewardRefusalGroups([], 2)).toEqual({ total: 0, groups: [] });
   });
 
   it("keeps the mandate audit fields when the live dispatch row wins", () => {

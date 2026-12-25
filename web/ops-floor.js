@@ -724,6 +724,42 @@ export function stewardAmendRefusals(err) {
 }
 
 /**
+ * TEO-0024 — fold a long amend refusal into steward groups. The daemon can
+ * return one row for every covered item; the desk shows the count and only a
+ * few example ids. `total` counts each item once even when two stewards cover
+ * it, while each group counts the rows for its own steward.
+ * @param {Array<{item?:string,steward?:string,message?:string}>|undefined} refusals stewardAmendRefusals output
+ * @param {number} exampleLimit maximum item ids kept per steward
+ * @returns {{total:number,groups:Array<{steward:string,count:number,examples:string[],more:number}>}}
+ */
+export function stewardRefusalGroups(refusals, exampleLimit = 3) {
+  const groups = [];
+  const bySteward = new Map();
+  const seenPairs = new Set();
+  const uniqueItems = new Set();
+  for (const refusal of refusals ?? []) {
+    const item = refusal?.item;
+    if (!item) continue;
+    const steward = refusal?.steward ?? "unknown";
+    const itemKey = item.toUpperCase();
+    uniqueItems.add(itemKey);
+    const pairKey = `${steward}\n${itemKey}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
+    let group = bySteward.get(steward);
+    if (!group) {
+      group = { steward, count: 0, examples: [], more: 0 };
+      bySteward.set(steward, group);
+      groups.push(group);
+    }
+    group.count += 1;
+    if (group.examples.length < exampleLimit) group.examples.push(item);
+  }
+  for (const group of groups) group.more = group.count - group.examples.length;
+  return { total: uniqueItems.size, groups };
+}
+
+/**
  * The agent name a session id names — 'devin@mhefnyDT#ca92' → 'devin'.
  * "human"/"cli" come back undefined: a seat no agent sits in blocks nobody.
  * @param {string|undefined} holder
