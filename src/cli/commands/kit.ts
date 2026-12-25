@@ -8,10 +8,15 @@ import {
 } from "../../core/config/config.js";
 import { exportContributorKit } from "../../core/kit/export.js";
 import { scanLeakGate } from "../../core/kit/leak-gate.js";
+import { mergeContributorKit } from "../../core/kit/update.js";
+import { loadMachineConfig } from "../../core/config/config.js";
+import { PlansStore } from "../../daemon/store/store.js";
+import type { ContributorKitSeed } from "../../core/kit/import.js";
 
 const KIT_USAGE =
   "usage: te kit check <dir> [--workspace <dir>]\n" +
-  "       te kit export --ws <workspace> --out <dir>\n";
+  "       te kit export --ws <workspace> --out <dir>\n" +
+  "       te kit update --ws <workspace>\n";
 
 /**
  * `te kit` — Contributor Kit commands. They are local: no daemon start and
@@ -22,6 +27,7 @@ export async function kitCmd(args: string[], home?: string): Promise<number> {
   const [sub, ...rest] = args;
   if (sub === "check") return kitCheckCmd(rest, home);
   if (sub === "export") return kitExportCmd(rest, home);
+  if (sub === "update") return kitUpdateCmd(rest, home);
   process.stderr.write(KIT_USAGE);
   return 2;
 }
@@ -156,4 +162,105 @@ function kitExportCmd(args: string[], home?: string): number {
     process.stderr.write(`te kit export: ${(error as Error).message}\n`);
     return 2;
   }
+}
+
+/**
+ * Propose the kit seeds a merge collected as drafts — the same
+ * PlansStore.createItems write the import uses, kept local to the kit
+ * commands because the store lives in the daemon layer.
+ */
+async function proposeKitSeeds(
+  root: string,
+  home: string | undefined,
+  seeds: ContributorKitSeed[],
+): Promise<{ ids: string[] }> {
+  if (!seeds.length) return { ids: [] };
+  const ws = resolveWorkspace(root, home === undefined ? {} : { home });
+  const machine = loadMachineConfig(home).name;
+  const store = new PlansStore(ws, machine);
+  await store.init();
+  const actor = { kind: "human" as const, session: "human", machine };
+  return store.createItems(
+    seeds.map((seed) => ({
+      type: "task",
+      title: seed.title,
+      summary: seed.summary,
+      acceptance: seed.acceptance,
+      touches: seed.touches,
+      // format_version 1 exports only good-first items as seeds; the seed
+      // file itself carries no domain field
+      domains: ["good-first"],
+    })),
+    actor,
+  );
+}
+
+/**
+ * `te kit update --ws <workspace>` — pull a newer Contributor Kit version
+ * into an imported workspace. Local like every kit command: the source the
+ * workspace remembers is cloned or copied once, never a push. New seeds
+ * become drafts through the same store write the import uses.
+ */
+async function kitUpdateCmd(args: string[], home?: string): Promise<number> {
+  const usage = KIT_USAGE;
+  let workspaceName: string | undefined;
+  let workspaceFlag = false;
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === "--ws") {
+      const value = args[index + 1];
+      if (workspaceFlag || value === undefined || value.startsWith("--")) {
+        process.stderr.write(usage);
+        return 2;
+      }
+      workspaceFlag = true;
+      workspaceName = value;
+      index++;
+    } else {
+      process.stderr.write(`te kit update: unknown option: ${args[index]}\n`);
+      process.stderr.write(usage);
+      return 2;
+    }
+  }
+  if (!workspaceName) {
+    process.stderr.write(usage);
+    return 2;
+  }
+  let workspace: LoadedWorkspace;
+  try {
+    workspace = workspaceForExport(workspaceName, home);
+  } catch (error) {
+    process.stderr.write(`te kit update: ${(error as Error).message}\n`);
+    return 1;
+  }
+  let outcome;
+  try {
+    outcome = mergeContributorKit(workspace.root);
+  } catch (error) {
+    process.stderr.write(`te kit update: ${(error as Error).message}\n`);
+    return 1;
+  }
+  if (outcome.state === "up_to_date") {
+    process.stdout.write(`up to date — kit_version ${outcome.recorded_version}\n`);
+    return 0;
+  }
+  if (outcome.state === "older") {
+    process.stderr.write(
+      `te kit update: the source carries kit_version ${outcome.source_version}, the workspace already has ${outcome.recorded_version} — nothing changed\n`,
+    );
+    return 1;
+  }
+
+  const created = outcome.new_seeds.length
+    ? await proposeKitSeeds(workspace.root, home, outcome.new_seeds)
+    : { ids: [] };
+
+  process.stdout.write(
+    `updated workspace '${workspace.name}' to kit_version ${outcome.source_version} (was ${outcome.recorded_version})\n`,
+  );
+  if (outcome.added_apps.length) process.stdout.write(`new App cards: ${outcome.added_apps.join(", ")}\n`);
+  if (outcome.updated_apps.length) process.stdout.write(`updated App cards: ${outcome.updated_apps.join(", ")}\n`);
+  if (outcome.updated_skills.length) process.stdout.write(`updated skills: ${outcome.updated_skills.join(", ")}\n`);
+  if (outcome.updated_lessons.length) process.stdout.write(`updated lessons: ${outcome.updated_lessons.join(", ")}\n`);
+  if (created.ids.length) process.stdout.write(`proposed ${created.ids.length} new seed drafts: ${created.ids.join(", ")}\n`);
+  return 0;
 }

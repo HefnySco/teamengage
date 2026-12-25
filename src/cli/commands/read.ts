@@ -1,4 +1,6 @@
 import { daemonApi } from "../client.js";
+import { kitBehindLine } from "../../core/kit/update.js";
+import { loadRegistry } from "../../core/config/config.js";
 import { historyLine, type HistoryRow } from "../../core/index/history.js";
 import { heldDetailLines } from "../../daemon/sync/sync.js";
 import { READY_STATUS, DONE_STATUS, PARENT_FIELD } from "../pack.js";
@@ -744,6 +746,14 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
   // TE-0346: --held expands the per-machine count lines into one line per claim
   if (flag(args, "--held")) {
     for (const l of heldDetailLines(h.foreign ?? [])) process.stdout.write(`${l}\n`);
+  }
+  // TEO-0032: one line per workspace whose kit source is a local folder
+  // carrying a newer kit_version — a disk read only, never a network call
+  const wanted = opt(args, "--ws")?.toLowerCase();
+  for (const [name, entry] of Object.entries(loadRegistry(home).workspaces)) {
+    if (wanted && name.toLowerCase() !== wanted) continue;
+    const line = kitBehindLine(entry.root, name);
+    if (line) process.stdout.write(`${line}\n`);
   }
   return 0;
 }

@@ -178,6 +178,40 @@ A failure after the copy starts removes the partial target folder and the
 new registration. An empty folder that existed before the import is restored
 empty.
 
+## Update
+
+`te kit update --ws <workspace>` pulls a newer kit version into an imported
+workspace. The workspace remembers its kit source, title, `kit_version` and
+`format_version` under `kit:` in workspace.yaml. The command materializes
+the source again with the same clone-or-copy rules the import uses, validates
+the manifest, and compares versions. An equal `kit_version` prints
+`up to date` and changes nothing. An older one is refused and changes
+nothing.
+
+A newer version merges into the workspace files:
+
+- An App card the kit carries and the workspace does not arrives whole.
+- A card that came from the kit updates only the frontmatter fields the kit
+  owns — the export field set. The contributor's other frontmatter fields,
+  the key order and the whole body stay as they are.
+- A kit skill refreshes its files. The contributor's lifecycle status line
+  survives the refresh: a skill the contributor holds stays held. A skill
+  that is new to the workspace arrives active, same as on import.
+- Exported lesson files refresh in `.teamengage/lessons/`.
+- A seed item no workspace item carries by title becomes one draft, through
+  the same propose write the import uses. Seeds already proposed are not
+  proposed again.
+
+The update never changes or removes the contributor's own tasks, notes, App
+card bodies or frontmatter fields outside the kit field set. The
+workspace.yaml `kit_version` moves last, so a failure midway leaves the
+record at the version the files actually reached.
+
+`te status` shows one line when the kit is behind: `kit behind: workspace
+'<name>' ...`. The check reads the source kit.json from disk when the source
+is a local folder. It never makes a network call, so a remote git source
+reports nothing during `te status`.
+
 ## Contributions back to the owner
 
 A contributor works in an imported public kit. The owner works in a private

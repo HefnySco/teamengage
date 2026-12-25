@@ -150,8 +150,9 @@ const ALLOW: Record<string, Set<string>> = {
   // vocabulary — apps/ and skills/ are kernel-level workspace folders, so
   // their spellings are kit format words that only collide with pack type ids
   "src/core/kit/export.ts": new Set(["skill"]), // "skill" is the app-card frontmatter field the export copies verbatim
-  "src/cli/commands/kit.ts": new Set(["app", "skill"]), // user-facing count nouns in the export summary line
   "src/cli/commands/init.ts": new Set(["task"]), // the kit import proposes seeds as the teamengage pack's work-item type; the importer pins that pack into the workspace.yaml it writes
+  "src/core/kit/update.ts": new Set(["skill"]), // "skill" is the app-card frontmatter field the kit format owns — the same key the export writes
+  "src/cli/commands/kit.ts": new Set(["app", "skill", "task"]), // user-facing count nouns in the export summary line; "task" is the seed type the update proposes, the same write the import makes
 };
 
 /**
