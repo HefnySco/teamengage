@@ -1,9 +1,9 @@
 # Contributor Kit
 
 This document is the design contract for the Contributor Kit. It starts with
-the export format from TEO-0030. The upstream flow study from TEO-0033 follows.
-Later Contributor Kit tasks extend this document with the import and update
-formats. This document changes no runtime path.
+the export format from TEO-0030. The import format from TEO-0031 and the
+upstream flow study from TEO-0033 follow. Later Contributor Kit tasks extend
+this document with the update format. This document changes no runtime path.
 
 ## Export
 
@@ -134,6 +134,49 @@ the fields in this table.
 | `seed_items` | list of strings | Exported seed item paths. |
 | `domains` | string | The domain vocabulary file path. The current value is `domains.yaml`. |
 | `lessons` | list of strings | Exported lesson file paths. Empty when lessons are off or absent. |
+
+## Import
+
+`te init --from <git-url|dir> [--name <workspace>] [--root <dir>] [--prefix <P>] [--repos <globs>]`
+materializes a Contributor Kit as a new local workspace. A plain folder is
+copied. A folder with git metadata is cloned instead, so untracked private
+files never cross into the import. Every other source is passed to
+`git clone` as a URL. The command validates `kit.json` and every file the
+manifest names before it writes the target folder.
+
+The supported `format_version` is `1`. Any other version is refused with a
+message that names the supported version. A kit whose `complete` field is
+false, or one that still carries the `INCOMPLETE` marker, is refused because
+its leak gate did not pass.
+
+The target folder must be absent or empty. The workspace name comes from
+`--name`, or from the kit title when `--name` is absent. Case converts to
+lowercase. Whitespace and punctuation collapse to underscores so the result
+is a valid workspace name. A second import with the same name, in any case,
+is refused before it writes anything.
+
+The import creates an overlay workspace over the copied kit. Its
+`workspace.yaml` loads the `teamengage` and `apps` packs, carries the kit
+domain vocabulary, ignores the kit documents that are not tasks, and records
+the kit source, title, `kit_version` and `format_version` under `kit:`.
+Exported lesson files are copied into `.teamengage/lessons/` as the live
+domain lessons.
+
+Each seed item becomes one ordinary overlay task file and one draft item.
+The contributor approves the draft through the normal TeamEngage flow. The
+seed files themselves stay unchanged under `seeds/` as the public source
+copies. The kit skills are linked with the same workspace skill installer
+that `te skills --install --ws <workspace>` uses. A bare `te skills` report
+lists them. The import activates each kit skill: it writes `status: done`
+into the skill frontmatter and no other byte, because the workspace skill
+lifecycle links only active skills and an imported status line reads as the
+type's initial draft. The import is the owner's activation act; the owner
+can hold a skill afterwards through the normal lifecycle. When the import
+succeeds it prints the next steps: `te ui` and `te run --ws <workspace>`.
+
+A failure after the copy starts removes the partial target folder and the
+new registration. An empty folder that existed before the import is restored
+empty.
 
 ## Contributions back to the owner
 

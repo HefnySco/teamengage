@@ -1,5 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,11 +35,15 @@ afterEach(() => {
 });
 
 const wsYaml = () => YAML.parse(readFileSync(join(root, ".teamengage", "workspace.yaml"), "utf8"));
-const registry = () => YAML.parse(readFileSync(join(home, ".teamengage", "workspaces.yaml"), "utf8"));
+const registry = () =>
+  YAML.parse(readFileSync(join(home, ".teamengage", "workspaces.yaml"), "utf8"));
 
 describe("te init", () => {
   it("--overlay tracks the task folder in place: skeleton + config, no plans git repo", async () => {
-    const code = await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"], home);
+    const code = await initCmd(
+      ["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"],
+      home,
+    );
     expect(code).toBe(0);
     // the skeleton dirs exist; the folder's own repo carries the plans, so no git init here
     for (const d of ["items", "claims", "decisions", "events"]) {
@@ -52,7 +64,10 @@ describe("te init", () => {
     // no --name: the workspace takes the folder name; default prefix is its first two letters
     expect(cfg.name).toBeTruthy();
     expect(cfg.resources.self).toEqual({ kind: "git", path: "." });
-    const log = execFileSync("git", ["log", "--oneline"], { cwd: join(root, ".teamengage"), encoding: "utf8" });
+    const log = execFileSync("git", ["log", "--oneline"], {
+      cwd: join(root, ".teamengage"),
+      encoding: "utf8",
+    });
     expect(log).toContain("te: init workspace");
   });
 
@@ -65,7 +80,9 @@ describe("te init", () => {
 
   it("TE-0824 generates the workspace opener skill and links it into installed agent dirs", async () => {
     mkdirSync(join(home, ".claude"), { recursive: true });
-    expect(await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"], home)).toBe(0);
+    expect(
+      await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"], home),
+    ).toBe(0);
     const skill = join(home, ".teamengage", "generated", "skills", "te-tasks", "SKILL.md");
     expect(existsSync(skill)).toBe(true);
     const text = readFileSync(skill, "utf8");
@@ -77,7 +94,9 @@ describe("te init", () => {
   });
 
   it("refuses a prefix another registered workspace uses, and names that workspace", async () => {
-    expect(await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"], home)).toBe(0);
+    expect(
+      await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"], home),
+    ).toBe(0);
     const other = mkdtempSync(join(tmpdir(), "te-init-other-"));
     try {
       const seen = await stderrOf(() =>
@@ -131,7 +150,8 @@ describe("te init", () => {
       try {
         await initCmd(["--root", other, "--overlay", "--name", "plain"], h2);
         expect(
-          YAML.parse(readFileSync(join(other, ".teamengage", "workspace.yaml"), "utf8")).machine_merge,
+          YAML.parse(readFileSync(join(other, ".teamengage", "workspace.yaml"), "utf8"))
+            .machine_merge,
         ).toBeUndefined();
       } finally {
         rmSync(h2, { recursive: true, force: true });
@@ -142,7 +162,9 @@ describe("te init", () => {
   });
 
   it("refuses a project prefix another registered workspace's project uses", async () => {
-    expect(await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "aa"], home)).toBe(0);
+    expect(
+      await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "aa"], home),
+    ).toBe(0);
     writeFileSync(
       join(root, ".teamengage", "workspace.yaml"),
       YAML.stringify({ ...wsYaml(), projects: { alpha: { prefix: "PP" } } }),
@@ -155,7 +177,9 @@ describe("te init", () => {
         join(other, ".teamengage", "workspace.yaml"),
         "name: other\nprefix: BB\nprojects:\n  beta: { prefix: PP }\n",
       );
-      const seen = await stderrOf(() => initCmd(["--root", other, "--overlay", "--name", "other"], home));
+      const seen = await stderrOf(() =>
+        initCmd(["--root", other, "--overlay", "--name", "other"], home),
+      );
       expect(seen.code).toBe(1);
       expect(seen.text).toContain("prefix 'PP'");
       expect(seen.text).toContain("workspace 'tasks'");
@@ -164,6 +188,33 @@ describe("te init", () => {
     } finally {
       rmSync(other, { recursive: true, force: true });
     }
+  });
+
+  it("--from needs a source", async () => {
+    const seen = await stderrOf(() => initCmd(["--from"], home));
+    expect(seen.code).toBe(2);
+    expect(seen.text).toContain("usage: te init --from <git-url|dir>");
+  });
+
+  it("--from refuses a missing option value before it reads the kit", async () => {
+    const seen = await stderrOf(() =>
+      initCmd(["--from", join(root, "absent-kit"), "--name"], home),
+    );
+    expect(seen.code).toBe(2);
+    expect(seen.text).toContain("--name needs a value");
+  });
+
+  it("--from refuses incompatible init modes", async () => {
+    const superglobal = await stderrOf(() =>
+      initCmd(["--from", join(root, "absent-kit"), "--superglobal"], home),
+    );
+    expect(superglobal.code).toBe(2);
+    expect(superglobal.text).toContain("--superglobal cannot import a Contributor Kit");
+    const plans = await stderrOf(() =>
+      initCmd(["--from", join(root, "absent-kit"), "--plans", "x"], home),
+    );
+    expect(plans.code).toBe(2);
+    expect(plans.text).toContain("--plans is not valid for a kit import");
   });
 });
 
