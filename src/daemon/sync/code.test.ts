@@ -276,6 +276,60 @@ describe("sync_remotes and submodules", () => {
   });
 });
 
+
+describe("repo path alternatives", () => {
+  async function altWs(top: string, entries: string[]) {
+    const tasks = join(top, "Tasks");
+    mkdirSync(join(tasks, ".teamengage", "items"), { recursive: true });
+    const repos = entries.map((e) => `"${e}"`).join(", ");
+    writeFileSync(join(tasks, ".teamengage", "workspace.yaml"), `name: alts\nprefix: AL\nrepos: [${repos}]\n`);
+    const ws = resolveWorkspace(tasks, { home });
+    const store = new PlansStore(ws, "w");
+    await store.init();
+    return { ws, store } as WorkspaceRuntime;
+  }
+  const plainRepo = (dir: string) => {
+    mkdirSync(dir, { recursive: true });
+    g(dir, "init", "-q", "-b", "master");
+    ident(dir);
+    commitFile(dir, "a", "1\n");
+  };
+  const missing = "repository not found";
+
+  it("with two same-basename repos present, syncs only the first existing path", async () => {
+    const top = mkdtempSync(join(home, "alts-both-"));
+    const first = join(top, "laptop", "lib");
+    const second = join(top, "desktop", "lib");
+    plainRepo(first);
+    plainRepo(second);
+    const wsr = await altWs(top, ["../laptop/lib", "../desktop/lib"]);
+    const reps = await syncCode(wsr, { home });
+    expect(reps).toHaveLength(1);
+    expect(reps[0].repo).toBe(first);
+    expect(reps[0].problems.join("\n")).not.toContain(missing);
+  });
+
+  it("with only the second same-basename path present, syncs that path", async () => {
+    const top = mkdtempSync(join(home, "alts-second-"));
+    const second = join(top, "desktop", "lib");
+    plainRepo(second);
+    const wsr = await altWs(top, ["../laptop/lib", "../desktop/lib"]);
+    const reps = await syncCode(wsr, { home });
+    expect(reps).toHaveLength(1);
+    expect(reps[0].repo).toBe(second);
+    expect(reps[0].problems.join("\n")).not.toContain(missing);
+  });
+
+  it("with no same-basename path present, reports the missing repository once", async () => {
+    const top = mkdtempSync(join(home, "alts-none-"));
+    const wsr = await altWs(top, ["../laptop/lib", "../desktop/lib"]);
+    const reps = await syncCode(wsr, { home });
+    expect(reps).toHaveLength(1);
+    expect(reps[0].resource).toBe("lib");
+    expect(reps[0].problems.filter((p) => p.includes(missing))).toHaveLength(1);
+  });
+});
+
 describe("mirror_remotes", () => {
   /** repo `app` with origin + USB remotes, task folder Tasks/ beside it. */
   async function setup(yaml: string) {

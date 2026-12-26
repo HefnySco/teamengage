@@ -154,18 +154,38 @@ async function syncTargets(wsr: WorkspaceRuntime, home?: string): Promise<SyncTa
   // the plans repo syncs on its own (it may be the task folder's repo)
   const plansTop = (await git(ws.plansDir, ["rev-parse", "--show-toplevel"]).catch(() => "")).trim();
   if (plansTop) seen.add(real(plansTop));
-  for (const pat of ws.config.repos ?? []) {
+  const patterns = ws.config.repos ?? [];
+  const alternatives = new Map<string, string[]>();
+  for (const pat of patterns) {
     const abs = resolve(ws.root, expandTilde(pat, home || undefined));
-    const dirs = abs.endsWith(`${sep}*`)
-      ? readdirSync(dirname(abs), { withFileTypes: true })
-          .filter((d) => d.isDirectory())
-          .map((d) => join(dirname(abs), d.name))
-          .filter((d) => existsSync(join(d, ".git")))
-      : [abs];
+    if (abs.endsWith(`${sep}*`)) continue;
+    const list = alternatives.get(basename(abs)) ?? [];
+    list.push(abs);
+    alternatives.set(basename(abs), list);
+  }
+  const grouped = new Set<string>();
+  for (const pat of patterns) {
+    const abs = resolve(ws.root, expandTilde(pat, home || undefined));
+    const isGlob = abs.endsWith(`${sep}*`);
+    if (!isGlob) {
+      const name = basename(abs);
+      if (grouped.has(name)) continue;
+      grouped.add(name);
+      const candidates = alternatives.get(name) ?? [abs];
+      const d = candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+      if (seen.has(real(d))) continue;
+      seen.add(real(d));
+      out.push({ name, repo: d });
+      continue;
+    }
+    const dirs = readdirSync(dirname(abs), { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => join(dirname(abs), d.name))
+      .filter((d) => existsSync(join(d, ".git")));
     for (const d of dirs.sort()) {
       if (seen.has(real(d))) continue;
       seen.add(real(d));
-      out.push({ name: basename(d), repo: d, glob: pat.endsWith("*") });
+      out.push({ name: basename(d), repo: d, glob: true });
     }
   }
   return out;

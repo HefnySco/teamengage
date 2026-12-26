@@ -3724,9 +3724,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             ? st
             : {
                 dryRun: true,
-                remote: st.defaultRemote,
-                behind: st.behind,
-                ahead: st.ahead,
+                remote: st.remotes.find((r) => r.name === (b.remote || st.defaultRemote))?.name ?? st.defaultRemote,
+                behind: st.remotes.find((r) => r.name === (b.remote || st.defaultRemote))?.behind ?? st.behind,
+                ahead: st.remotes.find((r) => r.name === (b.remote || st.defaultRemote))?.ahead ?? st.ahead,
                 changes: st.changes.length,
                 // TE-0653: item ids / task file paths both sides created —
                 // reported, never merged over
@@ -3755,9 +3755,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               ? sst
               : {
                   dryRun: true,
-                  remote: sst.defaultRemote,
-                  behind: sst.behind,
-                  ahead: sst.ahead,
+                  remote: sst.remotes.find((r) => r.name === (b.remote || sst.defaultRemote))?.name ?? sst.defaultRemote,
+                  behind: sst.remotes.find((r) => r.name === (b.remote || sst.defaultRemote))?.behind ?? sst.behind,
+                  ahead: sst.remotes.find((r) => r.name === (b.remote || sst.defaultRemote))?.ahead ?? sst.ahead,
                   changes: sst.changes.length,
                   clashes: clashLines(
                     await planClashes(
