@@ -429,13 +429,28 @@ const SendTeamControl = ({
   onceBlocked = false,
   compact = false,
 }) => {
-  const [open, setOpen] = useState(false);
+  // open holds the menu's viewport spot — { x: the button's inline-end edge,
+  // y: just under it } — because the menu is position:fixed: board columns
+  // scroll with overflow-x, and an absolutely positioned menu clips there.
+  // A fixed menu does not scroll with the button, so a scroll re-measures
+  // the button and the menu follows — closing instead would kill the menu
+  // on open, because the click's focus scroll fires the same event
+  const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState(false);
+  const buttonRef = useRef(null);
   useEffect(() => {
     if (!open) return;
-    const close = () => setOpen(false);
+    const close = () => setOpen(null);
+    const follow = () => {
+      const r = buttonRef.current?.getBoundingClientRect();
+      if (r) setOpen({ x: r.right, y: r.bottom + 3 });
+    };
     addEventListener("click", close);
-    return () => removeEventListener("click", close);
+    addEventListener("scroll", follow, { capture: true, passive: true });
+    return () => {
+      removeEventListener("click", close);
+      removeEventListener("scroll", follow, true);
+    };
   }, [open]);
   const model = sendTeamModel({
     id: meta.id,
@@ -518,14 +533,18 @@ const SendTeamControl = ({
   const buttonLabel = model.state.kind === "none" ? tk("sendTeam") : stateLabel;
   return html`<span class=${`sendteam${model.state.kind !== "none" ? " on" : ""}${model.state.cleanup ? " stale" : ""}${compact ? " compact" : ""}`}
     onClick=${(e) => e.stopPropagation()}>
-    <button type="button" class="sendteam-main" disabled=${busy}
-      title=${tk("sendTeamTitle")} aria-label=${tk("sendTeam")} aria-haspopup="menu" aria-expanded=${open}
-      onClick=${() => setOpen(!open)}>
+    <button type="button" class="sendteam-main" disabled=${busy} ref=${buttonRef}
+      title=${tk("sendTeamTitle")} aria-label=${tk("sendTeam")} aria-haspopup="menu" aria-expanded=${Boolean(open)}
+      onClick=${(e) => {
+        if (open) return setOpen(null);
+        const r = e.currentTarget.getBoundingClientRect();
+        setOpen({ x: r.right, y: r.bottom + 3 });
+      }}>
       <${SendTeamIcon} /><span class="sendteam-label">${buttonLabel}</span><span class="sendteam-caret" aria-hidden="true">▾</span>
     </button>
     ${undo && html`<button type="button" class="sendteam-undo" disabled=${busy}
       title=${undoTitle} aria-label=${undoTitle} onClick=${undoSend}><${UndoIcon} /></button>`}
-    ${open && html`<div class="sendteam-menu" role="menu">
+    ${open && html`<div class="sendteam-menu" role="menu" style=${{ left: `${open.x}px`, top: `${open.y}px` }}>
       <div class="sendteam-current">${tfk("sendTeamCurrent", { state: stateLabel })}</div>
       ${model.choices.map((choice) => html`<button type="button" role="menuitem" key=${choice.kind}
           class=${`sendteam-choice${choice.active ? " active" : ""}`} disabled=${choice.disabled || busy}

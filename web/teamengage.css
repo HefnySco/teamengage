@@ -662,11 +662,15 @@
   opacity: 1;
 }
 .sendteam-menu {
-  position: absolute;
-  inset-inline-end: 0;
-  top: calc(100% + 0.22rem);
-  z-index: 40;
-  min-width: 13rem;
+  position: fixed;
+  /* left/top come as inline viewport coordinates measured from the button;
+     translateX(-100%) right-aligns the menu to the button's inline-end edge
+     without knowing the width — fixed positioning escapes the board column's
+     overflow-x clipping that hid the old absolute menu */
+  transform: translateX(-100%);
+  z-index: 1050;
+  width: 13rem;
+  font-size: 0.7rem;
   padding: 0.25rem;
   border: 1px solid var(--bs-border-color);
   border-radius: 0.4rem;
@@ -680,6 +684,7 @@
   font-size: 0.66rem;
 }
 .sendteam-choice {
+  font: inherit;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -696,6 +701,7 @@
 .sendteam-choice small {
   color: var(--bs-secondary-color);
   font-size: 0.62rem;
+  overflow-wrap: anywhere;
 }
 .sendteam-choice:hover:not(:disabled),
 .sendteam-choice:focus-visible {
