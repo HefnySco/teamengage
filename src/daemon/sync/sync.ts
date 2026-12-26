@@ -1430,9 +1430,9 @@ export async function syncNow(
 // ---- creation clashes (TE-0653) ---------------------------------------------
 
 export interface PlanClash {
-  /** `item` = an item/decision record, `file` = a task file path */
-  kind: "item" | "file";
-  /** the item id — the record name, or the file's te: tag when present */
+  /** `item` = an item/decision record, `file` = a task file path, `mandate`/`claim` = shared keyed records */
+  kind: "item" | "file" | "mandate" | "claim";
+  /** the record name — the item id, the mandate/claim file stem, or the file's te: tag when present */
   id?: string;
   /** repo-relative path both sides created */
   path: string;
@@ -1449,6 +1449,38 @@ function clashRecordTitle(text: string): string | undefined {
   const fm = CLASH_FM_RE.exec(text);
   const t = fm && /^title:\s*(.+?)\s*$/m.exec(fm[1]);
   return t?.[1];
+}
+
+function clashMandateTitle(text: string): string | undefined {
+  try {
+    const m = JSON.parse(text) as {
+      request?: unknown;
+      fixed?: unknown;
+      created_by?: { machine?: unknown };
+    };
+    const parts: string[] = [];
+    if (typeof m.request === "string" && m.request) parts.push(m.request);
+    if (typeof m.fixed === "string" && m.fixed) parts.push(`fixed ${m.fixed}`);
+    if (typeof m.created_by?.machine === "string" && m.created_by.machine) {
+      parts.push(`machine ${m.created_by.machine}`);
+    }
+    return parts.length ? parts.join(" — ") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function clashClaimTitle(text: string): string | undefined {
+  try {
+    const c = YAML.parse(text) as { holder?: unknown; machine?: unknown; claimed_at?: unknown };
+    const parts: string[] = [];
+    if (typeof c.holder === "string" && c.holder) parts.push(c.holder);
+    if (typeof c.machine === "string" && c.machine) parts.push(`machine ${c.machine}`);
+    if (typeof c.claimed_at === "string" && c.claimed_at) parts.push(`at ${c.claimed_at}`);
+    return parts.length ? parts.join(" — ") : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function clashFileTitle(text: string): string | undefined {
@@ -1485,11 +1517,13 @@ export async function planClashes(wsr: WorkspaceRuntime, remoteRef: string): Pro
         .filter(Boolean),
     );
   const [localAdded, remoteAdded] = await Promise.all([added("HEAD"), added(remoteRef)]);
-  const candidates = [...localAdded].filter((p) => remoteAdded.has(p) && p.toLowerCase().endsWith(".md"));
+  const candidates = [...localAdded].filter((p) => remoteAdded.has(p));
   if (!candidates.length) return [];
 
   const inPlans = (p: string) => plansRel === "" || p === plansRel || p.startsWith(`${plansRel}/`);
-  const isRecord = (p: string) => /(?:^|\/)(?:items|decisions)\//.test(p) && inPlans(p);
+  const isRecord = (p: string) => /(?:^|\/)(?:items|decisions)\//.test(p) && p.toLowerCase().endsWith(".md") && inPlans(p);
+  const isMandate = (p: string) => /(?:^|\/)mandates\/M-\d+\.json$/i.test(p) && inPlans(p);
+  const isClaim = (p: string) => /(?:^|\/)claims\/[^/]+\.ya?ml$/i.test(p) && inPlans(p);
   const rootRel = (p: string) => (scope === "." ? p : p.startsWith(`${scope}/`) ? p.slice(scope.length + 1) : p);
   const ignore = (wsr.ws.config.ignore ?? []).map(globToRegExp);
   const isTaskFile = (p: string) => {
@@ -1508,24 +1542,38 @@ export async function planClashes(wsr: WorkspaceRuntime, remoteRef: string): Pro
   const out: PlanClash[] = [];
   for (const p of candidates.sort()) {
     const record = isRecord(p);
-    if (!record && !isTaskFile(p)) continue;
+    const shared = isMandate(p) ? "mandate" : isClaim(p) ? "claim" : undefined;
+    const markdown = p.toLowerCase().endsWith(".md");
+    if (!record && !shared && !(markdown && isTaskFile(p))) continue;
+    const kind = shared ?? (record ? "item" : "file");
     const [localText, remoteText] = await Promise.all([
       git(repo, ["show", `HEAD:${p}`]).catch(() => undefined),
       git(repo, ["show", `${remoteRef}:${p}`]).catch(() => undefined),
     ]);
     if (localText === undefined || remoteText === undefined || localText === remoteText) continue;
-    const localTitle = (record ? clashRecordTitle(localText) : clashFileTitle(localText)) ?? p;
-    const remoteTitle = (record ? clashRecordTitle(remoteText) : clashFileTitle(remoteText)) ?? p;
-    const id = record
-      ? p.slice(p.lastIndexOf("/") + 1, -".md".length)
-      : clashTeTag(localText) ?? clashTeTag(remoteText);
+    const titleOf = (text: string) =>
+      kind === "mandate"
+        ? clashMandateTitle(text)
+        : kind === "claim"
+          ? clashClaimTitle(text)
+          : record
+            ? clashRecordTitle(text)
+            : clashFileTitle(text);
+    const localTitle = titleOf(localText) ?? p;
+    const remoteTitle = titleOf(remoteText) ?? p;
+    const base = p.slice(p.lastIndexOf("/") + 1);
+    const id = shared
+      ? base.replace(/\.[^.]+$/, "")
+      : record
+        ? p.slice(p.lastIndexOf("/") + 1, -".md".length)
+        : clashTeTag(localText) ?? clashTeTag(remoteText);
     let renumber: string | undefined;
-    if (id) {
+    if ((kind === "item" || kind === "file") && id) {
       const { allocateId, idPrefix } = await import("../../core/address/refs.js");
       renumber = teCommand(`renumber ${id} ${allocateId(idPrefix(id), allIds)}`, wsr.ws.config.name);
     }
     out.push({
-      kind: record ? "item" : "file",
+      kind,
       id,
       path: p,
       localTitle,
@@ -1539,7 +1587,8 @@ export async function planClashes(wsr: WorkspaceRuntime, remoteRef: string): Pro
 /** One line per clash — the report `te sync` prints and refuses with. */
 export function clashLines(clashes: PlanClash[]): string[] {
   return clashes.map((c) => {
-    const what = c.id ? `${c.id} (${c.kind})` : `${c.kind} ${c.path}`;
+    const keyed = c.kind === "mandate" || c.kind === "claim" ? `, ${c.path}` : "";
+    const what = c.id ? `${c.id} (${c.kind}${keyed})` : `${c.kind} ${c.path}`;
     const titles =
       c.localTitle === c.remoteTitle
         ? `title '${c.localTitle}'`

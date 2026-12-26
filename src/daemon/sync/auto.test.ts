@@ -8,7 +8,7 @@ import { resolveWorkspace } from "../../core/config/config.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { WorkspaceOps } from "../api/ops.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { pullBeforeMutation, pushPlansAuto, remotePlanIds, checkRemoteTargetLock } from "./sync.js";
+import { pullBeforeMutation, pushPlansAuto, remotePlanIds, checkRemoteTargetLock, planClashes, clashLines, syncNow } from "./sync.js";
 import { claimToYaml } from "../../core/claims/claims.js";
 import { readLockFile } from "../../core/ops/lock.js";
 import { allocateId, idPrefix } from "../../core/address/refs.js";
@@ -258,6 +258,108 @@ describe("sync:auto — creation clash on the pull path (TE-0660)", () => {
       /creation clash/,
     );
     expect(gitOk(["rev-parse", "HEAD"], plansA)).toBe(headBefore);
+  });
+});
+
+
+describe("sync clashes on shared non-markdown records (TE-0900)", () => {
+  async function samePathClash(tag: string, rel: string, localText: string, remoteText: string) {
+    const { plansA, plansB, a } = await mkPair(tag);
+    mkdirSync(join(plansB, rel.split("/").slice(0, -1).join("/")), { recursive: true });
+    mkdirSync(join(plansA, rel.split("/").slice(0, -1).join("/")), { recursive: true });
+    writeFileSync(join(plansB, rel), remoteText);
+    pushAll(plansB, `remote ${rel}`);
+    writeFileSync(join(plansA, rel), localText);
+    execFileSync("git", ["add", rel], { cwd: plansA });
+    execFileSync("git", ["commit", "-m", `local ${rel}`], { cwd: plansA });
+    const headBefore = gitOk(["rev-parse", "HEAD"], plansA);
+    gitOk(["fetch", "origin"], plansA);
+    return { plansA, a, headBefore };
+  }
+
+  const mandate = (request: string, machine: string) =>
+    `${JSON.stringify(
+      {
+        id: "M-0001",
+        request,
+        scope: "*",
+        powers: ["answer"],
+        budget: {},
+        stop: {},
+        escalate: [],
+        history: [],
+        state: "active",
+        runs: 0,
+        cost: 0,
+        created_by: { session: `${machine}#1`, machine },
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      null,
+      2,
+    )}\n`;
+
+  it("reports a same-path mandate clash before a merge and refuses te sync without a rebase", async () => {
+    const rel = "mandates/M-0001.json";
+    const localText = mandate("local steward", "machine-local");
+    const { plansA, a, headBefore } = await samePathClash(
+      "mandateclash",
+      rel,
+      localText,
+      mandate("remote steward", "machine-remote"),
+    );
+    const clashes = await planClashes(a.wsr, "origin/main");
+    expect(clashes).toHaveLength(1);
+    expect(clashes[0].kind).toBe("mandate");
+    expect(clashes[0].path).toBe(rel);
+    expect(clashes[0].renumber).toBeUndefined();
+    const line = clashLines(clashes)[0];
+    expect(line).toContain(rel);
+    expect(line).toContain("local steward");
+    expect(line).toContain("remote steward");
+    expect(line).toContain("machine-local");
+    expect(line).toContain("machine-remote");
+
+    await expect(syncNow(a.wsr)).rejects.toThrow(/creation clash/);
+    expect(gitOk(["rev-parse", "HEAD"], plansA)).toBe(headBefore);
+    expect(existsSync(join(plansA, ".git", "REBASE_HEAD"))).toBe(false);
+    expect(readFileSync(join(plansA, rel), "utf8")).toBe(localText);
+  });
+
+  it("reports a same-path claim clash before a merge and refuses te sync without a rebase", async () => {
+    const rel = "claims/WS-0001.yaml";
+    const claim = (holder: string, machine: string, at: string) =>
+      claimToYaml({
+        item: "WS-0001",
+        holder,
+        actor: "agent",
+        machine,
+        targets: ["@self:src/a.ts"],
+        claimed_at: at,
+        last_seen: at,
+      });
+    const localText = claim("agent@local#1", "machine-local", "2026-01-01T00:00:00Z");
+    const { plansA, a, headBefore } = await samePathClash(
+      "claimclash",
+      rel,
+      localText,
+      claim("agent@remote#1", "machine-remote", "2026-01-01T00:01:00Z"),
+    );
+    const clashes = await planClashes(a.wsr, "origin/main");
+    expect(clashes).toHaveLength(1);
+    expect(clashes[0].kind).toBe("claim");
+    expect(clashes[0].path).toBe(rel);
+    expect(clashes[0].renumber).toBeUndefined();
+    const line = clashLines(clashes)[0];
+    expect(line).toContain(rel);
+    expect(line).toContain("agent@local#1");
+    expect(line).toContain("agent@remote#1");
+    expect(line).toContain("machine-local");
+    expect(line).toContain("machine-remote");
+
+    await expect(syncNow(a.wsr)).rejects.toThrow(/creation clash/);
+    expect(gitOk(["rev-parse", "HEAD"], plansA)).toBe(headBefore);
+    expect(existsSync(join(plansA, ".git", "REBASE_HEAD"))).toBe(false);
+    expect(readFileSync(join(plansA, rel), "utf8")).toBe(localText);
   });
 });
 
